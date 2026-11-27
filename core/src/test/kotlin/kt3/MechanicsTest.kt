@@ -1,0 +1,321 @@
+package kt3
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/** Small hand-made rooms that exercise each mechanic through the real simulation. */
+class MechanicsTest {
+    private fun room(rows: String, block: LevelBuilder.() -> Unit = {}): Level = level(0) {
+        name = "t"
+        map = rows
+        block()
+    }
+
+    private fun run(sim: Sim, ticks: Int, a: Int, b: Int) = repeat(ticks) { sim.step(a, b) }
+
+    @Test
+    fun boostOntoThreeHighLedge() {
+        val l = room("""
+            ################################
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #.........######################
+            #.........######################
+            #.P.....Q.######################
+            ###########################AB###
+        """)
+        // the exit cells are inside rock here; this room only checks movement
+        val sim = Sim(l)
+        run(sim, 70, 0, In.LEFT)
+        // Ion alone cannot climb the 3-high wall
+        run(sim, 120, In.RIGHT or In.JUMP, 0)
+        run(sim, 60, 0, 0)
+        assertTrue(sim.py[ION] > 15.5f, "Ion should not climb alone: y=${sim.py[ION]}")
+        // Spore stands at the wall, Ion jumps onto her head and then onto the ledge
+        val s2 = Sim(l)
+        run(s2, 60, 0, In.RIGHT) // Spore walks to the wall
+        var t = 0
+        var prevJump = false
+        while (t < 400 && s2.py[ION] > 13.5f) {
+            val onHead = s2.pground[ION] == 3000 + SPORE
+            val gap = s2.px[SPORE] - s2.px[ION]
+            var inp = if (onHead || gap > 1.6f) In.RIGHT else 0
+            val wantJump = (onHead || (gap in 0.6f..1.6f && s2.pground[ION] != 0))
+            if (wantJump && !prevJump) inp = inp or In.JUMP or In.RIGHT
+            if (s2.pground[ION] == 0 && s2.pvy[ION] < 0) inp = inp or In.JUMP or In.RIGHT // keep holding while rising
+            prevJump = inp and In.JUMP != 0
+            s2.step(inp, 0); t++
+        }
+        assertTrue(s2.py[ION] < 13.5f, "Ion should reach the ledge with a boost: y=${s2.py[ION]}")
+    }
+
+    @Test
+    fun springHeight() {
+        val l = room("""
+            ################################
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #.P..J.....................Q.A.B
+            ################################
+        """.replace("A.B\n", "A.B\n").replace("#.P..J.....................Q.A.B", "#.P..J....................Q.A.B#"))
+        val sim = Sim(l)
+        var minY = 99f
+        repeat(30) { sim.step(In.RIGHT, 0) }
+        repeat(80) { sim.step(0, 0); minY = minOf(minY, sim.py[ION] + Phys.PH) }
+        println("spring apex feet=$minY")
+        assertTrue(minY < 12f && minY > 11f, "spring apex $minY")
+    }
+
+    @Test
+    fun plateOpensDoorAndBoxHoldsIt() {
+        val l = room("""
+            ################################
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #............D.................#
+            #..............................#
+            #..............................#
+            #.P.K.1....Q...........A....B..#
+            ################################
+        """) { '1' to plate(0); 'D' to door(0, h = 3) }
+        val sim = Sim(l)
+        run(sim, 10, 0, 0)
+        assertEquals(0f, sim.doorOpen[0])
+        var t = 0
+        while (!sim.plateDown[0] && t < 300) { sim.step(In.RIGHT, 0); t++ } // Ion pushes the box onto the plate
+        run(sim, 10, 0, 0)
+        assertTrue(sim.plateDown[0], "box should press plate, box x=${sim.bx[0]}")
+        run(sim, 30, 0, 0)
+        assertEquals(1f, sim.doorOpen[0])
+    }
+
+    @Test
+    fun heavyBoxNeedsTwo() {
+        val l = room("""
+            ################################
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #.PQ..H................A....B..#
+            ################################
+        """)
+        val sim = Sim(l)
+        val x0 = sim.bx[0]
+        run(sim, 90, In.RIGHT, 0)
+        assertTrue(sim.bx[0] - x0 < 0.01f, "one player must not move heavy box")
+        run(sim, 90, In.RIGHT, In.RIGHT)
+        assertTrue(sim.bx[0] - x0 > 2f, "two players move heavy box: dx=${sim.bx[0] - x0}")
+    }
+
+    @Test
+    fun poolsAreElemental() {
+        val l2 = room("""
+            ################################
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #.P..........Q..............AB.#
+            ####III########GGG##############
+        """)
+        val sim = Sim(l2)
+        run(sim, 120, In.RIGHT, 0) // Ion walks through plasma
+        assertEquals(Sim.PLAY, sim.phase)
+        assertTrue(sim.px[ION] > 8f)
+        val sim2 = Sim(l2)
+        run(sim2, 60, 0, In.RIGHT) // Spore walks into goo: fine
+        assertEquals(Sim.PLAY, sim2.phase)
+        val sim3 = Sim(l2)
+        var died = -1
+        repeat(200) { sim3.step(0, In.LEFT); if (sim3.phase == Sim.DEAD) died = sim3.deadWho }
+        assertEquals(SPORE, died, "Spore must die in plasma")
+    }
+
+    @Test
+    fun fanLiftsToPlatform() {
+        val l = room("""
+            ################################
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            ######.........................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #......F.P.Q.................AB#
+            ################################
+        """) { 'F' to fan(range = 12f) }
+        val sim = Sim(l)
+        var t = 0
+        while (sim.px[ION] > 7.2f && t < 200) { sim.step(In.LEFT, 0); t++ }
+        var minFeet = 99f
+        repeat(200) { sim.step(0, 0); minFeet = minOf(minFeet, sim.py[ION] + Phys.PH) }
+        println("fan hover: feet=${sim.py[ION] + Phys.PH} min=$minFeet")
+        repeat(120) { sim.step(In.LEFT, 0) }
+        println("fan: ion at ${sim.px[ION]},${sim.py[ION]}")
+        assertTrue(sim.py[ION] + Phys.PH <= 5.01f && sim.px[ION] < 5.5f, "Ion should be on the platform: ${sim.px[ION]},${sim.py[ION] + Phys.PH}")
+    }
+
+    @Test
+    fun laserKillsAndBoxBlocks() {
+        val l = room("""
+            ################################
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #.P..Q...K.....................5
+            ######################AB########
+        """.replace("#.P..Q...K.....................5", "#.P..Q...K....................5#")) { '5' to laser(2) }
+        val sim = Sim(l)
+        run(sim, 30, 0, 0)
+        assertEquals(Sim.PLAY, sim.phase, "box shields the players")
+        assertTrue(sim.laserLen[0] < 21f)
+        val sim2 = Sim(l)
+        run(sim2, 200, 0, In.RIGHT or In.JUMP) // Spore jumps over the box into the beam
+        assertEquals(Sim.DEAD, sim2.phase)
+        assertEquals(Cause.LASER, sim2.cause)
+    }
+
+    @Test
+    fun teleportAndKeyLock() {
+        val l = room("""
+            ################################
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #.............L................#
+            #.............L................#
+            #.............L................#
+            #.P.1.k.Q.....L.........1....AB#
+            ################################
+        """) { '1' to teleport() }
+        val sim = Sim(l)
+        run(sim, 30, In.RIGHT, 0)
+        assertTrue(sim.px[ION] > 20f, "teleported: x=${sim.px[ION]}")
+        val sim2 = Sim(l)
+        run(sim2, 200, 0, In.LEFT) // Spore takes the key, teleports, walks into the lock
+        assertTrue(sim2.locksOpen != 0L, "lock should open, key=${sim2.keyState[0]} x=${sim2.px[SPORE]}")
+        assertEquals(-2, sim2.keyState[0])
+    }
+
+    @Test
+    fun platformCarriesRider() {
+        val l = room("""
+            ################################
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..M...........................#
+            #.P.Q..1.....................AB#
+            ################################
+        """) { 'M' to platform(3, dy = -8f, ch = 0, speed = 3f); '1' to plate(0) }
+        val sim = Sim(l)
+        // Ion hops onto the lift, Spore walks to the plate
+        repeat(40) { sim.step(In.JUMP or (if (sim.py[ION] + Phys.PH < 14.9f || sim.pground[ION] >= 1000 && sim.pground[ION] < 2000) In.RIGHT else 0), 0) }
+        repeat(3) { sim.step(In.LEFT, 0) }
+        run(sim, 40, 0, 0)
+        val before = sim.py[ION]
+        run(sim, 26, 0, In.RIGHT)
+        run(sim, 200, 0, 0)
+        println("lift: ion y $before -> ${sim.py[ION]}, ground=${sim.pground[ION]}")
+        assertTrue(sim.py[ION] < before - 6f, "Ion should ride the lift up")
+    }
+}

@@ -1,0 +1,993 @@
+package kt3
+
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+
+object Key {
+    const val LEFT = 1
+    const val RIGHT = 2
+    const val JUMP = 3
+    const val LEFT2 = 4
+    const val RIGHT2 = 5
+    const val JUMP2 = 6
+    const val BACK = 7
+    const val OK = 8
+}
+
+private class Pointer(var x: Float, var y: Float, val sx: Float, val sy: Float, val t: Long) {
+    var moved = false
+}
+
+private class Hit(val x: Float, val y: Float, val w: Float, val h: Float, val action: () -> Unit)
+
+/** The whole game UI: menus, network screens, lobby, level select and gameplay. */
+class App(val platform: Platform) {
+    enum class Screen { MAIN, NETWORK, HOSTING, CONNECTING, LOBBY, LEVELS, GAME, SETTINGS }
+
+    var screen = Screen.MAIN
+    private var time = 0f
+    private var acc = 0f
+    private val renderer = Renderer()
+    private val menuRenderer = Renderer()
+
+    // input
+    private val pointers = HashMap<Int, Pointer>()
+    private val taps = ArrayList<FloatArray>()
+    private val keys = HashSet<Int>()
+    private val keyPresses = ArrayList<Int>()
+    private var hits = ArrayList<Hit>()
+    private var nextHits = ArrayList<Hit>()
+    private var scroll = 0f
+
+    // settings / progress
+    var playerName = platform.prefGet("name") ?: platform.deviceName().take(16)
+    var soundOn = platform.prefGet("sound") != "0"
+    var musicOn = platform.prefGet("music") != "0"
+    var vibrateOn = platform.prefGet("vibrate") != "0"
+    var controlScale = (platform.prefGet("ctrl") ?: "1.0").toFloatOrNull() ?: 1f
+    var unlocked = (platform.prefGet("unlocked") ?: "0").toIntOrNull() ?: 0
+    val stars = IntArray(30) { (platform.prefGet("stars$it") ?: "0").toIntOrNull() ?: 0 }
+    val bestTime = IntArray(30) { (platform.prefGet("time$it") ?: "0").toIntOrNull() ?: 0 }
+
+    // networking state
+    private var netTab = 0
+    private var selectedIface = platform.prefGet("iface") ?: ""
+    private val discovery = LanDiscovery()
+    private var listener: HostListener? = null
+    private var beacon: Beacon? = null
+    private var hostViaTailscale = false
+    private var connectError = ""
+    private var connectThread: Thread? = null
+    @Volatile private var pendingConn: Connection? = null
+    @Volatile private var pendingConnError: String? = null
+    private var tsStatus = TsStatus()
+    private var tsPollT = 0f
+    private var tsStarted = false
+    private var netsCache: List<NetIface> = emptyList()
+    private var netsT = 99f
+    private var wifiName: String? = null
+
+    // session
+    private var session: Session? = null
+    private var lobbyLevel = 0
+    private var hintT = 0f
+    private var paused = false
+    private var winShownFor = -1
+    private var lastPhase = Sim.PLAY
+    private var deathFlash = 0f
+    private var message = ""
+    private var messageT = 0f
+
+    init {
+        platform.music(musicOn)
+        lobbyLevel = unlocked.coerceIn(0, 29)
+    }
+
+    // ================================================================== input API
+    fun touchDown(id: Int, x: Float, y: Float) { pointers[id] = Pointer(x, y, x, y, System.currentTimeMillis()) }
+    fun touchMove(id: Int, x: Float, y: Float) {
+        val p = pointers[id] ?: return
+        if (abs(x - p.sx) + abs(y - p.sy) > 24f) p.moved = true
+        if (screen == Screen.LEVELS || screen == Screen.NETWORK) { scroll += (y - p.y) }
+        p.x = x; p.y = y
+    }
+    fun touchUp(id: Int, x: Float, y: Float) {
+        val p = pointers.remove(id) ?: return
+        if (!p.moved && System.currentTimeMillis() - p.t < 600) taps.add(floatArrayOf(p.sx, p.sy))
+    }
+    fun touchCancel(id: Int) { pointers.remove(id) }
+    fun keyDown(k: Int) { if (keys.add(k)) keyPresses.add(k) }
+    fun keyUp(k: Int) { keys.remove(k) }
+    fun back() = keyPresses.add(Key.BACK)
+
+    fun onPause() { if (screen == Screen.GAME && session?.mode == Session.LOCAL) paused = true }
+
+    // ================================================================== update
+    fun frame(g: Gfx, dt: Float) {
+        val d = dt.coerceIn(0f, 0.1f)
+        time += d
+        acc += d
+        var steps = 0
+        while (acc >= Phys.DT && steps < 5) { fixedTick(g); acc -= Phys.DT; steps++ }
+        if (steps == 5) acc = 0f
+        handleTaps()
+        render(g, d)
+    }
+
+    private fun sfx(id: Int, vol: Float = 1f, pitch: Float = 1f) { if (soundOn && id >= 0) platform.playSound(id, vol, pitch) }
+
+    private fun fixedTick(g: Gfx) {
+        val now = System.currentTimeMillis()
+        // async connection results
+        pendingConn?.let { c -> pendingConn = null; onConnected(c, Session.CLIENT) }
+        pendingConnError?.let { e -> pendingConnError = null; connectError = e; screen = Screen.NETWORK }
+        listener?.let { l -> l.accepted?.let { c -> if (session == null) onConnected(c, Session.HOST) } }
+
+        if (screen == Screen.NETWORK || screen == Screen.HOSTING) {
+            netsT += Phys.DT
+            if (netsT > 3f) { netsT = 0f; netsCache = platform.networks(); wifiName = platform.wifiName() }
+        }
+        val ts = platform.tailscale
+        if (ts != null && tsStarted) {
+            tsPollT += Phys.DT
+            if (tsPollT > 1f) { tsPollT = 0f; Thread { tsStatus = ts.status() }.start() }
+        }
+
+        val s = session ?: return
+        s.poll(now)
+        if (s.lobbyChanged) { s.lobbyChanged = false }
+        if (s.mode == Session.CLIENT && s.startRequested >= 0) {
+            val idx = s.startRequested; s.startRequested = -1
+            beginLevel(idx)
+        }
+        if (s.toLobby) { s.toLobby = false; if (s.mode == Session.CLIENT) { screen = Screen.LOBBY; s.sim = null } }
+        for (m in s.marks) { renderer.pings.add(Ping(m[0], m[1], m[2].toInt())); sfx(Sfx.PING, 0.7f) }
+        s.marks.clear()
+
+        if (screen != Screen.GAME || s.sim == null) return
+        if (paused && s.mode == Session.LOCAL) return
+        val (b1, b2) = gameInput(g)
+        s.tick(b1, b2)
+        val sim = s.sim ?: return
+        for (e in s.events) {
+            val type = e[0].toInt()
+            renderer.onEvent(type, e[1], e[2], e[3].toInt())
+            val who = e[3].toInt()
+            val vol = if (type == Ev.JUMP || type == Ev.LAND) (if (s.localIdx < 0 || who == s.localIdx) 0.6f else 0.35f) else 1f
+            sfx(Sfx.forEvent(type), vol)
+            if (type == Ev.DIE && vibrateOn) platform.vibrate(120)
+        }
+        if (sim.phase == Sim.DEAD && lastPhase != Sim.DEAD) deathFlash = 1f
+        if (sim.phase == Sim.WIN && lastPhase != Sim.WIN) onWin(sim)
+        lastPhase = sim.phase
+        if (hintT > 0f) hintT -= Phys.DT
+    }
+
+    private fun toastMsg(t: String) { message = t; messageT = 4f }
+
+    private fun onWin(sim: Sim) {
+        val i = sim.level.index
+        val allGems = sim.gemCount() == sim.level.gems.size
+        val fast = sim.tick / 60f <= sim.level.par
+        val st = 1 + (if (allGems) 1 else 0) + (if (fast) 1 else 0)
+        if (st > stars[i]) { stars[i] = st; platform.prefPut("stars$i", "$st") }
+        if (bestTime[i] == 0 || sim.tick < bestTime[i]) { bestTime[i] = sim.tick; platform.prefPut("time$i", "${sim.tick}") }
+        if (i + 1 > unlocked && i + 1 < 30) { unlocked = i + 1; platform.prefPut("unlocked", "$unlocked") }
+        if (i == 29 && unlocked < 29) { unlocked = 29; platform.prefPut("unlocked", "29") }
+        session?.send(msg(Proto.PROGRESS) { writeInt(unlocked) })
+        winShownFor = i
+    }
+
+    // ================================================================== controls
+    private class Btn(val x: Float, val y: Float, val r: Float, val kind: Int, val who: Int)
+    private val ctrl = ArrayList<Btn>()
+
+    private fun layoutControls(g: Gfx, local: Boolean) {
+        ctrl.clear()
+        val h = g.height; val w = g.width
+        val r = h * 0.085f * controlScale
+        val m = r * 0.35f
+        val by = h - m - r
+        if (!local) {
+            ctrl += Btn(m + r, by, r, 0, 0)
+            ctrl += Btn(m + r * 3.3f, by, r, 1, 0)
+            ctrl += Btn(w - m - r * 1.25f, by - r * 0.15f, r * 1.25f, 2, 0)
+        } else {
+            ctrl += Btn(m + r, by, r, 0, 0)
+            ctrl += Btn(m + r * 3.3f, by, r, 1, 0)
+            ctrl += Btn(m + r * 2.15f, by - r * 2.35f, r, 2, 0)
+            ctrl += Btn(w - m - r * 3.3f, by, r, 0, 1)
+            ctrl += Btn(w - m - r, by, r, 1, 1)
+            ctrl += Btn(w - m - r * 2.15f, by - r * 2.35f, r, 2, 1)
+        }
+    }
+
+    private fun overBtn(x: Float, y: Float): Btn? {
+        var best: Btn? = null; var bd = Float.MAX_VALUE
+        for (b in ctrl) {
+            val d = (x - b.x) * (x - b.x) + (y - b.y) * (y - b.y)
+            if (d < b.r * b.r * 1.7f && d < bd) { bd = d; best = b }
+        }
+        return best
+    }
+
+    private fun gameInput(g: Gfx): Pair<Int, Int> {
+        val s = session ?: return 0 to 0
+        val local = s.mode == Session.LOCAL
+        layoutControls(g, local)
+        val bits = IntArray(2)
+        if (!paused) for (p in pointers.values) {
+            val b = overBtn(p.x, p.y) ?: continue
+            bits[b.who] = bits[b.who] or when (b.kind) { 0 -> In.LEFT; 1 -> In.RIGHT; else -> In.JUMP }
+        }
+        fun k(code: Int, bit: Int, who: Int) { if (code in keys) bits[who] = bits[who] or bit }
+        if (local) {
+            k(Key.LEFT, In.LEFT, 0); k(Key.RIGHT, In.RIGHT, 0); k(Key.JUMP, In.JUMP, 0)
+            k(Key.LEFT2, In.LEFT, 1); k(Key.RIGHT2, In.RIGHT, 1); k(Key.JUMP2, In.JUMP, 1)
+        } else {
+            k(Key.LEFT, In.LEFT, 0); k(Key.RIGHT, In.RIGHT, 0); k(Key.JUMP, In.JUMP, 0)
+            k(Key.LEFT2, In.LEFT, 0); k(Key.RIGHT2, In.RIGHT, 0); k(Key.JUMP2, In.JUMP, 0)
+        }
+        // cancel contradictory directions
+        for (i in 0..1) if (bits[i] and 3 == 3) bits[i] = bits[i] and 3.inv()
+        return bits[0] to bits[1]
+    }
+
+    // ================================================================== taps
+    private fun handleTaps() {
+        val presses = ArrayList(keyPresses); keyPresses.clear()
+        for (k in presses) if (k == Key.BACK) onBack()
+        val list = ArrayList(taps); taps.clear()
+        for (t in list) {
+            var handled = false
+            for (h in hits.asReversed()) {
+                if (t[0] >= h.x && t[0] <= h.x + h.w && t[1] >= h.y && t[1] <= h.y + h.h) {
+                    sfx(Sfx.CLICK, 0.6f); h.action(); handled = true; break
+                }
+            }
+            if (!handled) onFreeTap(t[0], t[1])
+        }
+    }
+
+    private fun onFreeTap(x: Float, y: Float) {
+        if (screen != Screen.GAME) return
+        val s = session ?: return
+        if (hintT > 0f) { hintT = 0f; return }
+        if (paused || s.sim?.phase == Sim.WIN) return
+        if (overBtn(x, y) != null) return
+        val wx = renderer.toWorldX(x); val wy = renderer.toWorldY(y)
+        if (wx < 0 || wy < 0 || wx > Level.W || wy > Level.H) return
+        val who = if (s.localIdx < 0) (if (x < renderer.ox + Level.W * renderer.scale / 2) ION else SPORE) else s.localIdx
+        renderer.pings.add(Ping(wx, wy, who))
+        sfx(Sfx.PING, 0.7f)
+        s.sendMark(wx, wy, who)
+    }
+
+    private fun onBack() {
+        when (screen) {
+            Screen.MAIN -> platform.exit()
+            Screen.NETWORK, Screen.SETTINGS -> screen = Screen.MAIN
+            Screen.HOSTING, Screen.CONNECTING -> leaveSession()
+            Screen.LOBBY -> leaveSession()
+            Screen.LEVELS -> screen = if (session?.mode == Session.LOCAL) Screen.MAIN else Screen.LOBBY
+            Screen.GAME -> paused = !paused
+        }
+    }
+
+    // ================================================================== flows
+    private fun startLocal() {
+        session = Session(Session.LOCAL, null)
+        screen = Screen.LEVELS
+    }
+
+    private fun startHosting(viaTs: Boolean) {
+        stopHosting()
+        connectError = ""
+        try {
+            var l: HostListener? = null
+            for (p in Proto.GAME_PORT..Proto.GAME_PORT + 10) {
+                try { l = HostListener(p); break } catch (_: Exception) {}
+            }
+            val lis = l ?: throw IllegalStateException("Не удалось открыть порт")
+            listener = lis
+            hostViaTailscale = viaTs
+            if (viaTs) {
+                val err = platform.tailscale?.expose(lis.port)
+                if (err != null) { connectError = "Tailscale: $err"; stopHosting(); return }
+            } else {
+                platform.multicastLock(true)
+                beacon = Beacon(playerName, lis.port) {
+                    val sel = netsCache.firstOrNull { it.name == selectedIface }
+                    listOfNotNull(sel?.broadcast) + netsCache.mapNotNull { it.broadcast }
+                }
+            }
+            screen = Screen.HOSTING
+        } catch (e: Exception) {
+            connectError = e.message ?: "ошибка"
+        }
+    }
+
+    private fun stopHosting() {
+        beacon?.stop(); beacon = null
+        listener?.let { l -> if (hostViaTailscale) platform.tailscale?.unexpose(l.port); l.stop() }
+        listener = null
+    }
+
+    private fun joinLan(addr: String, port: Int) {
+        connectError = ""
+        screen = Screen.CONNECTING
+        connectThread = Thread {
+            try { pendingConn = Connection.connect(addr, port) } catch (e: Exception) { pendingConnError = "Не удалось подключиться к $addr: ${e.message}" }
+        }.apply { isDaemon = true; start() }
+    }
+
+    private fun joinTailscale(ip: String) {
+        val ts = platform.tailscale ?: return
+        connectError = ""
+        screen = Screen.CONNECTING
+        connectThread = Thread {
+            try {
+                var c: Connection? = null
+                var last: Exception? = null
+                for (p in Proto.GAME_PORT..Proto.GAME_PORT + 2) {
+                    try { val lp = ts.connect(ip, p); c = Connection.connect("127.0.0.1", lp); break } catch (e: Exception) { last = e }
+                }
+                pendingConn = c ?: throw last ?: IllegalStateException("нет ответа")
+            } catch (e: Exception) { pendingConnError = "Tailscale: не удалось подключиться к $ip (${e.message})" }
+        }.apply { isDaemon = true; start() }
+    }
+
+    private fun onConnected(c: Connection, mode: Int) {
+        beacon?.stop(); beacon = null
+        val s = Session(mode, c)
+        session = s
+        s.sendHello(playerName, unlocked)
+        if (mode == Session.HOST) s.sendLobby(lobbyLevel)
+        screen = Screen.LOBBY
+        sfx(Sfx.KEY)
+        if (vibrateOn) platform.vibrate(40)
+    }
+
+    private fun leaveSession() {
+        session?.close(); session = null
+        stopHosting()
+        platform.multicastLock(false)
+        discovery.stop()
+        paused = false
+        screen = Screen.MAIN
+    }
+
+    private fun beginLevel(idx: Int) {
+        val s = session ?: return
+        s.startLevel(idx)
+        renderer.resetVisuals()
+        lobbyLevel = idx
+        hintT = 8f
+        paused = false
+        winShownFor = -1
+        lastPhase = Sim.PLAY
+        screen = Screen.GAME
+    }
+
+    private fun maxUnlocked(): Int {
+        val s = session
+        return if (s != null && s.mode != Session.LOCAL) max(unlocked, s.remoteProgress) else unlocked
+    }
+
+    // ================================================================== rendering helpers
+    private fun hit(x: Float, y: Float, w: Float, h: Float, action: () -> Unit) { nextHits.add(Hit(x, y, w, h, action)) }
+
+    private fun button(g: Gfx, x: Float, y: Float, w: Float, h: Float, label: String, color: Int = Col.rgb(0x3A6BFF), enabled: Boolean = true, small: Boolean = false, action: () -> Unit) {
+        val pressed = enabled && pointers.values.any { it.x in x..(x + w) && it.y in y..(y + h) }
+        val c = if (!enabled) Col.rgb(0x3A3F52) else if (pressed) Col.lighten(color, 0.2f) else color
+        val r = h * 0.3f
+        g.fillRoundRect(x, y + h * 0.06f, w, h, r, Fill.solid(Col.alpha(Col.BLACK, 0.35f)))
+        g.fillRoundRect(x, y, w, h, r, Fill.linear(x, y, Col.lighten(c, 0.18f), x, y + h, Col.darken(c, 0.25f)))
+        g.strokeRoundRect(x, y, w, h, r, max(1.5f, h * 0.03f), Col.alpha(Col.lighten(c, 0.5f), 0.6f))
+        val ts = if (small) h * 0.36f else h * 0.42f
+        var label2 = label
+        while (g.textWidth(label2, ts, true) > w * 0.92f && label2.length > 4) label2 = label2.dropLast(2) + "…"
+        g.text(label2, x + w / 2, y + h * 0.5f + ts * 0.36f, ts, if (enabled) Col.WHITE else Col.rgb(0x8890A8), 1, true)
+        if (enabled) hit(x, y, w, h, action)
+    }
+
+    private fun panel(g: Gfx, x: Float, y: Float, w: Float, h: Float) {
+        g.fillRoundRect(x, y, w, h, min(w, h) * 0.06f, Fill.linear(x, y, Col.argb(225, 22, 26, 48), x, y + h, Col.argb(235, 12, 14, 28)))
+        g.strokeRoundRect(x, y, w, h, min(w, h) * 0.06f, 2f, Col.argb(120, 120, 150, 255))
+    }
+
+    private fun title(g: Gfx, text: String, y: Float, size: Float) {
+        g.text(text, g.width / 2 + size * 0.05f, y + size * 0.06f, size, Col.alpha(Col.BLACK, 0.5f), 1, true)
+        g.text(text, g.width / 2, y, size, Col.WHITE, 1, true)
+    }
+
+    private fun menuBackground(g: Gfx) {
+        menuRenderer.drawBackground(g, Pal.THEMES[0], 0, time)
+        // floating glow orbs
+        g.setAdditive(true)
+        for (i in 0 until 8) {
+            val cx = g.width * (0.1f + 0.8f * hash(i, 3)) + sin(time * 0.3f + i) * g.width * 0.03f
+            val cy = g.height * (0.2f + 0.6f * hash(i, 4)) + cos(time * 0.25f + i) * g.height * 0.04f
+            val r = g.height * (0.08f + 0.1f * hash(i, 5))
+            val c = if (i % 2 == 0) Pal.ION else Pal.SPORE
+            g.fillOval(cx - r, cy - r, r * 2, r * 2, Fill.radial(cx, cy, r, Col.alpha(c, 0.18f), Col.withA(c, 0)))
+        }
+        g.setAdditive(false)
+    }
+
+    // ================================================================== render
+    private fun render(g: Gfx, dt: Float) {
+        nextHits = ArrayList()
+        when (screen) {
+            Screen.MAIN -> drawMain(g)
+            Screen.NETWORK -> drawNetwork(g)
+            Screen.HOSTING -> drawHosting(g)
+            Screen.CONNECTING -> drawConnecting(g)
+            Screen.LOBBY -> drawLobby(g)
+            Screen.LEVELS -> drawLevels(g)
+            Screen.GAME -> drawGame(g, dt)
+            Screen.SETTINGS -> drawSettings(g)
+        }
+        if (messageT > 0f) {
+            messageT -= dt
+            val s = g.height * 0.04f
+            val w = g.textWidth(message, s, true) + s * 2
+            val a = min(1f, messageT)
+            g.fillRoundRect(g.width / 2 - w / 2, g.height * 0.86f, w, s * 2.2f, s, Fill.solid(Col.alpha(Col.argb(230, 30, 20, 40), a)))
+            g.text(message, g.width / 2, g.height * 0.86f + s * 1.45f, s, Col.alpha(Col.WHITE, a), 1, true)
+        }
+        hits = nextHits
+    }
+
+    private fun drawMain(g: Gfx) {
+        menuBackground(g)
+        val h = g.height; val w = g.width
+        val ts = h * 0.16f
+        // title
+        val ty = h * 0.25f
+        g.setAdditive(true)
+        g.fillOval(w / 2 - ts * 3, ty - ts * 1.6f, ts * 6, ts * 2.4f, Fill.radial(w / 2, ty - ts * 0.4f, ts * 3, Col.argb(70, 120, 200, 255), Col.argb(0, 120, 200, 255)))
+        g.setAdditive(false)
+        title(g, "СВЯЗЬ", ty, ts)
+        g.text("Ион и Спора", w / 2, ty + ts * 0.55f, ts * 0.32f, Col.rgb(0xBFD8FF), 1, false)
+        // characters
+        g.save()
+        val cs = h * 0.16f
+        g.translate(w / 2, h * 0.58f); g.scale(cs, cs)
+        val bob = sin(time * 3f) * 0.05f
+        menuRenderer.drawCharacter(g, ION, -1.6f, 0.5f + bob, 1f, 1f, 1, 0f, 0f, time, 0)
+        menuRenderer.drawCharacter(g, SPORE, 1.6f, 0.5f - bob, 1f, 1f, -1, 0f, 0f, time, 1)
+        // the bond between them
+        g.setAdditive(true)
+        val n = 20
+        val xs = FloatArray(n + 1); val ys = FloatArray(n + 1)
+        for (i in 0..n) { val t = i / n.toFloat(); xs[i] = -1.6f + 3.2f * t; ys[i] = 0.05f + sin(time * 4 + t * 8) * 0.06f + 0.35f * 4 * t * (1 - t) * 0.3f }
+        g.strokePoly(xs, ys, n + 1, false, 0.12f, Col.argb(90, 200, 255, 200))
+        g.strokePoly(xs, ys, n + 1, false, 0.04f, Col.argb(230, 230, 255, 230))
+        g.setAdditive(false)
+        g.restore()
+        // buttons
+        val bw = min(w * 0.36f, h * 0.9f); val bh = h * 0.1f
+        val bx = w / 2 - bw / 2
+        var y = h * 0.66f
+        button(g, bx, y, bw, bh, "Играть по сети", Col.rgb(0x2F7BFF)) { screen = Screen.NETWORK; discovery.startListening(); platform.multicastLock(true); netsT = 99f }
+        y += bh * 1.2f
+        button(g, bx, y, bw * 0.49f, bh, "Один экран", Col.rgb(0x2E9E5B), small = true) { startLocal() }
+        button(g, bx + bw * 0.51f, y, bw * 0.49f, bh, "Настройки", Col.rgb(0x6A4BC4), small = true) { screen = Screen.SETTINGS }
+        g.text("Кооперативная головоломка для двоих · 30 уровней", w / 2, h * 0.97f, h * 0.028f, Col.argb(150, 200, 210, 255), 1)
+    }
+
+    private fun drawSettings(g: Gfx) {
+        menuBackground(g)
+        val h = g.height; val w = g.width
+        title(g, "Настройки", h * 0.13f, h * 0.08f)
+        val pw = min(w * 0.6f, h * 1.3f); val px = w / 2 - pw / 2
+        panel(g, px, h * 0.18f, pw, h * 0.72f)
+        val bh = h * 0.085f
+        var y = h * 0.22f
+        val lx = px + pw * 0.05f
+        fun row(label: String, value: String, action: () -> Unit) {
+            g.text(label, lx, y + bh * 0.64f, bh * 0.38f, Col.WHITE, 0, false)
+            button(g, px + pw * 0.55f, y, pw * 0.4f, bh, value, Col.rgb(0x34407A), small = true, action = action)
+            y += bh * 1.22f
+        }
+        row("Имя игрока", playerName) { platform.textInput("Ваше имя", playerName, "Имя") { v -> if (!v.isNullOrBlank()) { playerName = v.trim().take(16); platform.prefPut("name", playerName) } } }
+        row("Звуки", if (soundOn) "Вкл" else "Выкл") { soundOn = !soundOn; platform.prefPut("sound", if (soundOn) "1" else "0") }
+        row("Музыка", if (musicOn) "Вкл" else "Выкл") { musicOn = !musicOn; platform.prefPut("music", if (musicOn) "1" else "0"); platform.music(musicOn) }
+        row("Вибрация", if (vibrateOn) "Вкл" else "Выкл") { vibrateOn = !vibrateOn; platform.prefPut("vibrate", if (vibrateOn) "1" else "0") }
+        row("Размер кнопок", "${(controlScale * 100).toInt()}%") {
+            controlScale = when { controlScale < 0.95f -> 1f; controlScale < 1.15f -> 1.25f; else -> 0.85f }
+            platform.prefPut("ctrl", "$controlScale")
+        }
+        row("Прогресс", "Сбросить") {
+            unlocked = 0; platform.prefPut("unlocked", "0")
+            for (i in 0 until 30) { stars[i] = 0; bestTime[i] = 0; platform.prefPut("stars$i", "0"); platform.prefPut("time$i", "0") }
+            toastMsg("Прогресс сброшен")
+        }
+        button(g, w / 2 - pw * 0.2f, h * 0.9f - bh * 0.6f, pw * 0.4f, bh, "Назад", Col.rgb(0x505A80)) { screen = Screen.MAIN }
+    }
+
+    private fun drawNetwork(g: Gfx) {
+        menuBackground(g)
+        val h = g.height; val w = g.width
+        title(g, "Игра по сети", h * 0.1f, h * 0.07f)
+        val pw = min(w * 0.92f, h * 1.9f); val px = w / 2 - pw / 2
+        val top = h * 0.14f
+        val bh = h * 0.08f
+        // tabs
+        val tw = pw / 2
+        button(g, px, top, tw - 4, bh, "Wi-Fi / локальная сеть", if (netTab == 0) Col.rgb(0x2F7BFF) else Col.rgb(0x2A3050), small = true) { netTab = 0 }
+        button(g, px + tw + 4, top, tw - 4, bh, "Tailscale", if (netTab == 1) Col.rgb(0x2F7BFF) else Col.rgb(0x2A3050), small = true) {
+            netTab = 1
+            val ts = platform.tailscale
+            if (ts != null && !tsStarted && platform.prefGet("ts_on") == "1") { tsStarted = true; Thread { ts.start(platform.prefGet("ts_key") ?: "") }.start() }
+        }
+        val py = top + bh * 1.25f
+        val ph = h * 0.98f - py - bh * 1.3f
+        panel(g, px, py, pw, ph)
+        if (netTab == 0) drawLanTab(g, px, py, pw, ph) else drawTsTab(g, px, py, pw, ph)
+        if (connectError.isNotEmpty()) g.text(connectError, w / 2, h * 0.985f - bh * 1.35f, h * 0.03f, Col.rgb(0xFF8A8A), 1, true)
+        button(g, px, h * 0.985f - bh, pw * 0.25f, bh, "Назад", Col.rgb(0x505A80)) { discovery.stop(); platform.multicastLock(false); screen = Screen.MAIN }
+    }
+
+    private fun drawLanTab(g: Gfx, px: Float, py: Float, pw: Float, ph: Float) {
+        val h = g.height
+        val fs = h * 0.032f
+        val bh = h * 0.075f
+        val colW = pw / 2 - pw * 0.04f
+        val lx = px + pw * 0.03f
+        var y = py + fs * 1.8f
+        g.text("Сеть для игры", lx, y, fs * 1.1f, Col.rgb(0xBFD8FF), 0, true)
+        y += fs * 0.8f
+        val ssid = wifiName
+        g.text(if (ssid != null) "Wi-Fi: $ssid" else "Wi-Fi: имя сети скрыто системой", lx, y + fs, fs * 0.85f, Col.argb(200, 220, 230, 255))
+        y += fs * 1.6f
+        val nets = netsCache
+        if (nets.isEmpty()) {
+            g.text("Нет подключения к сети. Включите Wi-Fi или точку доступа.", lx, y + fs, fs * 0.9f, Col.rgb(0xFFB070))
+            y += fs * 2f
+        }
+        if (selectedIface.isEmpty() || nets.none { it.name == selectedIface }) nets.firstOrNull()?.let { selectedIface = it.name }
+        for (n in nets.take(4)) {
+            val sel = n.name == selectedIface
+            button(g, lx, y, colW, bh * 0.85f, (if (sel) "● " else "○ ") + n.label, if (sel) Col.rgb(0x2B8A6B) else Col.rgb(0x2A3050), small = true) {
+                selectedIface = n.name; platform.prefPut("iface", n.name)
+            }
+            y += bh
+        }
+        y += bh * 0.1f
+        button(g, lx, y, colW * 0.49f, bh * 0.85f, "Выбрать Wi-Fi", Col.rgb(0x34407A), small = true) { platform.openWifiSettings() }
+        button(g, lx + colW * 0.51f, y, colW * 0.49f, bh * 0.85f, "Точка доступа", Col.rgb(0x34407A), small = true) { platform.openHotspotSettings() }
+        y += bh * 1.15f
+        button(g, lx, y, colW, bh, "Создать игру", Col.rgb(0x2F9E5B)) { startHosting(false) }
+
+        // right column: found games
+        val rx = px + pw / 2 + pw * 0.01f
+        var ry = py + fs * 1.8f
+        g.text("Найденные игры", rx, ry, fs * 1.1f, Col.rgb(0xBFD8FF), 0, true)
+        ry += fs * 0.8f
+        val found = discovery.hosts.values.sortedBy { it.name }
+        if (found.isEmpty()) {
+            val dots = ".".repeat(1 + (time * 2).toInt() % 3)
+            g.text("Ищем игры в этой сети$dots", rx, ry + fs * 1.2f, fs * 0.9f, Col.argb(180, 220, 230, 255))
+            g.text("Оба устройства должны быть в одной Wi-Fi сети", rx, ry + fs * 2.6f, fs * 0.8f, Col.argb(140, 220, 230, 255))
+            ry += fs * 3.5f
+        }
+        for (f in found.take(4)) {
+            button(g, rx, ry, colW, bh * 0.9f, "${f.name}  (${f.address})", Col.rgb(0x2F7BFF), small = true) { joinLan(f.address, f.port) }
+            ry += bh * 1.05f
+        }
+        button(g, rx, py + ph - bh * 1.2f, colW, bh, "Подключиться по IP", Col.rgb(0x34407A), small = true) {
+            platform.textInput("IP-адрес хоста", platform.prefGet("last_ip") ?: "192.168.", "например 192.168.1.5") { v ->
+                if (!v.isNullOrBlank()) {
+                    val t = v.trim(); platform.prefPut("last_ip", t)
+                    val parts = t.split(":")
+                    joinLan(parts[0], parts.getOrNull(1)?.toIntOrNull() ?: Proto.GAME_PORT)
+                }
+            }
+        }
+    }
+
+    private fun drawTsTab(g: Gfx, px: Float, py: Float, pw: Float, ph: Float) {
+        val h = g.height
+        val fs = h * 0.032f
+        val bh = h * 0.075f
+        val lx = px + pw * 0.03f
+        val colW = pw / 2 - pw * 0.04f
+        val ts = platform.tailscale
+        var y = py + fs * 1.8f
+        if (ts == null) {
+            g.text("Tailscale недоступен в этой сборке.", lx, y, fs, Col.rgb(0xFFB070)); return
+        }
+        val st = tsStatus
+        val stateText = when {
+            !tsStarted -> "выключен"
+            st.state == "Running" -> "подключён"
+            st.state == "NeedsLogin" -> "нужен вход"
+            st.state == "NeedsMachineAuth" -> "ждёт одобрения администратора"
+            st.state == "Stopped" || st.state == "NoState" || st.state == "Starting" -> "запускается…"
+            else -> st.state
+        }
+        g.text("Встроенный Tailscale: $stateText", lx, y, fs * 1.1f, Col.rgb(0xBFD8FF), 0, true)
+        y += fs * 1.5f
+        if (st.running) {
+            g.text("Это устройство: ${st.selfName}  ${st.selfIp}", lx, y, fs * 0.9f, Col.WHITE); y += fs * 1.4f
+        }
+        if (st.error.isNotEmpty() && !st.running && tsStarted) { g.text(st.error.take(80), lx, y, fs * 0.8f, Col.rgb(0xFF9A9A)); y += fs * 1.4f }
+        y += fs * 0.5f
+        if (!tsStarted) {
+            g.text("Играйте через интернет, как в одной сети.", lx, y, fs * 0.85f, Col.argb(200, 220, 230, 255)); y += fs * 1.3f
+            g.text("Нужен бесплатный аккаунт tailscale.com на обоих устройствах.", lx, y, fs * 0.85f, Col.argb(200, 220, 230, 255)); y += fs * 1.2f
+            button(g, lx, y, colW, bh, "Включить Tailscale", Col.rgb(0x2F7BFF)) {
+                tsStarted = true; platform.prefPut("ts_on", "1")
+                Thread { ts.start(platform.prefGet("ts_key") ?: "") }.start()
+            }
+            y += bh * 1.15f
+            button(g, lx, y, colW, bh * 0.85f, "Войти по auth-ключу", Col.rgb(0x34407A), small = true) {
+                platform.textInput("Auth-ключ Tailscale", "", "tskey-auth-…") { v ->
+                    if (!v.isNullOrBlank()) {
+                        platform.prefPut("ts_key", v.trim()); platform.prefPut("ts_on", "1"); tsStarted = true
+                        Thread { ts.start(v.trim()) }.start()
+                    }
+                }
+            }
+        } else if (st.authUrl.isNotEmpty() && !st.running) {
+            g.text("Откройте ссылку и войдите в свой аккаунт Tailscale:", lx, y, fs * 0.85f, Col.WHITE); y += fs * 1.2f
+            button(g, lx, y, colW, bh, "Войти в Tailscale", Col.rgb(0x2F7BFF)) { platform.openUrl(st.authUrl) }
+            y += bh * 1.1f
+            button(g, lx, y, colW, bh * 0.85f, "Скопировать ссылку", Col.rgb(0x34407A), small = true) { platform.copyText(st.authUrl); toastMsg("Ссылка скопирована") }
+        } else if (st.running) {
+            button(g, lx, y, colW, bh, "Создать игру через Tailscale", Col.rgb(0x2F9E5B), small = true) { startHosting(true) }
+            y += bh * 1.15f
+            button(g, lx, y, colW, bh * 0.85f, "Выйти из аккаунта", Col.rgb(0x7A3A4A), small = true) {
+                Thread { ts.logout() }.start(); tsStarted = false; platform.prefPut("ts_on", "0"); platform.prefPut("ts_key", ""); tsStatus = TsStatus()
+            }
+        } else {
+            val dots = ".".repeat(1 + (time * 2).toInt() % 3)
+            g.text("Подключаемся к сети Tailscale$dots", lx, y, fs * 0.9f, Col.WHITE)
+        }
+        // peers
+        val rx = px + pw / 2 + pw * 0.01f
+        var ry = py + fs * 1.8f
+        g.text("Устройства в вашей сети", rx, ry, fs * 1.1f, Col.rgb(0xBFD8FF), 0, true)
+        ry += fs * 0.8f
+        if (!st.running) { g.text("Появятся после входа", rx, ry + fs * 1.2f, fs * 0.9f, Col.argb(160, 220, 230, 255)) }
+        else if (st.peers.isEmpty()) {
+            g.text("Других устройств пока нет.", rx, ry + fs * 1.2f, fs * 0.9f, Col.argb(180, 220, 230, 255))
+            g.text("Друг должен войти в тот же tailnet", rx, ry + fs * 2.5f, fs * 0.8f, Col.argb(140, 220, 230, 255))
+            g.text("(или поделитесь с ним устройством).", rx, ry + fs * 3.6f, fs * 0.8f, Col.argb(140, 220, 230, 255))
+        }
+        for (p in st.peers.take(6)) {
+            val label = "${if (p.online) "●" else "○"} ${p.name}  ${p.ip}"
+            button(g, rx, ry, colW, bh * 0.85f, label, if (p.online) Col.rgb(0x2F7BFF) else Col.rgb(0x2A3050), small = true, enabled = p.online) { joinTailscale(p.ip) }
+            ry += bh
+        }
+    }
+
+    private fun drawHosting(g: Gfx) {
+        menuBackground(g)
+        val h = g.height; val w = g.width
+        title(g, "Ожидание напарника", h * 0.2f, h * 0.07f)
+        val pw = min(w * 0.7f, h * 1.4f); val px = w / 2 - pw / 2
+        panel(g, px, h * 0.27f, pw, h * 0.48f)
+        val fs = h * 0.035f
+        var y = h * 0.34f
+        val port = listener?.port ?: Proto.GAME_PORT
+        if (hostViaTailscale) {
+            g.text("Игра доступна в вашей сети Tailscale", w / 2, y, fs, Col.WHITE, 1, true); y += fs * 1.6f
+            g.text("Ваш адрес: ${tsStatus.selfName}  ${tsStatus.selfIp}", w / 2, y, fs, Col.rgb(0x9FE8FF), 1); y += fs * 1.6f
+            g.text("Напарник выбирает вас в списке устройств Tailscale.", w / 2, y, fs * 0.8f, Col.argb(200, 220, 230, 255), 1)
+        } else {
+            val sel = netsCache.firstOrNull { it.name == selectedIface } ?: netsCache.firstOrNull()
+            g.text("Игра видна в локальной сети", w / 2, y, fs, Col.WHITE, 1, true); y += fs * 1.6f
+            g.text("Сеть: ${sel?.label ?: "нет сети"}", w / 2, y, fs * 0.9f, Col.rgb(0x9FE8FF), 1); y += fs * 1.5f
+            g.text("Ваш IP: ${sel?.ip ?: "?"}" + (if (port != Proto.GAME_PORT) ":$port" else ""), w / 2, y, fs * 1.2f, Col.rgb(0xD8FF7A), 1, true); y += fs * 1.6f
+            g.text("Напарник увидит вашу игру в списке или введёт этот IP.", w / 2, y, fs * 0.8f, Col.argb(200, 220, 230, 255), 1)
+        }
+        // spinner
+        val cx = w / 2; val cy = h * 0.67f; val r = h * 0.035f
+        for (i in 0 until 8) {
+            val a = time * 4f + i * PI.toFloat() / 4
+            g.fillOval(cx + cos(a) * r - r * 0.18f, cy + sin(a) * r - r * 0.18f, r * 0.36f, r * 0.36f, Fill.solid(Col.alpha(Pal.ION_GLOW, (i + 1) / 8f)))
+        }
+        val bh = h * 0.08f
+        button(g, w / 2 - pw * 0.2f, h * 0.8f, pw * 0.4f, bh, "Отмена", Col.rgb(0x7A3A4A)) { leaveSession() }
+    }
+
+    private fun drawConnecting(g: Gfx) {
+        menuBackground(g)
+        val h = g.height; val w = g.width
+        title(g, "Подключение…", h * 0.4f, h * 0.07f)
+        val cx = w / 2; val cy = h * 0.55f; val r = h * 0.035f
+        for (i in 0 until 8) {
+            val a = time * 4f + i * PI.toFloat() / 4
+            g.fillOval(cx + cos(a) * r - r * 0.18f, cy + sin(a) * r - r * 0.18f, r * 0.36f, r * 0.36f, Fill.solid(Col.alpha(Pal.SPORE_GLOW, (i + 1) / 8f)))
+        }
+        button(g, w / 2 - h * 0.25f, h * 0.7f, h * 0.5f, h * 0.08f, "Отмена", Col.rgb(0x7A3A4A)) { screen = Screen.NETWORK }
+    }
+
+    private fun drawLobby(g: Gfx) {
+        menuBackground(g)
+        val s = session ?: run { screen = Screen.MAIN; return }
+        val h = g.height; val w = g.width
+        title(g, "Команда", h * 0.12f, h * 0.07f)
+        if (!s.connected) {
+            g.text(s.disconnectReason.ifEmpty { "Связь потеряна" }, w / 2, h * 0.45f, h * 0.04f, Col.rgb(0xFF9A9A), 1, true)
+            button(g, w / 2 - h * 0.3f, h * 0.6f, h * 0.6f, h * 0.09f, "В меню", Col.rgb(0x505A80)) { leaveSession() }
+            return
+        }
+        val cw = min(w * 0.3f, h * 0.55f); val ch = h * 0.42f
+        val gap = cw * 0.15f
+        val names = arrayOf("", "")
+        names[s.hostRole] = if (s.mode == Session.HOST) playerName else s.remoteName
+        names[1 - s.hostRole] = if (s.mode == Session.CLIENT) playerName else s.remoteName
+        for (who in 0..1) {
+            val x = w / 2 + (if (who == 0) -gap / 2 - cw else gap / 2)
+            val y = h * 0.18f
+            val c = if (who == ION) Pal.ION else Pal.SPORE
+            g.fillRoundRect(x, y, cw, ch, cw * 0.08f, Fill.linear(x, y, Col.alpha(Col.darken(c, 0.55f), 0.9f), x, y + ch, Col.argb(220, 10, 12, 24)))
+            g.strokeRoundRect(x, y, cw, ch, cw * 0.08f, 3f, Col.alpha(c, 0.8f))
+            g.save(); g.translate(x + cw / 2, y + ch * 0.62f); val sc = ch * 0.34f; g.scale(sc, sc)
+            menuRenderer.drawCharacter(g, who, 0f, 0.3f, 1f, 1f, if (who == 0) 1 else -1, 0f, 0f, time, who)
+            g.restore()
+            g.text(if (who == ION) "ИОН" else "СПОРА", x + cw / 2, y + ch * 0.14f, ch * 0.09f, c, 1, true)
+            val me = s.localIdx == who
+            g.text(names[who].ifEmpty { "…" } + if (me) " (вы)" else "", x + cw / 2, y + ch * 0.9f, ch * 0.065f, Col.WHITE, 1, me)
+        }
+        g.text("Ион проходит плазму, Спора — слизь", w / 2, h * 0.65f, h * 0.03f, Col.argb(180, 220, 230, 255), 1)
+        val ping = if (s.rttMs >= 0) "Пинг: ${s.rttMs} мс" else ""
+        g.text(ping, w * 0.97f, h * 0.06f, h * 0.03f, Col.argb(180, 200, 255, 200), 2)
+        val bh = h * 0.09f
+        val bw = min(w * 0.22f, h * 0.5f)
+        val y = h * 0.7f
+        if (s.mode == Session.HOST) {
+            button(g, w / 2 - bw * 1.55f, y, bw, bh, "Поменяться", Col.rgb(0x6A4BC4)) { s.hostRole = 1 - s.hostRole; s.sendLobby(lobbyLevel) }
+            button(g, w / 2 - bw / 2, y, bw, bh, "Уровни", Col.rgb(0x34407A)) { screen = Screen.LEVELS }
+            val next = lobbyLevel.coerceAtMost(maxUnlocked())
+            button(g, w / 2 + bw * 0.55f, y, bw, bh, "Играть: ${next + 1}", Col.rgb(0x2F9E5B), enabled = s.helloOk) { beginLevel(next) }
+        } else {
+            val dots = ".".repeat(1 + (time * 2).toInt() % 3)
+            g.text("Хост выбирает уровень$dots", w / 2, y + bh * 0.6f, h * 0.04f, Col.WHITE, 1, true)
+        }
+        button(g, w / 2 - bw / 2, y + bh * 1.25f, bw, bh * 0.8f, "Выйти", Col.rgb(0x7A3A4A), small = true) { leaveSession() }
+    }
+
+    private fun drawLevels(g: Gfx) {
+        menuBackground(g)
+        val h = g.height; val w = g.width
+        val s = session
+        title(g, "Выбор уровня", h * 0.1f, h * 0.065f)
+        val cols = 6; val rows = 5
+        val gw = min(w * 0.86f, h * 1.55f)
+        val cell = gw / cols
+        val gh = cell * rows * 0.78f
+        val gx = w / 2 - gw / 2; val gy = h * 0.15f
+        val maxU = maxUnlocked()
+        val worlds = arrayOf("Пещеры", "Кузня", "Лаборатория", "Сад", "Тьма")
+        for (i in 0 until 30) {
+            val cx = gx + (i % cols) * cell; val cy = gy + (i / cols) * cell * 0.78f
+            val open = i <= maxU
+            val th = Pal.THEMES[i / 6]
+            val bw = cell * 0.9f; val bhh = cell * 0.7f
+            val x = cx + cell * 0.05f; val y = cy
+            val c = if (open) th.top else Col.rgb(0x2A2E40)
+            g.fillRoundRect(x, y, bw, bhh, bw * 0.12f, Fill.linear(x, y, Col.darken(c, 0.35f), x, y + bhh, Col.darken(c, 0.75f)))
+            g.strokeRoundRect(x, y, bw, bhh, bw * 0.12f, 2f, Col.alpha(c, if (i == lobbyLevel) 1f else 0.5f))
+            if (i == lobbyLevel) g.strokeRoundRect(x - 3, y - 3, bw + 6, bhh + 6, bw * 0.14f, 3f, Col.WHITE)
+            g.text("${i + 1}", x + bw / 2, y + bhh * 0.5f, bhh * 0.36f, if (open) Col.WHITE else Col.rgb(0x60667A), 1, true)
+            if (open) for (k in 0 until 3) {
+                val sx = x + bw / 2 + (k - 1) * bhh * 0.2f; val sy = y + bhh * 0.78f
+                star(g, sx, sy, bhh * 0.08f, if (stars[i] > k) Pal.GOLD else Col.argb(90, 255, 255, 255))
+            }
+            if (i % 6 == 0) g.text(worlds[i / 6], gx - cell * 0.05f, y + bhh * 0.55f, bhh * 0.16f, Col.alpha(th.topLight, 0.8f), 2, true)
+            val canStart = open && (s == null || s.mode != Session.CLIENT)
+            if (canStart) hit(x, y, bw, bhh) {
+                lobbyLevel = i
+                if (s == null) { startLocal() }
+                val ss = session ?: return@hit
+                if (ss.mode == Session.HOST) ss.sendLobby(i)
+                beginLevel(i)
+            }
+        }
+        val bh = h * 0.075f
+        button(g, w / 2 - h * 0.25f, gy + gh + bh * 0.4f, h * 0.5f, bh, "Назад", Col.rgb(0x505A80)) {
+            screen = if (session?.mode == Session.LOCAL) { session = null; Screen.MAIN } else Screen.LOBBY
+        }
+    }
+
+    private fun star(g: Gfx, cx: Float, cy: Float, r: Float, c: Int) {
+        val xs = FloatArray(10); val ys = FloatArray(10)
+        for (i in 0 until 10) {
+            val a = -PI.toFloat() / 2 + i * PI.toFloat() / 5
+            val rr = if (i % 2 == 0) r else r * 0.45f
+            xs[i] = cx + cos(a) * rr; ys[i] = cy + sin(a) * rr
+        }
+        g.fillPoly(xs, ys, 10, Fill.solid(c))
+    }
+
+    // ================================================================== game screen
+    private fun drawGame(g: Gfx, dt: Float) {
+        val s = session ?: run { screen = Screen.MAIN; return }
+        val sim = s.sim ?: run { screen = Screen.LOBBY; return }
+        val lv = sim.level
+        val th = Pal.THEMES[lv.world.coerceIn(0, 4)]
+        val topBar = g.height * 0.075f
+        renderer.layout(g, topBar)
+        renderer.drawBackground(g, th, lv.world, time)
+        renderer.drawWorld(g, sim, time, s.localIdx, dt)
+
+        // top bar
+        g.fillRect(0f, 0f, g.width, topBar, Fill.linear(0f, 0f, Col.argb(230, 8, 10, 20), 0f, topBar, Col.argb(160, 8, 10, 20)))
+        val fs = topBar * 0.45f
+        button(g, topBar * 0.15f, topBar * 0.12f, topBar * 1.6f, topBar * 0.76f, "II", Col.rgb(0x34407A)) { paused = !paused }
+        g.text("${lv.index + 1}. ${lv.name}", topBar * 2.0f, topBar * 0.66f, fs, Col.WHITE, 0, true)
+        val secs = sim.tick / 60
+        val tx = g.width * 0.52f
+        g.text("%d:%02d".format(secs / 60, secs % 60), tx, topBar * 0.66f, fs, if (sim.tick / 60f <= lv.par) Col.WHITE else Col.rgb(0xFFB070), 1, true)
+        // gem counters
+        var gx = g.width * 0.64f
+        for (e in 0..1) {
+            val total = lv.gems.count { it.element == e }
+            if (total == 0) continue
+            val got = lv.gems.indices.count { lv.gems[it].element == e && (sim.gems shr it) and 1L != 0L }
+            val c = if (e == ION) Pal.ION else Pal.SPORE
+            g.fillPoly(floatArrayOf(gx, gx + fs * 0.4f, gx, gx - fs * 0.4f), floatArrayOf(topBar * 0.2f, topBar * 0.5f, topBar * 0.8f, topBar * 0.5f), 4, Fill.solid(c))
+            g.text("$got/$total", gx + fs * 0.6f, topBar * 0.66f, fs * 0.9f, Col.WHITE, 0, true)
+            gx += fs * 3.4f
+        }
+        if (s.mode != Session.LOCAL) {
+            val ping = if (s.rttMs >= 0) "${s.rttMs} мс" else "…"
+            val pc = when { s.rttMs < 0 -> Col.WHITE; s.rttMs < 80 -> Col.rgb(0x8BEA8B); s.rttMs < 180 -> Col.rgb(0xFFE070); else -> Col.rgb(0xFF8A8A) }
+            g.text(ping, g.width - topBar * 0.3f, topBar * 0.66f, fs * 0.85f, pc, 2, true)
+        }
+        if (lv.tether > 0f) {
+            val k = sim.tetherTension()
+            val bw = g.width * 0.12f
+            val bx = g.width * 0.52f - bw / 2; val by = topBar * 0.86f
+            g.fillRect(bx, by, bw, topBar * 0.08f, Fill.solid(Col.argb(120, 255, 255, 255)))
+            g.fillRect(bx, by, bw * k, topBar * 0.08f, Fill.solid(if (k > 0.8f) Pal.LASER else Pal.SPORE_GLOW))
+        }
+
+        // controls
+        layoutControls(g, s.mode == Session.LOCAL)
+        for (b in ctrl) {
+            val pressed = pointers.values.any { overBtn(it.x, it.y) === b }
+            val c = when { s.mode == Session.LOCAL -> if (b.who == 0) Pal.ION else Pal.SPORE; s.localIdx == ION -> Pal.ION; else -> Pal.SPORE }
+            val a = if (pressed) 0.55f else 0.22f
+            g.fillOval(b.x - b.r, b.y - b.r, b.r * 2, b.r * 2, Fill.radial(b.x, b.y, b.r, Col.alpha(c, a), Col.alpha(Col.darken(c, 0.5f), a * 0.8f)))
+            g.strokeOval(b.x - b.r, b.y - b.r, b.r * 2, b.r * 2, 2.5f, Col.alpha(Col.WHITE, if (pressed) 0.9f else 0.45f))
+            val ar = b.r * 0.4f
+            val xs = FloatArray(3); val ys = FloatArray(3)
+            when (b.kind) {
+                0 -> { xs[0] = b.x - ar; ys[0] = b.y; xs[1] = b.x + ar * 0.6f; ys[1] = b.y - ar; xs[2] = b.x + ar * 0.6f; ys[2] = b.y + ar }
+                1 -> { xs[0] = b.x + ar; ys[0] = b.y; xs[1] = b.x - ar * 0.6f; ys[1] = b.y - ar; xs[2] = b.x - ar * 0.6f; ys[2] = b.y + ar }
+                else -> { xs[0] = b.x; ys[0] = b.y - ar; xs[1] = b.x + ar; ys[1] = b.y + ar * 0.6f; xs[2] = b.x - ar; ys[2] = b.y + ar * 0.6f }
+            }
+            g.fillPoly(xs, ys, 3, Fill.solid(Col.alpha(Col.WHITE, if (pressed) 0.95f else 0.7f)))
+        }
+
+        // death overlay
+        if (sim.phase == Sim.DEAD) {
+            val k = (sim.phaseT / 20f).coerceAtMost(1f)
+            g.fillRect(0f, 0f, g.width, g.height, Fill.solid(Col.argb((70 * k).toInt(), 120, 0, 20)))
+            val who = if (sim.deadWho == ION) "Ион" else "Спора"
+            val text = when (sim.cause) {
+                Cause.POOL -> if (sim.deadWho == SPORE) "Спора растворилась в плазме" else "Ион увяз в слизи"
+                Cause.VOID -> "$who — в бездне"
+                Cause.SPIKE -> "$who наткнулся на шипы".replace("Спора наткнулся", "Спора наткнулась")
+                Cause.LASER -> "$who попал под лазер".replace("Спора попал", "Спора попала")
+                Cause.TETHER -> "Нить порвалась — держитесь ближе!"
+                else -> "Попробуйте ещё раз"
+            }
+            title(g, text, g.height * 0.45f, g.height * 0.055f)
+            g.text("Попытка ${s.deaths + 1}", g.width / 2, g.height * 0.52f, g.height * 0.03f, Col.argb(200, 255, 220, 220), 1)
+        }
+        if (deathFlash > 0f) { g.fillRect(0f, 0f, g.width, g.height, Fill.solid(Col.argb((deathFlash * 90).toInt(), 255, 255, 255))); deathFlash -= dt * 3f }
+
+        // hint banner
+        if (hintT > 0f && sim.phase == Sim.PLAY) {
+            val a = min(1f, hintT)
+            val bw = min(g.width * 0.8f, g.height * 1.6f)
+            val fs2 = g.height * 0.032f
+            val lines = wrap(g, lv.hint, fs2, bw * 0.92f)
+            val bh = fs2 * (lines.size * 1.35f + 1.2f)
+            val bx = g.width / 2 - bw / 2; val by = topBar + g.height * 0.03f
+            g.fillRoundRect(bx, by, bw, bh, fs2, Fill.solid(Col.argb((210 * a).toInt(), 12, 16, 34)))
+            g.strokeRoundRect(bx, by, bw, bh, fs2, 2f, Col.alpha(th.topLight, 0.7f * a))
+            lines.forEachIndexed { i, l -> g.text(l, g.width / 2, by + fs2 * (1.45f + i * 1.35f), fs2, Col.alpha(Col.WHITE, a), 1) }
+        }
+
+        if (sim.phase == Sim.WIN && winShownFor == lv.index) drawWin(g, s, sim)
+        else if (paused) drawPause(g, s)
+        if (!s.connected && s.mode != Session.LOCAL) drawDisconnected(g, s)
+    }
+
+    private fun wrap(g: Gfx, text: String, size: Float, maxW: Float): List<String> {
+        val out = ArrayList<String>()
+        var line = ""
+        for (word in text.split(" ")) {
+            val cand = if (line.isEmpty()) word else "$line $word"
+            if (g.textWidth(cand, size) > maxW && line.isNotEmpty()) { out += line; line = word } else line = cand
+        }
+        if (line.isNotEmpty()) out += line
+        return out
+    }
+
+    private fun drawWin(g: Gfx, s: Session, sim: Sim) {
+        val h = g.height; val w = g.width
+        val k = (sim.phaseT / 30f).coerceAtMost(1f)
+        g.fillRect(0f, 0f, w, h, Fill.solid(Col.argb((150 * k).toInt(), 4, 6, 16)))
+        if (k < 1f) return
+        val pw = min(w * 0.6f, h * 1.1f); val ph = h * 0.62f
+        val px = w / 2 - pw / 2; val py = h * 0.18f
+        panel(g, px, py, pw, ph)
+        title(g, "Уровень пройден!", py + h * 0.09f, h * 0.06f)
+        val lv = sim.level
+        val allGems = sim.gemCount() == lv.gems.size
+        val fast = sim.tick / 60f <= lv.par
+        val st = 1 + (if (allGems) 1 else 0) + (if (fast) 1 else 0)
+        for (i in 0 until 3) star(g, w / 2 + (i - 1) * h * 0.09f, py + h * 0.19f, h * 0.035f, if (i < st) Pal.GOLD else Col.argb(70, 255, 255, 255))
+        val fs = h * 0.03f
+        val secs = sim.tick / 60
+        g.text("Время %d:%02d (норматив %d:%02d)".format(secs / 60, secs % 60, lv.par / 60, lv.par % 60), w / 2, py + h * 0.28f, fs, if (fast) Col.rgb(0x8BEA8B) else Col.WHITE, 1)
+        g.text("Кристаллы ${sim.gemCount()} из ${lv.gems.size}", w / 2, py + h * 0.33f, fs, if (allGems) Col.rgb(0x8BEA8B) else Col.WHITE, 1)
+        g.text("Попыток: ${s.deaths + 1}", w / 2, py + h * 0.38f, fs, Col.WHITE, 1)
+        val bh = h * 0.08f; val bw = pw * 0.28f
+        val by = py + ph - bh * 1.35f
+        if (s.mode == Session.CLIENT) {
+            g.text("Хост выбирает, что дальше…", w / 2, by + bh * 0.6f, fs * 1.1f, Col.WHITE, 1, true)
+        } else {
+            val last = lv.index >= 29
+            button(g, w / 2 - bw * 1.55f, by, bw, bh, "Уровни", Col.rgb(0x34407A)) { screen = Screen.LEVELS; if (s.mode == Session.HOST) s.send(msg(Proto.TO_LOBBY)) }
+            button(g, w / 2 - bw / 2, by, bw, bh, "Ещё раз", Col.rgb(0x6A4BC4)) { beginLevel(lv.index) }
+            button(g, w / 2 + bw * 0.55f, by, bw, bh, if (last) "Финал!" else "Дальше", Col.rgb(0x2F9E5B)) {
+                if (last) { screen = if (s.mode == Session.LOCAL) Screen.LEVELS else Screen.LOBBY; if (s.mode == Session.HOST) s.send(msg(Proto.TO_LOBBY)) }
+                else beginLevel(lv.index + 1)
+            }
+            if (last) g.text("Вы прошли все 30 уровней. Связь крепка!", w / 2, py + h * 0.44f, fs, Pal.GOLD, 1, true)
+        }
+    }
+
+    private fun drawPause(g: Gfx, s: Session) {
+        val h = g.height; val w = g.width
+        g.fillRect(0f, 0f, w, h, Fill.solid(Col.argb(150, 4, 6, 16)))
+        val pw = min(w * 0.45f, h * 0.8f); val bh = h * 0.085f
+        val px = w / 2 - pw / 2
+        val canControl = s.mode != Session.CLIENT
+        val skippable = canControl && s.deaths >= 8 && s.levelIndex < 29
+        val n = 4 + (if (skippable) 1 else 0)
+        val ph = bh * (n * 1.2f + 1.6f)
+        val py = h / 2 - ph / 2
+        panel(g, px, py, pw, ph)
+        title(g, if (s.mode == Session.LOCAL) "Пауза" else "Меню", py + bh * 0.95f, h * 0.05f)
+        var y = py + bh * 1.4f
+        button(g, px + pw * 0.1f, y, pw * 0.8f, bh, "Продолжить", Col.rgb(0x2F9E5B)) { paused = false }; y += bh * 1.2f
+        button(g, px + pw * 0.1f, y, pw * 0.8f, bh, if (canControl) "Начать уровень заново" else "Попросить перезапуск", Col.rgb(0x34407A)) { s.restartLevel(); paused = false }; y += bh * 1.2f
+        if (skippable) {
+            button(g, px + pw * 0.1f, y, pw * 0.8f, bh, "Пропустить уровень", Col.rgb(0x8A6A2A)) {
+                val i = s.levelIndex
+                if (i + 1 > unlocked) { unlocked = i + 1; platform.prefPut("unlocked", "$unlocked") }
+                beginLevel(i + 1)
+            }
+            y += bh * 1.2f
+        }
+        if (canControl) {
+            button(g, px + pw * 0.1f, y, pw * 0.8f, bh, "Выбор уровня", Col.rgb(0x34407A)) { paused = false; screen = Screen.LEVELS; if (s.mode == Session.HOST) s.send(msg(Proto.TO_LOBBY)) }
+        } else {
+            button(g, px + pw * 0.1f, y, pw * 0.8f, bh, "Метка: коснитесь карты", Col.rgb(0x2A3050), enabled = false) {}
+        }
+        y += bh * 1.2f
+        button(g, px + pw * 0.1f, y, pw * 0.8f, bh, "Выйти в меню", Col.rgb(0x7A3A4A)) { leaveSession() }
+    }
+
+    private fun drawDisconnected(g: Gfx, s: Session) {
+        val h = g.height; val w = g.width
+        g.fillRect(0f, 0f, w, h, Fill.solid(Col.argb(190, 4, 6, 16)))
+        title(g, s.disconnectReason.ifEmpty { "Связь потеряна" }, h * 0.45f, h * 0.05f)
+        button(g, w / 2 - h * 0.3f, h * 0.55f, h * 0.6f, h * 0.09f, "В меню", Col.rgb(0x505A80)) { leaveSession() }
+    }
+}

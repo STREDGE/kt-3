@@ -1,0 +1,831 @@
+package kt3
+
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+
+object In {
+    const val LEFT = 1
+    const val RIGHT = 2
+    const val JUMP = 4
+}
+
+object Phys {
+    const val DT = 1f / 60f
+    const val GRAV = 38f
+    const val RUN = 6.2f
+    const val ACC_GROUND = 70f
+    const val ACC_AIR = 38f
+    const val JUMP_V = 13.6f
+    const val SPRING_V = 20f
+    const val MAX_FALL = 18f
+    const val COYOTE = 6
+    const val BUFFER = 7
+    const val PW = 0.72f
+    const val PH = 0.96f
+    const val POOL_TOP = 0.4f
+    const val EPS = 0.001f
+    const val STEP = 0.6f
+}
+
+/** Simulation events, consumed by sound/particles. */
+object Ev {
+    const val JUMP = 1
+    const val LAND = 2
+    const val DIE = 3
+    const val GEM = 4
+    const val LEVER = 5
+    const val PLATE = 6
+    const val SPRING = 7
+    const val TELEPORT = 8
+    const val KEY = 9
+    const val UNLOCK = 10
+    const val CRUMBLE = 11
+    const val WIN = 12
+    const val BUTTON = 13
+    const val DOOR = 14
+
+    /** Events that only the authoritative simulation reports. */
+    fun authoritative(t: Int) = t == DIE || t == GEM || t == WIN || t == KEY || t == UNLOCK || t == TELEPORT
+}
+
+object Cause {
+    const val NONE = 0
+    const val POOL = 1
+    const val VOID = 2
+    const val SPIKE = 3
+    const val LASER = 4
+    const val TETHER = 5
+}
+
+class Sim(val level: Level) {
+    // ------------------------------------------------------------ state
+    var tick = 0
+    var phase = PLAY
+    var phaseT = 0
+    var deadWho = -1
+    var cause = Cause.NONE
+    var exitT = 0
+    var gems = 0L
+
+    // players
+    val px = FloatArray(2); val py = FloatArray(2)
+    val pvx = FloatArray(2); val pvy = FloatArray(2)
+    val pground = IntArray(2)
+    val pface = IntArray(2)
+    val pcoyote = IntArray(2)
+    val pbuf = IntArray(2)
+    val pprevJump = BooleanArray(2)
+    val pkey = IntArray(2)
+    val ptpLock = IntArray(2)
+    val pair = IntArray(2)
+    val ppush = BooleanArray(2)
+    val pin = IntArray(2)
+
+    // boxes
+    private val nb = level.boxes.size
+    val bx = FloatArray(nb); val by = FloatArray(nb)
+    val bvx = FloatArray(nb); val bvy = FloatArray(nb)
+    val bground = IntArray(nb)
+
+    val platT = FloatArray(level.platforms.size)
+    val platDir = IntArray(level.platforms.size)
+    val doorOpen = FloatArray(level.doors.size)
+    val leverOn = BooleanArray(level.levers.size)
+    val buttonT = IntArray(level.buttons.size)
+    val recvHit = BooleanArray(level.receivers.size)
+    val laserLen = FloatArray(level.lasers.size)
+    val keyState = IntArray(level.keys.size) // -1 lying, 0/1 carried by player, -2 used
+    var locksOpen = 0L
+    val crumbleT = IntArray(level.crumbles.size) // 0 intact, >0 shaking ticks, <0 broken ticks remaining
+    val plateDown = BooleanArray(level.plates.size)
+
+    // ------------------------------------------------------------ derived/static
+    val chCount = IntArray(16)
+    /** When false (client prediction) deaths, pickups and level completion are not decided. */
+    var authority = true
+    val events = ArrayList<FloatArray>() // [type, x, y, who]
+
+    init { reset() }
+
+    fun reset() {
+        tick = 0; phase = PLAY; phaseT = 0; deadWho = -1; cause = Cause.NONE; exitT = 0; gems = 0
+        for (p in 0..1) {
+            px[p] = level.spawn[p][0] - Phys.PW / 2; py[p] = level.spawn[p][1] - Phys.PH
+            pvx[p] = 0f; pvy[p] = 0f; pground[p] = 0; pface[p] = 1; pcoyote[p] = 0; pbuf[p] = 0
+            pprevJump[p] = false; pkey[p] = -1; ptpLock[p] = -1; pair[p] = 0; ppush[p] = false; pin[p] = 0
+        }
+        level.boxes.forEachIndexed { i, o -> bx[i] = o.x; by[i] = o.y; bvx[i] = 0f; bvy[i] = 0f; bground[i] = 0 }
+        level.platforms.forEachIndexed { i, _ -> platT[i] = 0f; platDir[i] = 1 }
+        level.doors.forEachIndexed { i, d -> doorOpen[i] = if (d.invert) 1f else 0f }
+        level.levers.forEachIndexed { i, l -> leverOn[i] = l.initial }
+        buttonT.fill(0); recvHit.fill(false); laserLen.fill(0f); keyState.fill(-1); locksOpen = 0; crumbleT.fill(0); plateDown.fill(false)
+        events.clear()
+    }
+
+    // ------------------------------------------------------------ serialization
+    fun save(): ByteArray {
+        val bo = ByteArrayOutputStream(512)
+        val o = DataOutputStream(bo)
+        o.writeInt(tick); o.writeByte(phase); o.writeShort(phaseT); o.writeByte(deadWho); o.writeByte(cause); o.writeShort(exitT); o.writeLong(gems)
+        for (p in 0..1) {
+            o.writeFloat(px[p]); o.writeFloat(py[p]); o.writeFloat(pvx[p]); o.writeFloat(pvy[p])
+            o.writeInt(pground[p]); o.writeByte(pface[p]); o.writeByte(pcoyote[p]); o.writeByte(pbuf[p]); o.writeBoolean(pprevJump[p])
+            o.writeByte(pkey[p]); o.writeByte(ptpLock[p]); o.writeShort(pair[p]); o.writeBoolean(ppush[p]); o.writeByte(pin[p])
+        }
+        for (i in 0 until nb) { o.writeFloat(bx[i]); o.writeFloat(by[i]); o.writeFloat(bvx[i]); o.writeFloat(bvy[i]); o.writeInt(bground[i]) }
+        for (i in platT.indices) { o.writeFloat(platT[i]); o.writeByte(platDir[i]) }
+        for (v in doorOpen) o.writeFloat(v)
+        for (v in leverOn) o.writeBoolean(v)
+        for (v in buttonT) o.writeShort(v)
+        for (v in recvHit) o.writeBoolean(v)
+        for (v in laserLen) o.writeFloat(v)
+        for (v in keyState) o.writeByte(v)
+        o.writeLong(locksOpen)
+        for (v in crumbleT) o.writeShort(v)
+        for (v in plateDown) o.writeBoolean(v)
+        o.flush()
+        return bo.toByteArray()
+    }
+
+    fun load(data: ByteArray) {
+        val i = DataInputStream(ByteArrayInputStream(data))
+        tick = i.readInt(); phase = i.readByte().toInt(); phaseT = i.readShort().toInt(); deadWho = i.readByte().toInt(); cause = i.readByte().toInt(); exitT = i.readShort().toInt(); gems = i.readLong()
+        for (p in 0..1) {
+            px[p] = i.readFloat(); py[p] = i.readFloat(); pvx[p] = i.readFloat(); pvy[p] = i.readFloat()
+            pground[p] = i.readInt(); pface[p] = i.readByte().toInt(); pcoyote[p] = i.readByte().toInt(); pbuf[p] = i.readByte().toInt(); pprevJump[p] = i.readBoolean()
+            pkey[p] = i.readByte().toInt(); ptpLock[p] = i.readByte().toInt(); pair[p] = i.readShort().toInt(); ppush[p] = i.readBoolean(); pin[p] = i.readByte().toInt()
+        }
+        for (k in 0 until nb) { bx[k] = i.readFloat(); by[k] = i.readFloat(); bvx[k] = i.readFloat(); bvy[k] = i.readFloat(); bground[k] = i.readInt() }
+        for (k in platT.indices) { platT[k] = i.readFloat(); platDir[k] = i.readByte().toInt() }
+        for (k in doorOpen.indices) doorOpen[k] = i.readFloat()
+        for (k in leverOn.indices) leverOn[k] = i.readBoolean()
+        for (k in buttonT.indices) buttonT[k] = i.readShort().toInt()
+        for (k in recvHit.indices) recvHit[k] = i.readBoolean()
+        for (k in laserLen.indices) laserLen[k] = i.readFloat()
+        for (k in keyState.indices) keyState[k] = i.readByte().toInt()
+        locksOpen = i.readLong()
+        for (k in crumbleT.indices) crumbleT[k] = i.readShort().toInt()
+        for (k in plateDown.indices) plateDown[k] = i.readBoolean()
+    }
+
+    // ------------------------------------------------------------ geometry helpers
+    fun platX(i: Int): Float { val p = level.platforms[i]; return p.x + p.dx * platT[i] }
+    fun platY(i: Int): Float { val p = level.platforms[i]; return p.y + p.dy * platT[i] }
+
+    /** Solid part of a door: returns false if fully open. Writes into tmp. */
+    fun doorRect(i: Int, out: FloatArray): Boolean {
+        val d = level.doors[i]
+        val k = 1f - doorOpen[i]
+        if (k <= 0.02f) return false
+        if (d.w > d.h) { out[0] = d.x + d.w * (1f - k); out[1] = d.y; out[2] = d.w * k; out[3] = d.h }
+        else { out[0] = d.x; out[1] = d.y; out[2] = d.w; out[3] = d.h * k }
+        return true
+    }
+
+    fun active(o: ObjDef): Boolean {
+        if (o.ch < 0) return !o.invert
+        return (chCount[o.ch] >= o.need) != o.invert
+    }
+
+    // Body ids: 0..1 players, 10+i boxes. Ground refs: 0 none, TILE_REF+cell, PLAT 1000+i, BOX 2000+i, PLAYER 3000+p, DOOR 4000+i
+    private fun tileGround(cell: Int) = TILE_REF + cell
+
+    // Candidate solid rects, rebuilt per query.
+    private val rx = FloatArray(256); private val ry = FloatArray(256); private val rw = FloatArray(256); private val rh = FloatArray(256)
+    private val rref = IntArray(256); private val roneway = BooleanArray(256)
+    private var rn = 0
+    private val tmp = FloatArray(4)
+
+    private fun add(x: Float, y: Float, w: Float, h: Float, ref: Int, oneWay: Boolean = false) {
+        if (rn >= rx.size) return
+        rx[rn] = x; ry[rn] = y; rw[rn] = w; rh[rn] = h; rref[rn] = ref; roneway[rn] = oneWay; rn++
+    }
+
+    /** el: element of the mover (ION/SPORE), or -1 for boxes. self: body id. */
+    private fun collect(x0: Float, y0: Float, x1: Float, y1: Float, self: Int, el: Int, excludeRef: Int = -999) {
+        rn = 0
+        val cx0 = (x0 - 1).toInt().coerceAtLeast(0); val cx1 = (x1 + 1).toInt().coerceAtMost(Level.W - 1)
+        val cy0 = (y0 - 1).toInt().coerceAtLeast(0); val cy1 = (y1 + 1).toInt().coerceAtMost(Level.H - 1)
+        for (cy in cy0..cy1) for (cx in cx0..cx1) {
+            val cell = cy * Level.W + cx
+            val t = level.tiles[cell]
+            val fx = cx.toFloat(); val fy = cy.toFloat()
+            val ref = tileGround(cell)
+            when (t) {
+                T.SOLID, T.CONV_L, T.CONV_R -> add(fx, fy, 1f, 1f, ref)
+                T.CRUMBLE -> if (crumbleT[level.crumbleIndex[cell]] >= 0) add(fx, fy, 1f, 1f, ref)
+                T.LOCK -> if ((locksOpen shr level.lockGroup[cell]) and 1L == 0L) add(fx, fy, 1f, 1f, ref)
+                T.PLASMA, T.GOO, T.VOID -> add(fx, fy + Phys.POOL_TOP, 1f, 1f - Phys.POOL_TOP, ref)
+                T.SPRING -> add(fx, fy + 0.55f, 1f, 0.45f, ref)
+                T.ONEWAY -> add(fx, fy, 1f, 0.3f, ref, oneWay = true)
+                T.FIELD_ION -> if (el != ION) add(fx, fy, 1f, 1f, ref)
+                T.FIELD_SPORE -> if (el != SPORE) add(fx, fy, 1f, 1f, ref)
+            }
+        }
+        for (i in level.doors.indices) if (doorRect(i, tmp)) add(tmp[0], tmp[1], tmp[2], tmp[3], 4000 + i)
+        for (i in level.platforms.indices) { val ref = 1000 + i; if (ref != excludeRef) add(platX(i), platY(i), level.platforms[i].w, level.platforms[i].h, ref) }
+        for (i in 0 until nb) { val id = 10 + i; if (id != self && 2000 + i != excludeRef) add(bx[i], by[i], level.boxes[i].w, level.boxes[i].h, 2000 + i) }
+        for (o in level.lasers) add(o.x, o.y, 1f, 1f, 5000)
+        for (o in level.receivers) add(o.x + 0.1f, o.y + 0.1f, 0.8f, 0.8f, 5001)
+        for (o in level.fans) add(o.x, o.y + 0.6f, 1f, 0.4f, 5002)
+        // other players are one-way platforms (you can stand on a partner's head)
+        if (self < 2) {
+            val o = 1 - self
+            if (o != self && 3000 + o != excludeRef) add(px[o], py[o], Phys.PW, Phys.PH, 3000 + o, oneWay = true)
+        } else {
+            for (p in 0..1) if (3000 + p != excludeRef) add(px[p], py[p], Phys.PW, Phys.PH, 3000 + p, oneWay = true)
+        }
+    }
+
+    private var hitRef = 0
+
+    /** Moves along X, returns actual displacement. */
+    private fun sweepX(x: Float, y: Float, w: Float, h: Float, dx: Float, self: Int, el: Int, excludeRef: Int = -999): Float {
+        if (dx == 0f) return 0f
+        collect(min(x, x + dx), y, max(x + w, x + w + dx), y + h, self, el, excludeRef)
+        var d = dx
+        hitRef = 0
+        for (k in 0 until rn) {
+            if (roneway[k]) continue
+            if (y + h <= ry[k] + Phys.EPS || y >= ry[k] + rh[k] - Phys.EPS) continue
+            if (x + w <= rx[k] + Phys.EPS || x >= rx[k] + rw[k] - Phys.EPS) {
+                if (d > 0 && x + w <= rx[k] + Phys.EPS) { val lim = rx[k] - (x + w); if (lim < d) { d = max(0f, lim); hitRef = rref[k] } }
+                if (d < 0 && x >= rx[k] + rw[k] - Phys.EPS) { val lim = rx[k] + rw[k] - x; if (lim > d) { d = min(0f, lim); hitRef = rref[k] } }
+            }
+        }
+        return d
+    }
+
+    private fun sweepY(x: Float, y: Float, w: Float, h: Float, dy: Float, self: Int, el: Int, excludeRef: Int = -999): Float {
+        if (dy == 0f) return 0f
+        collect(x, min(y, y + dy), x + w, max(y + h, y + h + dy), self, el, excludeRef)
+        var d = dy
+        hitRef = 0
+        for (k in 0 until rn) {
+            if (x + w <= rx[k] + Phys.EPS || x >= rx[k] + rw[k] - Phys.EPS) continue
+            if (roneway[k]) {
+                if (d > 0 && y + h <= ry[k] + Phys.EPS) { val lim = ry[k] - (y + h); if (lim < d) { d = max(0f, lim); hitRef = rref[k] } }
+                continue
+            }
+            if (y + h <= ry[k] + Phys.EPS || y >= ry[k] + rh[k] - Phys.EPS) {
+                if (d > 0 && y + h <= ry[k] + Phys.EPS) { val lim = ry[k] - (y + h); if (lim < d) { d = max(0f, lim); hitRef = rref[k] } }
+                if (d < 0 && y >= ry[k] + rh[k] - Phys.EPS) { val lim = ry[k] + rh[k] - y; if (lim > d) { d = min(0f, lim); hitRef = rref[k] } }
+            }
+        }
+        return d
+    }
+
+    private fun overlapsAny(x: Float, y: Float, w: Float, h: Float, self: Int, el: Int, excludeRef: Int = -999): Boolean {
+        collect(x, y, x + w, y + h, self, el, excludeRef)
+        for (k in 0 until rn) {
+            if (roneway[k]) continue
+            if (x + w > rx[k] + Phys.EPS && x < rx[k] + rw[k] - Phys.EPS && y + h > ry[k] + Phys.EPS && y < ry[k] + rh[k] - Phys.EPS) return true
+        }
+        return false
+    }
+
+    // generic body accessors: id 0..1 players, 10+ boxes
+    private fun bodyX(id: Int) = if (id < 2) px[id] else bx[id - 10]
+    private fun bodyY(id: Int) = if (id < 2) py[id] else by[id - 10]
+    private fun bodyW(id: Int) = if (id < 2) Phys.PW else level.boxes[id - 10].w
+    private fun bodyH(id: Int) = if (id < 2) Phys.PH else level.boxes[id - 10].h
+    private fun bodyEl(id: Int) = if (id < 2) id else -1
+    private fun setX(id: Int, v: Float) { if (id < 2) px[id] = v else bx[id - 10] = v }
+    private fun setY(id: Int, v: Float) { if (id < 2) py[id] = v else by[id - 10] = v }
+    private fun ground(id: Int) = if (id < 2) pground[id] else bground[id - 10]
+    private fun bodyRef(id: Int) = if (id < 2) 3000 + id else 2000 + (id - 10)
+    private fun alive(id: Int) = id >= 2 || (phase != DEAD || deadWho != id)
+
+    private fun bodies(): IntArray = IntArray(2 + nb) { if (it < 2) it else 10 + (it - 2) }
+
+    /** Moves a body by (dx, dy) with collisions; carries its riders. Returns achieved (dx, dy) in tmp2. */
+    private val moved = FloatArray(2)
+    private fun push(id: Int, dx: Float, dy: Float, excludeRef: Int, depth: Int = 0) {
+        val x = bodyX(id); val y = bodyY(id); val w = bodyW(id); val h = bodyH(id); val el = bodyEl(id)
+        val ax = sweepX(x, y, w, h, dx, id, el, excludeRef)
+        setX(id, x + ax)
+        val ay = sweepY(x + ax, y, w, h, dy, id, el, excludeRef)
+        setY(id, y + ay)
+        if (depth < 3 && (ax != 0f || ay != 0f)) carryRiders(bodyRef(id), ax, ay, depth + 1)
+        moved[0] = ax; moved[1] = ay
+    }
+
+    private fun carryRiders(ref: Int, dx: Float, dy: Float, depth: Int) {
+        for (id in bodies()) {
+            if (ground(id) != ref || bodyRef(id) == ref) continue
+            val sx = moved[0]; val sy = moved[1]
+            push(id, dx, dy, ref, depth)
+            moved[0] = sx; moved[1] = sy
+        }
+    }
+
+    // ------------------------------------------------------------ step
+    fun step(input0: Int, input1: Int) {
+        events.clear()
+        pin[0] = input0; pin[1] = input1
+        tick++
+        if (phase == DEAD) {
+            phaseT++
+            if (phaseT >= 75 && authority) reset()
+            return
+        }
+        if (phase == WIN) { phaseT++; return }
+
+        signals()
+        updateDoors()
+        updatePlatforms()
+        updateCrumbles()
+        for (p in 0..1) updatePlayer(p, pin[p])
+        updateBoxes()
+        interactions()
+        updateLasers()
+        hazards()
+        checkExit()
+    }
+
+    private fun emit(type: Int, x: Float, y: Float, who: Int = -1) {
+        if (!authority && Ev.authoritative(type)) return
+        events.add(floatArrayOf(type.toFloat(), x, y, who.toFloat()))
+    }
+
+    private fun signals() {
+        chCount.fill(0)
+        level.plates.forEachIndexed { i, o -> if (plateDown[i]) chCount[o.ch]++ }
+        level.levers.forEachIndexed { i, o -> if (leverOn[i]) chCount[o.ch]++ }
+        level.buttons.forEachIndexed { i, o -> if (buttonT[i] > 0) { chCount[o.ch]++; buttonT[i]-- } }
+        level.receivers.forEachIndexed { i, o -> if (recvHit[i]) chCount[o.ch]++ }
+    }
+
+    private fun updateDoors() {
+        for (i in level.doors.indices) {
+            val d = level.doors[i]
+            val target = if (active(d)) 1f else 0f
+            val cur = doorOpen[i]
+            if (cur == target) continue
+            val speed = 1f / 18f
+            if (target > cur) {
+                doorOpen[i] = min(1f, cur + speed)
+                if (cur == 0f) emit(Ev.DOOR, d.x + d.w / 2, d.y + d.h / 2)
+            } else {
+                val next = max(0f, cur - speed)
+                doorOpen[i] = next
+                // stop closing on anything underneath
+                if (doorRect(i, tmp)) {
+                    var blocked = false
+                    for (id in bodies()) {
+                        if (!alive(id)) continue
+                        val x = bodyX(id); val y = bodyY(id); val w = bodyW(id); val h = bodyH(id)
+                        if (x + w > tmp[0] + 0.01f && x < tmp[0] + tmp[2] - 0.01f && y + h > tmp[1] + 0.01f && y < tmp[1] + tmp[3] - 0.01f) blocked = true
+                    }
+                    if (blocked) doorOpen[i] = cur
+                }
+                if (cur == 1f) emit(Ev.DOOR, d.x + d.w / 2, d.y + d.h / 2)
+            }
+        }
+    }
+
+    private fun updatePlatforms() {
+        for (i in level.platforms.indices) {
+            val p = level.platforms[i]
+            val len = sqrt(p.dx * p.dx + p.dy * p.dy)
+            if (len <= 0f) continue
+            val step = p.speed / len * Phys.DT
+            val t0 = platT[i]
+            var t1: Float
+            if (p.ch < 0) {
+                t1 = t0 + step * platDir[i]
+                if (t1 >= 1f) { t1 = 1f; platDir[i] = -1 }
+                if (t1 <= 0f) { t1 = 0f; platDir[i] = 1 }
+            } else {
+                val target = if (active(p)) 1f else 0f
+                t1 = if (t0 < target) min(target, t0 + step) else max(target, t0 - step)
+            }
+            if (t1 == t0) continue
+            val ox = platX(i); val oy = platY(i)
+            platT[i] = t1
+            val dx = platX(i) - ox; val dy = platY(i) - oy
+            val ref = 1000 + i
+            // remember positions in case we need to revert
+            val sx = FloatArray(2 + nb); val sy = FloatArray(2 + nb)
+            val ids = bodies()
+            ids.forEachIndexed { k, id -> sx[k] = bodyX(id); sy[k] = bodyY(id) }
+            var blocked = false
+            // riders
+            for (id in ids) {
+                if (ground(id) != ref || !alive(id)) continue
+                push(id, dx, dy, ref)
+                if (abs(moved[1] - dy) > 0.002f && dy < 0f) blocked = true
+            }
+            // bodies the platform bumps into
+            if (!blocked) {
+                val nx = platX(i); val ny = platY(i)
+                for (id in ids) {
+                    if (ground(id) == ref || !alive(id)) continue
+                    val x = bodyX(id); val y = bodyY(id); val w = bodyW(id); val h = bodyH(id)
+                    if (x + w > nx + Phys.EPS && x < nx + p.w - Phys.EPS && y + h > ny + Phys.EPS && y < ny + p.h - Phys.EPS) {
+                        var mx = 0f; var my = 0f
+                        if (dx > 0) mx = nx + p.w - x else if (dx < 0) mx = nx - (x + w)
+                        if (dy > 0) my = ny + p.h - y else if (dy < 0) my = ny - (y + h)
+                        if (dy < 0 && my < 0) { mx = 0f } else if (dx != 0f) my = 0f
+                        push(id, mx, my, ref)
+                        if (abs(moved[0] - mx) > 0.002f || abs(moved[1] - my) > 0.002f) blocked = true
+                        if (dy < 0 && !blocked) { if (id < 2) { pground[id] = ref; pvy[id] = 0f } else { bground[id - 10] = ref; bvy[id - 10] = 0f } }
+                    }
+                }
+            }
+            if (blocked) {
+                platT[i] = t0
+                ids.forEachIndexed { k, id -> setX(id, sx[k]); setY(id, sy[k]) }
+                if (p.ch < 0) platDir[i] = -platDir[i]
+            }
+        }
+    }
+
+    private fun updateCrumbles() {
+        for (k in crumbleT.indices) {
+            val t = crumbleT[k]
+            if (t > 0) {
+                crumbleT[k] = t + 1
+                if (t + 1 >= 32) {
+                    crumbleT[k] = -240
+                    val c = level.crumbles[k]
+                    emit(Ev.CRUMBLE, (c % Level.W) + 0.5f, (c / Level.W) + 0.5f)
+                }
+            } else if (t < 0) {
+                val c = level.crumbles[k]
+                val cx = (c % Level.W).toFloat(); val cy = (c / Level.W).toFloat()
+                if (t + 1 >= 0) {
+                    // only restore if nothing is inside
+                    var occupied = false
+                    for (id in bodies()) {
+                        val x = bodyX(id); val y = bodyY(id)
+                        if (x + bodyW(id) > cx && x < cx + 1 && y + bodyH(id) > cy && y < cy + 1) occupied = true
+                    }
+                    crumbleT[k] = if (occupied) -1 else 0
+                } else crumbleT[k] = t + 1
+            }
+        }
+    }
+
+    private fun groundTile(ref: Int): Int = if (ref >= TILE_REF) level.tiles[ref - TILE_REF] else -1
+
+    private fun updatePlayer(p: Int, inp: Int) {
+        if (phase == DEAD && deadWho == p) return
+        val dir = (if (inp and In.RIGHT != 0) 1 else 0) - (if (inp and In.LEFT != 0) 1 else 0)
+        val jump = inp and In.JUMP != 0
+        val grounded = pground[p] != 0
+        if (dir != 0) pface[p] = dir
+
+        // horizontal
+        val target = dir * Phys.RUN
+        val acc = (if (grounded) Phys.ACC_GROUND else Phys.ACC_AIR) * Phys.DT
+        pvx[p] = if (pvx[p] < target) min(target, pvx[p] + acc) else max(target, pvx[p] - acc)
+
+        // jump
+        if (grounded) pcoyote[p] = Phys.COYOTE else if (pcoyote[p] > 0) pcoyote[p]--
+        if (jump && !pprevJump[p]) pbuf[p] = Phys.BUFFER else if (pbuf[p] > 0) pbuf[p]--
+        if (pbuf[p] > 0 && pcoyote[p] > 0) {
+            pvy[p] = -Phys.JUMP_V
+            pbuf[p] = 0; pcoyote[p] = 0
+            pground[p] = 0
+            emit(Ev.JUMP, px[p] + Phys.PW / 2, py[p] + Phys.PH, p)
+        }
+        if (!jump && pprevJump[p] && pvy[p] < -3f) pvy[p] *= 0.5f
+        pprevJump[p] = jump
+
+        // gravity + wind
+        pvy[p] = min(Phys.MAX_FALL, pvy[p] + Phys.GRAV * Phys.DT)
+        level.fans.forEachIndexed { i, f ->
+            if (!active(f)) return@forEachIndexed
+            val top = f.y + 0.6f - level.fanReach[i]
+            if (px[p] + Phys.PW > f.x + 0.15f && px[p] < f.x + 0.85f && py[p] + Phys.PH > top && py[p] < f.y + 0.6f) {
+                val depth = ((f.y + 0.6f) - (py[p] + Phys.PH)) / level.fanReach[i]
+                val strength = 95f * (1f - 0.55f * depth.coerceIn(0f, 1f))
+                pvy[p] = max(-7.5f, pvy[p] - strength * Phys.DT)
+            }
+        }
+
+        // conveyor
+        var extra = 0f
+        val gt = groundTile(pground[p])
+        if (gt == T.CONV_L) extra = -3f else if (gt == T.CONV_R) extra = 3f
+
+        // move X (with box pushing)
+        val dx = (pvx[p] + extra) * Phys.DT
+        ppush[p] = false
+        var ax = sweepX(px[p], py[p], Phys.PW, Phys.PH, dx, p, p)
+        if (ax != dx && hitRef in 2000 until 3000 && dir != 0 && grounded) {
+            val b = hitRef - 2000
+            val canMove = !level.boxes[b].heavy || heavyPushers(b, dir) >= 2
+            if (canMove) {
+                val want = (dx - ax) * (if (level.boxes[b].heavy) 0.3f else 0.55f)
+                val save = moved.copyOf()
+                push(10 + b, want, 0f, -999)
+                moved[0] = save[0]; moved[1] = save[1]
+                ax = sweepX(px[p], py[p], Phys.PW, Phys.PH, dx * 0.55f, p, p)
+            }
+            ppush[p] = true
+        }
+        // step up small ledges (pool edges, springs, fan bases) without jumping
+        if (ax != dx && !ppush[p] && grounded && dir != 0 && hitRef !in 2000 until 4000) {
+            val up = sweepY(px[p], py[p], Phys.PW, Phys.PH, -Phys.STEP, p, p)
+            if (up < -0.01f) {
+                val ax2 = sweepX(px[p], py[p] + up, Phys.PW, Phys.PH, dx, p, p)
+                if (abs(ax2) > abs(ax) + 0.005f) {
+                    val down = sweepY(px[p] + ax2, py[p] + up, Phys.PW, Phys.PH, -up, p, p)
+                    if (down < -up - 0.001f) { py[p] += up + down; ax = ax2 }
+                }
+            }
+        }
+        if (ax != dx && !ppush[p]) pvx[p] = 0f
+        px[p] += ax
+        if (ax != 0f) carryRiders(3000 + p, ax, 0f, 1)
+
+        // move Y
+        val dy = pvy[p] * Phys.DT
+        val wasGround = pground[p] != 0
+        val ay = sweepY(px[p], py[p], Phys.PW, Phys.PH, dy, p, p)
+        py[p] += ay
+        if (ay < 0f) carryRiders(3000 + p, 0f, ay, 1)
+        if (ay != dy) {
+            if (dy > 0) {
+                val ref = hitRef
+                if (!wasGround && pvy[p] > 4f) emit(Ev.LAND, px[p] + Phys.PW / 2, py[p] + Phys.PH, p)
+                pground[p] = ref
+                pvy[p] = 0f
+                pair[p] = 0
+                onLand(p, ref)
+            } else {
+                pvy[p] = 0f
+            }
+        } else {
+            // still standing? (walking off edges)
+            if (dy >= 0f) {
+                val probe = sweepY(px[p], py[p], Phys.PW, Phys.PH, 0.02f, p, p)
+                pground[p] = if (probe < 0.02f) hitRef else 0
+                if (pground[p] != 0) onLand(p, pground[p])
+            } else pground[p] = 0
+            if (pground[p] == 0) pair[p]++
+        }
+    }
+
+    private fun onLand(id: Int, ref: Int) {
+        val t = groundTile(ref)
+        if (t == T.SPRING) {
+            if (id < 2) { pvy[id] = -Phys.SPRING_V; pground[id] = 0; pcoyote[id] = 0 }
+            else { bvy[id - 10] = -Phys.SPRING_V * 0.8f; bground[id - 10] = 0 }
+            emit(Ev.SPRING, (ref - TILE_REF) % Level.W + 0.5f, (ref - TILE_REF) / Level.W + 0.5f, id)
+        } else if (t == T.CRUMBLE) {
+            val k = level.crumbleIndex[ref - TILE_REF]
+            if (k >= 0 && crumbleT[k] == 0) crumbleT[k] = 1
+        }
+    }
+
+    private fun heavyPushers(b: Int, dir: Int): Int {
+        var n = 0
+        val x = bx[b]; val y = by[b]; val w = level.boxes[b].w; val h = level.boxes[b].h
+        for (p in 0..1) {
+            if (phase == DEAD && deadWho == p) continue
+            val pdir = (if (pin[p] and In.RIGHT != 0) 1 else 0) - (if (pin[p] and In.LEFT != 0) 1 else 0)
+            if (pdir != dir || pground[p] == 0) continue
+            val vOverlap = py[p] + Phys.PH > y + 0.05f && py[p] < y + h - 0.05f
+            if (!vOverlap) continue
+            if (dir > 0 && abs(px[p] + Phys.PW - x) < 0.06f) n++
+            if (dir < 0 && abs(px[p] - (x + w)) < 0.06f) n++
+            // a player pushing the partner who pushes the box also counts
+            val o = 1 - p
+            if (dir > 0 && abs(px[p] + Phys.PW - px[o]) < 0.06f && abs(px[o] + Phys.PW - x) < 0.06f && abs(py[p] - py[o]) < 0.2f) n++
+            if (dir < 0 && abs(px[p] - (px[o] + Phys.PW)) < 0.06f && abs(px[o] - (x + w)) < 0.06f && abs(py[p] - py[o]) < 0.2f) n++
+        }
+        return n
+    }
+
+    private fun updateBoxes() {
+        for (b in 0 until nb) {
+            val o = level.boxes[b]
+            bvy[b] = min(Phys.MAX_FALL, bvy[b] + Phys.GRAV * Phys.DT)
+            var ex = 0f
+            val gt = groundTile(bground[b])
+            if (gt == T.CONV_L) ex = -3f else if (gt == T.CONV_R) ex = 3f
+            if (ex != 0f) {
+                val ax = sweepX(bx[b], by[b], o.w, o.h, ex * Phys.DT, 10 + b, -1)
+                bx[b] += ax
+                if (ax != 0f) carryRiders(2000 + b, ax, 0f, 1)
+            }
+            val dy = bvy[b] * Phys.DT
+            val ay = sweepY(bx[b], by[b], o.w, o.h, dy, 10 + b, -1)
+            by[b] += ay
+            if (ay != dy) {
+                if (dy > 0) {
+                    if (bground[b] == 0 && bvy[b] > 5f) emit(Ev.LAND, bx[b] + o.w / 2, by[b] + o.h, -1)
+                    bground[b] = hitRef; bvy[b] = 0f; onLand(10 + b, hitRef)
+                } else bvy[b] = 0f
+            } else {
+                val probe = sweepY(bx[b], by[b], o.w, o.h, 0.02f, 10 + b, -1)
+                bground[b] = if (probe < 0.02f) hitRef else 0
+            }
+        }
+    }
+
+    private fun overlap(ax: Float, ay: Float, aw: Float, ah: Float, bx: Float, by: Float, bw: Float, bh: Float) =
+        ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by
+
+    private fun playerAlive(p: Int) = !(phase == DEAD && deadWho == p)
+
+    private fun interactions() {
+        // plates
+        level.plates.forEachIndexed { i, o ->
+            var down = false
+            for (id in bodies()) {
+                if (id < 2 && !playerAlive(id)) continue
+                if (overlap(bodyX(id), bodyY(id), bodyW(id), bodyH(id), o.x + 0.12f, o.y + 0.8f, o.w - 0.24f, 0.2f)) down = true
+            }
+            if (down && !plateDown[i]) emit(Ev.PLATE, o.x + o.w / 2, o.y + 0.9f)
+            plateDown[i] = down
+        }
+        for (p in 0..1) {
+            if (!playerAlive(p)) continue
+            val x = px[p]; val y = py[p]
+            // levers: flip in the direction you walk through them
+            level.levers.forEachIndexed { i, o ->
+                if (overlap(x, y, Phys.PW, Phys.PH, o.x + 0.3f, o.y + 0.4f, 0.4f, 0.6f)) {
+                    if (pvx[p] > 1f && !leverOn[i]) { leverOn[i] = true; emit(Ev.LEVER, o.x + 0.5f, o.y + 0.7f, p) }
+                    if (pvx[p] < -1f && leverOn[i]) { leverOn[i] = false; emit(Ev.LEVER, o.x + 0.5f, o.y + 0.7f, p) }
+                }
+            }
+            level.buttons.forEachIndexed { i, o ->
+                if (overlap(x, y, Phys.PW, Phys.PH, o.x + 0.15f, o.y + 0.75f, 0.7f, 0.25f)) {
+                    if (buttonT[i] <= 0) emit(Ev.BUTTON, o.x + 0.5f, o.y + 0.9f, p)
+                    buttonT[i] = (o.time * 60).toInt()
+                }
+            }
+            if (!authority) continue
+            // gems
+            level.gems.forEachIndexed { i, o ->
+                if (o.element == p && (gems shr i) and 1L == 0L && overlap(x, y, Phys.PW, Phys.PH, o.x + 0.2f, o.y + 0.2f, 0.6f, 0.6f)) {
+                    gems = gems or (1L shl i); emit(Ev.GEM, o.x + 0.5f, o.y + 0.5f, p)
+                }
+            }
+            // keys
+            level.keys.forEachIndexed { i, o ->
+                if (keyState[i] == -1 && pkey[p] < 0 && overlap(x, y, Phys.PW, Phys.PH, o.x + 0.2f, o.y + 0.2f, 0.6f, 0.6f)) {
+                    keyState[i] = p; pkey[p] = i; emit(Ev.KEY, o.x + 0.5f, o.y + 0.5f, p)
+                }
+            }
+            if (pkey[p] >= 0) {
+                val cx0 = (x - 1).toInt().coerceAtLeast(0); val cx1 = (x + 2).toInt().coerceAtMost(Level.W - 1)
+                val cy0 = (y - 1).toInt().coerceAtLeast(0); val cy1 = (y + 2).toInt().coerceAtMost(Level.H - 1)
+                loop@ for (cy in cy0..cy1) for (cx in cx0..cx1) {
+                    val cell = cy * Level.W + cx
+                    if (level.tiles[cell] != T.LOCK) continue
+                    val g = level.lockGroup[cell]
+                    if ((locksOpen shr g) and 1L != 0L) continue
+                    if (overlap(x - 0.08f, y - 0.08f, Phys.PW + 0.16f, Phys.PH + 0.16f, cx.toFloat(), cy.toFloat(), 1f, 1f)) {
+                        locksOpen = locksOpen or (1L shl g)
+                        keyState[pkey[p]] = -2; pkey[p] = -1
+                        emit(Ev.UNLOCK, cx + 0.5f, cy + 0.5f, p)
+                        break@loop
+                    }
+                }
+            }
+            // teleports
+            val cxp = x + Phys.PW / 2
+            var onPad = -1
+            level.teleports.forEachIndexed { i, o ->
+                if (abs(cxp - (o.x + 0.5f)) < 0.4f && y + Phys.PH > o.y + 0.5f && y + Phys.PH <= o.y + 1.02f) onPad = i
+            }
+            if (onPad < 0) ptpLock[p] = -1
+            else if (ptpLock[p] != onPad) {
+                val src = level.teleports[onPad]
+                val dstI = level.teleports.indices.firstOrNull { it != onPad && level.teleports[it].pair == src.pair }
+                if (dstI != null) {
+                    val dst = level.teleports[dstI]
+                    val nx = dst.x + 0.5f - Phys.PW / 2; val ny = dst.y + 1f - Phys.PH
+                    if (!overlapsAny(nx, ny, Phys.PW, Phys.PH, p, p)) {
+                        emit(Ev.TELEPORT, cxp, y + Phys.PH / 2, p)
+                        px[p] = nx; py[p] = ny; pvx[p] = 0f; pvy[p] = 0f
+                        ptpLock[p] = dstI
+                        emit(Ev.TELEPORT, nx + Phys.PW / 2, ny + Phys.PH / 2, p)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun updateLasers() {
+        recvHit.fill(false)
+        level.lasers.forEachIndexed { i, o ->
+            if (!active(o)) { laserLen[i] = 0f; return@forEachIndexed }
+            val ddx = when (o.dir) { 0 -> 1f; 2 -> -1f; else -> 0f }
+            val ddy = when (o.dir) { 1 -> 1f; 3 -> -1f; else -> 0f }
+            val sx = o.x + 0.5f + ddx * 0.5f; val sy = o.y + 0.5f + ddy * 0.5f
+            var len = 0f
+            val stepL = 0.05f
+            while (len < 40f) {
+                val x = sx + ddx * len; val y = sy + ddy * len
+                if (x < 0 || y < 0 || x >= Level.W || y >= Level.H) break
+                if (beamBlocked(x, y, i)) break
+                len += stepL
+            }
+            laserLen[i] = len
+        }
+    }
+
+    private fun beamBlocked(x: Float, y: Float, laser: Int): Boolean {
+        val cx = x.toInt(); val cy = y.toInt()
+        val cell = cy * Level.W + cx
+        when (level.tiles[cell]) {
+            T.SOLID, T.CONV_L, T.CONV_R -> return true
+            T.CRUMBLE -> if (crumbleT[level.crumbleIndex[cell]] >= 0) return true
+            T.LOCK -> if ((locksOpen shr level.lockGroup[cell]) and 1L == 0L) return true
+            T.PLASMA, T.GOO, T.VOID -> if (y - cy >= Phys.POOL_TOP) return true
+            T.SPRING -> if (y - cy >= 0.55f) return true
+        }
+        for (i in level.doors.indices) if (doorRect(i, tmp) && x >= tmp[0] && x < tmp[0] + tmp[2] && y >= tmp[1] && y < tmp[1] + tmp[3]) return true
+        for (i in level.platforms.indices) { val p = level.platforms[i]; val ox = platX(i); val oy = platY(i); if (x >= ox && x < ox + p.w && y >= oy && y < oy + p.h) return true }
+        for (b in 0 until nb) if (x >= bx[b] && x < bx[b] + level.boxes[b].w && y >= by[b] && y < by[b] + level.boxes[b].h) return true
+        level.receivers.forEachIndexed { i, o -> if (x >= o.x + 0.1f && x < o.x + 0.9f && y >= o.y + 0.1f && y < o.y + 0.9f) { recvHit[i] = true; return true } }
+        level.lasers.forEachIndexed { i, o -> if (i != laser && x >= o.x && x < o.x + 1 && y >= o.y && y < o.y + 1) return true }
+        for (p in 0..1) {
+            if (!playerAlive(p)) continue
+            if (x >= px[p] + 0.08f && x < px[p] + Phys.PW - 0.08f && y >= py[p] + 0.08f && y < py[p] + Phys.PH) {
+                kill(p, Cause.LASER)
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun kill(p: Int, c: Int) {
+        if (!authority || phase != PLAY) return
+        phase = DEAD; phaseT = 0; deadWho = p; cause = c
+        emit(Ev.DIE, px[p] + Phys.PW / 2, py[p] + Phys.PH / 2, p)
+    }
+
+    private fun hazards() {
+        for (p in 0..1) {
+            if (phase != PLAY) return
+            val x = px[p]; val y = py[p]
+            val cy0 = y.toInt().coerceAtLeast(0); val cy1 = (y + Phys.PH + 0.05f).toInt().coerceAtMost(Level.H - 1)
+            val cx0 = x.toInt().coerceAtLeast(0); val cx1 = (x + Phys.PW).toInt().coerceAtMost(Level.W - 1)
+            for (cy in cy0..cy1) for (cx in cx0..cx1) {
+                val t = level.tiles[cy * Level.W + cx]
+                val fx = cx.toFloat(); val fy = cy.toFloat()
+                when (t) {
+                    T.PLASMA, T.GOO, T.VOID -> {
+                        val ov = min(x + Phys.PW, fx + 1f) - max(x, fx)
+                        if (ov > 0.22f && y + Phys.PH >= fy + Phys.POOL_TOP - 0.02f && y < fy + 1f) {
+                            val safe = (t == T.PLASMA && p == ION) || (t == T.GOO && p == SPORE)
+                            if (!safe) kill(p, if (t == T.VOID) Cause.VOID else Cause.POOL)
+                        }
+                    }
+                    T.SPIKE -> if (overlap(x + 0.05f, y, Phys.PW - 0.1f, Phys.PH, fx + 0.12f, fy + 0.6f, 0.76f, 0.4f)) kill(p, Cause.SPIKE)
+                    T.CEIL_SPIKE -> if (overlap(x + 0.05f, y, Phys.PW - 0.1f, Phys.PH, fx + 0.12f, fy, 0.76f, 0.4f)) kill(p, Cause.SPIKE)
+                }
+            }
+            if (py[p] > Level.H + 1) kill(p, Cause.VOID)
+        }
+        if (phase == PLAY && level.tether > 0f) {
+            val dx = (px[0] - px[1]); val dy = (py[0] - py[1])
+            if (dx * dx + dy * dy > level.tether * level.tether) kill(if (pin[0] != 0) 0 else 1, Cause.TETHER)
+        }
+    }
+
+    fun inExit(p: Int): Boolean {
+        val e = level.exits[p]
+        val cx = px[p] + Phys.PW / 2
+        return abs(cx - (e.x + 0.5f)) < 0.42f && py[p] + Phys.PH > e.y + 1f && py[p] + Phys.PH <= e.y + 2.05f && pground[p] != 0
+    }
+
+    private fun checkExit() {
+        if (phase != PLAY) return
+        if (inExit(0) && inExit(1)) {
+            exitT++
+            if (exitT >= 40 && authority) {
+                phase = WIN; phaseT = 0
+                emit(Ev.WIN, (px[0] + px[1]) / 2, (py[0] + py[1]) / 2)
+            }
+        } else exitT = 0
+    }
+
+    fun tetherTension(): Float {
+        if (level.tether <= 0f) return 0f
+        val dx = (px[0] - px[1]); val dy = (py[0] - py[1])
+        return (sqrt(dx * dx + dy * dy) / level.tether).coerceIn(0f, 1f)
+    }
+
+    fun gemCount(): Int = java.lang.Long.bitCount(gems)
+
+    companion object {
+        const val PLAY = 0
+        const val DEAD = 1
+        const val WIN = 2
+        const val TILE_REF = 100000
+    }
+}

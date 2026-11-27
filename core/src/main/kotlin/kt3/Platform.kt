@@ -1,0 +1,46 @@
+package kt3
+
+/** A local network interface the user can pick for hosting / discovery. */
+class NetIface(val name: String, val label: String, val ip: String, val broadcast: String?)
+
+class TsPeer(val name: String, val ip: String, val os: String, val online: Boolean)
+
+class TsStatus(
+    val state: String = "Stopped",
+    val running: Boolean = false,
+    val authUrl: String = "",
+    val selfIp: String = "",
+    val selfName: String = "",
+    val error: String = "",
+    val peers: List<TsPeer> = emptyList(),
+)
+
+/** The embedded Tailscale node (implemented on Android with tsnet). */
+interface Tailscale {
+    fun start(authKey: String)
+    fun status(): TsStatus
+    fun expose(port: Int): String?        // returns error or null
+    fun unexpose(port: Int)
+    fun connect(ip: String, port: Int): Int // local port on 127.0.0.1, throws on failure
+    fun logout()
+}
+
+interface Platform {
+    fun prefGet(key: String): String?
+    fun prefPut(key: String, value: String)
+    fun textInput(title: String, initial: String, hint: String, cb: (String?) -> Unit)
+    fun openUrl(url: String)
+    fun copyText(text: String)
+    fun openWifiSettings()
+    fun openHotspotSettings()
+    fun networks(): List<NetIface>
+    fun wifiName(): String?
+    fun multicastLock(on: Boolean)
+    fun playSound(id: Int, volume: Float, pitch: Float = 1f)
+    fun music(on: Boolean)
+    fun vibrate(ms: Int)
+    fun deviceName(): String
+    fun toast(text: String)
+    fun exit()
+    val tailscale: Tailscale?
+}
