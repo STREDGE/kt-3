@@ -377,4 +377,23 @@ class MechanicsTest {
         val n = Sim(lz, Diff.NORMAL)
         repeat(150) { n.step(0, 0); assertEquals(0f, n.laserLen[0]) }
     }
+
+    @Test
+    fun level9LeverPits() {
+        val sim = Sim(Levels.all[8], Diff.NORMAL)
+        // put both players on the top floor next to the pits
+        sim.px[SPORE] = 21.6f; sim.py[SPORE] = 5f - Phys.PH
+        sim.px[ION] = 15.1f; sim.py[ION] = 5f - Phys.PH
+        repeat(5) { sim.step(0, 0) }
+        // Spore walks right over Ion's field and drops into her own pit, through the lever
+        repeat(70) { sim.step(In.RIGHT, In.RIGHT) }
+        println("pits: ion=${sim.px[ION]},${sim.py[ION]} spore=${sim.px[SPORE]},${sim.py[SPORE]} levers=${sim.leverOn.toList()}")
+        assertTrue(sim.leverOn.all { it }, "both levers on")
+        // climb back out: jump right
+        repeat(40) { sim.step(In.JUMP or In.RIGHT, In.JUMP or In.RIGHT) }
+        repeat(30) { sim.step(0, 0) }
+        println("out: ion=${sim.px[ION]},${sim.py[ION]} spore=${sim.px[SPORE]},${sim.py[SPORE]} door=${sim.doorOpen.toList()}")
+        assertTrue(sim.py[SPORE] < 5f && sim.py[ION] < 5f, "both climb out")
+        assertEquals(1f, sim.doorOpen[0])
+    }
 }
