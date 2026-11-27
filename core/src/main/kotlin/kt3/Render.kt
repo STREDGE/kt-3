@@ -353,14 +353,15 @@ class Renderer {
         drawPlayers(g, sim, time, dtFrame)
         drawKeys(g, sim, time)
         drawPools(g, sim, time)
-        val dark = level.dark && !noDark
-        if (!dark) drawLasers(g, sim, time)
+        val dark = sim.dark && !noDark
+        if (!dark) { drawLasers(g, sim, time); drawDrones(g, sim, time) }
         particles.update(dtFrame)
         particles.draw(g)
         ambientParticles(sim, time, th)
         if (dark) {
             drawDarkness(g, sim, local, time)
-            drawLasers(g, sim, time) // beams glow through the dark
+            drawLasers(g, sim, time) // beams and guards glow through the dark
+            drawDrones(g, sim, time)
         }
         drawPings(g, dtFrame)
         endWorld(g)
@@ -441,6 +442,12 @@ class Renderer {
                     }
                     g.fillOval(x + 0.3f, y + 0.4f, 0.4f, 0.4f, Fill.solid(Col.rgb(0x55556A)))
                     g.fillOval(x + 0.42f, y + 0.52f, 0.16f, 0.16f, Fill.solid(Col.rgb(0x9090A8)))
+                }
+                T.HSPIKE -> if (sim.diff != Diff.NORMAL) for (k in 0 until 3) {
+                    val sx = x + 0.05f + k * 0.3f
+                    xs[0] = sx; ys[0] = y + 1f; xs[1] = sx + 0.15f; ys[1] = y + 0.5f; xs[2] = sx + 0.3f; ys[2] = y + 1f
+                    g.fillPoly(xs, ys, 3, Fill.linear(sx, y + 0.5f, Col.rgb(0xFF9A9A), sx, y + 1f, Col.rgb(0x7A1A2A)))
+                    g.line(sx + 0.15f, y + 0.52f, sx + 0.08f, y + 0.95f, 0.025f, Col.WHITE)
                 }
                 T.LOCK -> {
                     val open = (sim.locksOpen shr lv.lockGroup[cy * Level.W + cx]) and 1L != 0L
@@ -630,6 +637,10 @@ class Renderer {
             val ly = o.y + 0.5f + when (o.dir) { 1 -> 0.32f; 3 -> -0.32f; else -> 0f }
             g.fillOval(lx - 0.14f, ly - 0.14f, 0.28f, 0.28f, Fill.radial(lx, ly, 0.14f, Col.WHITE, Pal.LASER))
             if (o.ch >= 0) g.fillOval(o.x + 0.38f, o.y + 0.38f, 0.24f, 0.24f, Fill.solid(chColor(o.ch)))
+            if (o.blinkOn > 0f && sim.diff != Diff.NORMAL) {
+                val w = sim.blinkWarn(o)
+                g.strokeRoundRect(o.x + 0.08f, o.y + 0.08f, 0.84f, 0.84f, 0.12f, 0.06f, Col.alpha(Col.rgb(0xFFD23A), 0.35f + 0.65f * w * (0.5f + 0.5f * sin(time * 40f))))
+            }
         }
         // teleports
         lv.teleports.forEach { o ->
@@ -666,6 +677,38 @@ class Renderer {
             if (particles.rnd() < 0.3f) particles.add(ex, ey, (particles.rnd() - 0.5f) * 3f, (particles.rnd() - 0.5f) * 3f, 0.3f, 0.05f, Pal.LASER)
         }
         g.setAdditive(false)
+    }
+
+    private fun drawDrones(g: Gfx, sim: Sim, time: Float) {
+        if (!sim.dronesActive) return
+        sim.level.drones.forEachIndexed { i, d ->
+            // patrol route
+            g.line(d.x, d.y, d.x + d.dx, d.y + d.dy, 0.05f, Col.argb(45, 255, 80, 80))
+            val cx = sim.droneX(i); val cy = sim.droneY(i)
+            val r = Sim.DRONE_R
+            g.setAdditive(true)
+            g.fillOval(cx - 0.9f, cy - 0.9f, 1.8f, 1.8f, Fill.radial(cx, cy, 0.9f, Col.argb(110, 255, 60, 60), Col.argb(0, 255, 60, 60)))
+            g.setAdditive(false)
+            val n = 10
+            val rot = time * 5f + i
+            for (k in 0 until n) {
+                val a = rot + k * 2f * PI.toFloat() / n
+                val a1 = a - 0.22f; val a2 = a + 0.22f
+                xs[k * 3] = cx + cos(a1) * r * 0.8f; ys[k * 3] = cy + sin(a1) * r * 0.8f
+                xs[k * 3 + 1] = cx + cos(a) * r * 1.45f; ys[k * 3 + 1] = cy + sin(a) * r * 1.45f
+                xs[k * 3 + 2] = cx + cos(a2) * r * 0.8f; ys[k * 3 + 2] = cy + sin(a2) * r * 0.8f
+            }
+            g.fillPoly(xs, ys, n * 3, Fill.solid(Col.rgb(0x5A1020)))
+            g.fillOval(cx - r, cy - r, r * 2, r * 2, Fill.radial(cx - r * 0.3f, cy - r * 0.3f, r * 1.3f, Col.rgb(0xFF6A5A), Col.rgb(0x8A0A1A)))
+            // eye tracks the nearest player
+            var tx = sim.px[0] + Phys.PW / 2; var ty = sim.py[0] + Phys.PH / 2
+            val ox = sim.px[1] + Phys.PW / 2; val oy = sim.py[1] + Phys.PH / 2
+            if ((ox - cx) * (ox - cx) + (oy - cy) * (oy - cy) < (tx - cx) * (tx - cx) + (ty - cy) * (ty - cy)) { tx = ox; ty = oy }
+            val dl = sqrt((tx - cx) * (tx - cx) + (ty - cy) * (ty - cy)).coerceAtLeast(0.01f)
+            val ex = cx + (tx - cx) / dl * r * 0.3f; val ey = cy + (ty - cy) / dl * r * 0.3f
+            g.fillOval(ex - r * 0.45f, ey - r * 0.38f, r * 0.9f, r * 0.76f, Fill.solid(Col.rgb(0xFFF2C0)))
+            g.fillOval(ex - r * 0.18f + (tx - cx) / dl * r * 0.12f, ey - r * 0.22f, r * 0.36f, r * 0.44f, Fill.solid(Col.rgb(0x200008)))
+        }
     }
 
     private fun drawExitsGlow(g: Gfx, sim: Sim, time: Float) {
@@ -902,7 +945,7 @@ class Renderer {
         when (type) {
             Ev.JUMP -> particles.burst(x, y, 8, 2.5f, 0.35f, 0.06f, Col.alpha(Col.WHITE, 0.6f), 2f)
             Ev.LAND -> { particles.burst(x, y, 10, 3f, 0.3f, 0.06f, Col.alpha(Col.WHITE, 0.5f), 3f); if (who in 0..1) vis[who].squash = 0.3f }
-            Ev.DIE -> { particles.burst(x, y, 70, 9f, 1.1f, 0.12f, c, 6f); particles.burst(x, y, 30, 4f, 1.4f, 0.2f, Col.WHITE, 0f) }
+            Ev.DIE -> { particles.burst(x, y, 70, 9f, 1.1f, 0.12f, if (who < 0) Pal.LASER else c, 6f); particles.burst(x, y, 30, 4f, 1.4f, 0.2f, Col.WHITE, 0f) }
             Ev.GEM -> particles.burst(x, y, 30, 5f, 0.7f, 0.08f, c, 0f)
             Ev.SPRING -> particles.burst(x, y - 0.4f, 14, 4f, 0.4f, 0.06f, Col.rgb(0xFF8A5D), 0f)
             Ev.TELEPORT -> particles.burst(x, y, 30, 4f, 0.6f, 0.08f, c, -2f)

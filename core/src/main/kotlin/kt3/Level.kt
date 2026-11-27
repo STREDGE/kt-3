@@ -17,6 +17,7 @@ object T {
     const val SPRING = 12
     const val LOCK = 13
     const val CEIL_SPIKE = 14
+    const val HSPIKE = 15     // floor spikes that exist only on Hard and Nightmare
 
     fun isPool(t: Int) = t == PLASMA || t == GOO || t == VOID
 }
@@ -36,6 +37,7 @@ object O {
     const val KEY = 11
     const val GEM = 12
     const val EXIT = 13
+    const val DRONE = 14
 }
 
 const val ION = 0
@@ -56,6 +58,9 @@ class ObjDef(
     val initial: Boolean = false,
     var pair: Int = -1,
     val range: Float = 0f,
+    val blinkOn: Float = 0f,
+    val blinkOff: Float = 0f,
+    val phase: Float = 0f,
 )
 
 /** A legend entry: how to build an object at a grid cell. */
@@ -89,6 +94,7 @@ class Level(
     val teleports = objs.filter { it.type == O.TELEPORT }
     val keys = objs.filter { it.type == O.KEY }
     val gems = objs.filter { it.type == O.GEM }
+    val drones = objs.filter { it.type == O.DRONE }
     val exits = Array(2) { e -> objs.first { it.type == O.EXIT && it.element == e } }
 
     /** Crumble cells in grid order. */
@@ -158,8 +164,12 @@ fun fan(ch: Int = -1, range: Float = 7f, invert: Boolean = false) =
     Spec { x, y -> ObjDef(O.FAN, x.toFloat(), y.toFloat(), 1f, 1f, ch = ch, range = range, invert = invert) }
 
 /** dir: 0 right, 1 down, 2 left, 3 up. */
-fun laser(dir: Int, ch: Int = -1, invert: Boolean = false) =
-    Spec { x, y -> ObjDef(O.LASER, x.toFloat(), y.toFloat(), 1f, 1f, ch = ch, dir = dir, invert = invert) }
+fun laser(dir: Int, ch: Int = -1, invert: Boolean = false, on: Float = 0f, off: Float = 0f, phase: Float = 0f) =
+    Spec { x, y -> ObjDef(O.LASER, x.toFloat(), y.toFloat(), 1f, 1f, ch = ch, dir = dir, invert = invert, blinkOn = on, blinkOff = off, phase = phase) }
+
+/** A patrolling guard that kills on touch (Hard and Nightmare). Moves back and forth by (dx, dy) tiles. */
+fun drone(dx: Float = 0f, dy: Float = 0f, speed: Float = 2f, phase: Float = 0f) =
+    Spec { x, y -> ObjDef(O.DRONE, x + 0.5f, y + 0.5f, 0f, 0f, dx = dx, dy = dy, speed = speed, phase = phase) }
 
 fun receiver(ch: Int) = Spec { x, y -> ObjDef(O.RECEIVER, x.toFloat(), y.toFloat(), 1f, 1f, ch = ch) }
 fun teleport() = Spec { x, y -> ObjDef(O.TELEPORT, x.toFloat(), y.toFloat(), 1f, 1f) }
@@ -202,12 +212,13 @@ class LevelBuilder(val index: Int) {
                 '>' -> T.CONV_R
                 'J' -> T.SPRING
                 'L' -> T.LOCK
+                '!' -> T.HSPIKE
                 else -> T.EMPTY
             }
             tiles[cy * Level.W + cx] = t
             val fx = cx.toFloat(); val fy = cy.toFloat()
             when (c) {
-                '.', ' ', '#', 'I', 'G', 'X', '^', 'v', 'i', 's', '=', 'C', '<', '>', 'J', 'L' -> {}
+                '.', ' ', '#', 'I', 'G', 'X', '^', 'v', 'i', 's', '=', 'C', '<', '>', 'J', 'L', '!' -> {}
                 'P' -> { spawn[ION][0] = fx + 0.5f; spawn[ION][1] = fy + 1f; found[0] = true }
                 'Q' -> { spawn[SPORE][0] = fx + 0.5f; spawn[SPORE][1] = fy + 1f; found[1] = true }
                 'A' -> { objs += ObjDef(O.EXIT, fx, fy - 1f, 1f, 2f, element = ION); found[2] = true }

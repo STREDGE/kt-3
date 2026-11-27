@@ -61,9 +61,58 @@ object Cause {
     const val SPIKE = 3
     const val LASER = 4
     const val TETHER = 5
+    const val DRONE = 6
+    const val TIME = 7
 }
 
-class Sim(val level: Level) {
+object Diff {
+    const val NORMAL = 0
+    const val HARD = 1
+    const val NIGHTMARE = 2
+    val NAMES = arrayOf("Норма", "Сложно", "Кошмар")
+    fun coyote(d: Int) = when (d) { NORMAL -> 6; HARD -> 4; else -> 2 }
+    fun buffer(d: Int) = when (d) { NORMAL -> 7; HARD -> 5; else -> 3 }
+    fun crumble(d: Int) = when (d) { NORMAL -> 32; HARD -> 26; else -> 20 }
+    fun droneSpeed(d: Int) = when (d) { NORMAL -> 0f; HARD -> 1f; else -> 1.35f }
+    /** Seconds allowed per level, or 0 for no limit. */
+    fun timeLimit(d: Int, par: Int) = when (d) { NORMAL -> 0; HARD -> par * 2 + 30; else -> (par * 1.3f).toInt() + 15 }
+}
+
+class Sim(val level: Level, val diff: Int = Diff.HARD) {
+    val timeLimitTicks = Diff.timeLimit(diff, level.par) * 60
+    val dark get() = level.dark || diff == Diff.NIGHTMARE
+
+    /** Drone centre at the current tick (deterministic: depends only on tick). */
+    fun droneX(i: Int): Float = level.drones[i].let { it.x + it.dx * dronePos(i) }
+    fun droneY(i: Int): Float = level.drones[i].let { it.y + it.dy * dronePos(i) }
+    fun dronePos(i: Int): Float {
+        val d = level.drones[i]
+        val len = sqrt(d.dx * d.dx + d.dy * d.dy)
+        if (len <= 0f) return 0f
+        val sp = d.speed * Diff.droneSpeed(diff)
+        if (sp <= 0f) return 0f
+        val u = (tick * sp / 60f / len + d.phase) % 2f
+        return if (u < 1f) u else 2f - u
+    }
+    val dronesActive get() = diff != Diff.NORMAL
+
+    /** Blinking lasers are off on Normal; otherwise they follow their on/off cycle. */
+    fun blinkOn(o: ObjDef): Boolean {
+        if (o.blinkOn <= 0f) return true
+        if (diff == Diff.NORMAL) return false
+        val period = o.blinkOn + o.blinkOff
+        val t = (tick / 60f + o.phase * period) % period
+        return t < o.blinkOn
+    }
+    /** 0..1 warning before a blinking laser switches on. */
+    fun blinkWarn(o: ObjDef): Float {
+        if (o.blinkOn <= 0f || diff == Diff.NORMAL) return 0f
+        val period = o.blinkOn + o.blinkOff
+        val t = (tick / 60f + o.phase * period) % period
+        val untilOn = period - t
+        return if (t >= o.blinkOn && untilOn < 0.8f) 1f - untilOn / 0.8f else 0f
+    }
+
     // ------------------------------------------------------------ state
     var tick = 0
     var phase = PLAY
@@ -452,7 +501,7 @@ class Sim(val level: Level) {
             val t = crumbleT[k]
             if (t > 0) {
                 crumbleT[k] = t + 1
-                if (t + 1 >= 32) {
+                if (t + 1 >= Diff.crumble(diff)) {
                     crumbleT[k] = -240
                     val c = level.crumbles[k]
                     emit(Ev.CRUMBLE, (c % Level.W) + 0.5f, (c / Level.W) + 0.5f)
@@ -488,8 +537,8 @@ class Sim(val level: Level) {
         pvx[p] = if (pvx[p] < target) min(target, pvx[p] + acc) else max(target, pvx[p] - acc)
 
         // jump
-        if (grounded) pcoyote[p] = Phys.COYOTE else if (pcoyote[p] > 0) pcoyote[p]--
-        if (jump && !pprevJump[p]) pbuf[p] = Phys.BUFFER else if (pbuf[p] > 0) pbuf[p]--
+        if (grounded) pcoyote[p] = Diff.coyote(diff) else if (pcoyote[p] > 0) pcoyote[p]--
+        if (jump && !pprevJump[p]) pbuf[p] = Diff.buffer(diff) else if (pbuf[p] > 0) pbuf[p]--
         if (pbuf[p] > 0 && pcoyote[p] > 0) {
             pvy[p] = -Phys.JUMP_V
             pbuf[p] = 0; pcoyote[p] = 0
@@ -721,7 +770,7 @@ class Sim(val level: Level) {
     private fun updateLasers() {
         recvHit.fill(false)
         level.lasers.forEachIndexed { i, o ->
-            if (!active(o)) { laserLen[i] = 0f; return@forEachIndexed }
+            if (!active(o) || !blinkOn(o)) { laserLen[i] = 0f; return@forEachIndexed }
             val ddx = when (o.dir) { 0 -> 1f; 2 -> -1f; else -> 0f }
             val ddy = when (o.dir) { 1 -> 1f; 3 -> -1f; else -> 0f }
             val sx = o.x + 0.5f + ddx * 0.5f; val sy = o.y + 0.5f + ddy * 0.5f
@@ -765,7 +814,8 @@ class Sim(val level: Level) {
     private fun kill(p: Int, c: Int) {
         if (!authority || phase != PLAY) return
         phase = DEAD; phaseT = 0; deadWho = p; cause = c
-        emit(Ev.DIE, px[p] + Phys.PW / 2, py[p] + Phys.PH / 2, p)
+        if (p >= 0) emit(Ev.DIE, px[p] + Phys.PW / 2, py[p] + Phys.PH / 2, p)
+        else emit(Ev.DIE, (px[0] + px[1]) / 2 + Phys.PW / 2, (py[0] + py[1]) / 2, -1)
     }
 
     private fun hazards() {
@@ -787,10 +837,18 @@ class Sim(val level: Level) {
                     }
                     T.SPIKE -> if (overlap(x + 0.05f, y, Phys.PW - 0.1f, Phys.PH, fx + 0.12f, fy + 0.6f, 0.76f, 0.4f)) kill(p, Cause.SPIKE)
                     T.CEIL_SPIKE -> if (overlap(x + 0.05f, y, Phys.PW - 0.1f, Phys.PH, fx + 0.12f, fy, 0.76f, 0.4f)) kill(p, Cause.SPIKE)
+                    T.HSPIKE -> if (diff != Diff.NORMAL && overlap(x + 0.05f, y, Phys.PW - 0.1f, Phys.PH, fx + 0.12f, fy + 0.6f, 0.76f, 0.4f)) kill(p, Cause.SPIKE)
                 }
             }
             if (py[p] > Level.H + 1) kill(p, Cause.VOID)
+            if (dronesActive) for (i in level.drones.indices) {
+                val cx = droneX(i); val cy = droneY(i)
+                val r = DRONE_R
+                val nx = cx.coerceIn(x + 0.06f, x + Phys.PW - 0.06f); val ny = cy.coerceIn(y + 0.06f, y + Phys.PH - 0.02f)
+                if ((cx - nx) * (cx - nx) + (cy - ny) * (cy - ny) < r * r) kill(p, Cause.DRONE)
+            }
         }
+        if (phase == PLAY && timeLimitTicks > 0 && tick > timeLimitTicks) kill(-1, Cause.TIME)
         if (phase == PLAY && level.tether > 0f) {
             val dx = (px[0] - px[1]); val dy = (py[0] - py[1])
             if (dx * dx + dy * dy > level.tether * level.tether) kill(if (pin[0] != 0) 0 else 1, Cause.TETHER)
@@ -827,5 +885,6 @@ class Sim(val level: Level) {
         const val DEAD = 1
         const val WIN = 2
         const val TILE_REF = 100000
+        const val DRONE_R = 0.3f
     }
 }

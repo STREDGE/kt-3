@@ -49,6 +49,8 @@ class App(val platform: Platform) {
     var musicOn = platform.prefGet("music") != "0"
     var vibrateOn = platform.prefGet("vibrate") != "0"
     var controlScale = (platform.prefGet("ctrl") ?: "1.0").toFloatOrNull() ?: 1f
+    var difficulty = (platform.prefGet("diff") ?: "1").toIntOrNull()?.coerceIn(0, 2) ?: Diff.HARD
+    val nightmare = BooleanArray(30) { platform.prefGet("nm$it") == "1" }
     var unlocked = (platform.prefGet("unlocked") ?: "0").toIntOrNull() ?: 0
     val stars = IntArray(30) { (platform.prefGet("stars$it") ?: "0").toIntOrNull() ?: 0 }
     val bestTime = IntArray(30) { (platform.prefGet("time$it") ?: "0").toIntOrNull() ?: 0 }
@@ -175,6 +177,7 @@ class App(val platform: Platform) {
         val fast = sim.tick / 60f <= sim.level.par
         val st = 1 + (if (allGems) 1 else 0) + (if (fast) 1 else 0)
         if (st > stars[i]) { stars[i] = st; platform.prefPut("stars$i", "$st") }
+        if (sim.diff == Diff.NIGHTMARE && !nightmare[i]) { nightmare[i] = true; platform.prefPut("nm$i", "1") }
         if (bestTime[i] == 0 || sim.tick < bestTime[i]) { bestTime[i] = sim.tick; platform.prefPut("time$i", "${sim.tick}") }
         if (i + 1 > unlocked && i + 1 < 30) { unlocked = i + 1; platform.prefPut("unlocked", "$unlocked") }
         if (i == 29 && unlocked < 29) { unlocked = 29; platform.prefPut("unlocked", "29") }
@@ -280,7 +283,7 @@ class App(val platform: Platform) {
 
     // ================================================================== flows
     private fun startLocal() {
-        session = Session(Session.LOCAL, null)
+        session = Session(Session.LOCAL, null, diff = difficulty)
         screen = Screen.LEVELS
     }
 
@@ -343,7 +346,7 @@ class App(val platform: Platform) {
 
     private fun onConnected(c: Connection, mode: Int) {
         beacon?.stop(); beacon = null
-        val s = Session(mode, c)
+        val s = Session(mode, c, diff = difficulty)
         session = s
         s.sendHello(playerName, unlocked)
         if (mode == Session.HOST) s.sendLobby(lobbyLevel)
@@ -738,7 +741,7 @@ class App(val platform: Platform) {
             val me = s.localIdx == who
             g.text(names[who].ifEmpty { "…" } + if (me) " (вы)" else "", x + cw / 2, y + ch * 0.9f, ch * 0.065f, Col.WHITE, 1, me)
         }
-        g.text("Ион проходит плазму, Спора — слизь", w / 2, h * 0.65f, h * 0.03f, Col.argb(180, 220, 230, 255), 1)
+        g.text("Сложность: ${Diff.NAMES[s.diff]}" + (if (s.mode == Session.HOST) "" else "  (выбирает хост)"), w / 2, h * 0.65f, h * 0.035f, diffColor(s.diff), 1, true)
         val ping = if (s.rttMs >= 0) "Пинг: ${s.rttMs} мс" else ""
         g.text(ping, w * 0.97f, h * 0.06f, h * 0.03f, Col.argb(180, 200, 255, 200), 2)
         val bh = h * 0.09f
@@ -747,6 +750,7 @@ class App(val platform: Platform) {
         if (s.mode == Session.HOST) {
             button(g, w / 2 - bw * 1.55f, y, bw, bh, "Поменяться", Col.rgb(0x6A4BC4)) { s.hostRole = 1 - s.hostRole; s.sendLobby(lobbyLevel) }
             button(g, w / 2 - bw / 2, y, bw, bh, "Уровни", Col.rgb(0x34407A)) { screen = Screen.LEVELS }
+            button(g, w / 2 + bw * 0.55f, y + bh * 1.25f, bw, bh * 0.8f, Diff.NAMES[s.diff], diffColor(s.diff), small = true) { cycleDifficulty() }
             val next = lobbyLevel.coerceAtMost(maxUnlocked())
             button(g, w / 2 + bw * 0.55f, y, bw, bh, "Играть: ${next + 1}", Col.rgb(0x2F9E5B), enabled = s.helloOk) { beginLevel(next) }
         } else {
@@ -783,6 +787,7 @@ class App(val platform: Platform) {
                 val sx = x + bw / 2 + (k - 1) * bhh * 0.2f; val sy = y + bhh * 0.78f
                 star(g, sx, sy, bhh * 0.08f, if (stars[i] > k) Pal.GOLD else Col.argb(90, 255, 255, 255))
             }
+            if (nightmare[i]) g.fillOval(x + bw - bhh * 0.22f, y + bhh * 0.08f, bhh * 0.14f, bhh * 0.14f, Fill.solid(diffColor(Diff.NIGHTMARE)))
             if (i % 6 == 0) g.text(worlds[i / 6], gx - cell * 0.05f, y + bhh * 0.55f, bhh * 0.16f, Col.alpha(th.topLight, 0.8f), 2, true)
             val canStart = open && (s == null || s.mode != Session.CLIENT)
             if (canStart) hit(x, y, bw, bhh) {
@@ -794,9 +799,27 @@ class App(val platform: Platform) {
             }
         }
         val bh = h * 0.075f
-        button(g, w / 2 - h * 0.25f, gy + gh + bh * 0.4f, h * 0.5f, bh, "Назад", Col.rgb(0x505A80)) {
+        if (s == null || s.mode != Session.CLIENT) {
+            val cur = s?.diff ?: difficulty
+            button(g, w / 2 + h * 0.28f, gy + gh + bh * 0.4f, h * 0.5f, bh, "Сложность: ${Diff.NAMES[cur]}", diffColor(cur), small = true) { cycleDifficulty() }
+        }
+        button(g, w / 2 - h * 0.78f, gy + gh + bh * 0.4f, h * 0.5f, bh, "Назад", Col.rgb(0x505A80)) {
             screen = if (session?.mode == Session.LOCAL) { session = null; Screen.MAIN } else Screen.LOBBY
         }
+    }
+
+    private fun diffColor(d: Int) = when (d) { Diff.NORMAL -> Col.rgb(0x2E9E5B); Diff.HARD -> Col.rgb(0xC46A1A); else -> Col.rgb(0xB01A3A) }
+
+    private fun cycleDifficulty() {
+        difficulty = (difficulty + 1) % 3
+        platform.prefPut("diff", "$difficulty")
+        val s = session ?: return
+        if (s.mode != Session.CLIENT) { s.diff = difficulty; if (s.mode == Session.HOST) s.sendLobby(lobbyLevel) }
+        toastMsg(when (difficulty) {
+            Diff.NORMAL -> "Норма: без стражей и лимита времени"
+            Diff.HARD -> "Сложно: стражи, мигающие лазеры, лимит времени"
+            else -> "Кошмар: вечная тьма, быстрые стражи, времени впритык"
+        })
     }
 
     private fun star(g: Gfx, cx: Float, cy: Float, r: Float, c: Int) {
@@ -827,7 +850,13 @@ class App(val platform: Platform) {
         g.text("${lv.index + 1}. ${lv.name}", topBar * 2.0f, topBar * 0.66f, fs, Col.WHITE, 0, true)
         val secs = sim.tick / 60
         val tx = g.width * 0.52f
-        g.text("%d:%02d".format(secs / 60, secs % 60), tx, topBar * 0.66f, fs, if (sim.tick / 60f <= lv.par) Col.WHITE else Col.rgb(0xFFB070), 1, true)
+        if (sim.timeLimitTicks > 0) {
+            val left = ((sim.timeLimitTicks - sim.tick) / 60).coerceAtLeast(0)
+            val warn = left < 15
+            val c = if (warn && (time * 4).toInt() % 2 == 0) Pal.LASER else if (warn) Col.rgb(0xFFB070) else Col.WHITE
+            g.text("%d:%02d".format(left / 60, left % 60), tx, topBar * 0.66f, fs, c, 1, true)
+        } else g.text("%d:%02d".format(secs / 60, secs % 60), tx, topBar * 0.66f, fs, if (sim.tick / 60f <= lv.par) Col.WHITE else Col.rgb(0xFFB070), 1, true)
+        g.text(Diff.NAMES[sim.diff], tx, topBar * 0.95f, fs * 0.5f, diffColor(sim.diff), 1, true)
         // gem counters
         var gx = g.width * 0.64f
         for (e in 0..1) {
@@ -881,6 +910,8 @@ class App(val platform: Platform) {
                 Cause.SPIKE -> "$who наткнулся на шипы".replace("Спора наткнулся", "Спора наткнулась")
                 Cause.LASER -> "$who попал под лазер".replace("Спора попал", "Спора попала")
                 Cause.TETHER -> "Нить порвалась — держитесь ближе!"
+                Cause.DRONE -> if (sim.deadWho == ION) "Иона поймал страж" else "Спору поймал страж"
+                Cause.TIME -> "Время вышло!"
                 else -> "Попробуйте ещё раз"
             }
             title(g, text, g.height * 0.45f, g.height * 0.055f)

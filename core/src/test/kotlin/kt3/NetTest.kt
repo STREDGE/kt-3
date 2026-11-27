@@ -12,8 +12,8 @@ class NetTest {
         val clientConn = Connection.connect("127.0.0.1", listener.port)
         var hostConn: Connection? = null
         repeat(100) { if (hostConn == null) { Thread.sleep(20); hostConn = listener.accepted } }
-        val host = Session(Session.HOST, hostConn!!, hostRole = ION)
-        val client = Session(Session.CLIENT, clientConn)
+        val host = Session(Session.HOST, hostConn!!, hostRole = ION, diff = Diff.NORMAL)
+        val client = Session(Session.CLIENT, clientConn, diff = Diff.NORMAL)
         host.sendHello("host", 0); client.sendHello("client", 3)
 
         fun pump(ms: Long) { Thread.sleep(ms); val now = System.currentTimeMillis(); host.poll(now); client.poll(now) }

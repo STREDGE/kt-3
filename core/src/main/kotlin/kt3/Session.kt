@@ -5,7 +5,7 @@ package kt3
  * (HOST simulates authoritatively, CLIENT predicts its own movement and
  * reconciles with host snapshots).
  */
-class Session(val mode: Int, val conn: Connection?, var hostRole: Int = ION) {
+class Session(val mode: Int, val conn: Connection?, var hostRole: Int = ION, var diff: Int = Diff.HARD) {
     companion object {
         const val LOCAL = 0
         const val HOST = 1
@@ -56,20 +56,20 @@ class Session(val mode: Int, val conn: Connection?, var hostRole: Int = ION) {
         send(msg(Proto.HELLO) { writeInt(Proto.VERSION); writeUTF(name); writeInt(progress) })
     }
 
-    fun sendLobby(level: Int) { send(msg(Proto.LOBBY) { writeByte(hostRole); writeInt(level) }) }
+    fun sendLobby(level: Int) { send(msg(Proto.LOBBY) { writeByte(hostRole); writeInt(level); writeByte(diff) }) }
 
     fun startLevel(index: Int) {
         levelIndex = index
-        sim = Sim(Levels.all[index]).also { it.authority = mode != CLIENT }
+        sim = Sim(Levels.all[index], diff).also { it.authority = mode != CLIENT }
         clientQueue.clear(); clientBits = 0; ackSeq = 0; seq = 0; pendingSnap = null; hostBits = 0
         deaths = 0
-        if (mode == HOST) send(msg(Proto.START) { writeInt(index); writeByte(hostRole) })
+        if (mode == HOST) send(msg(Proto.START) { writeInt(index); writeByte(hostRole); writeByte(diff) })
     }
 
     fun restartLevel() {
         when (mode) {
             CLIENT -> send(msg(Proto.RESTART))
-            else -> { sim?.reset(); if (mode == HOST) send(msg(Proto.START) { writeInt(levelIndex); writeByte(hostRole) }) }
+            else -> { sim?.reset(); if (mode == HOST) send(msg(Proto.START) { writeInt(levelIndex); writeByte(hostRole); writeByte(diff) }) }
         }
     }
 
@@ -89,9 +89,9 @@ class Session(val mode: Int, val conn: Connection?, var hostRole: Int = ION) {
                     if (v != Proto.VERSION) { disconnectReason = "Разные версии игры ($v ≠ ${Proto.VERSION})"; c.close(); break }
                     remoteName = r.readUTF(); remoteProgress = r.readInt(); helloOk = true; lobbyChanged = true
                 }
-                Proto.LOBBY -> { hostRole = r.readByte().toInt(); r.readInt(); lobbyChanged = true }
+                Proto.LOBBY -> { hostRole = r.readByte().toInt(); r.readInt(); diff = r.readByte().toInt(); lobbyChanged = true }
                 Proto.START -> {
-                    val idx = r.readInt(); hostRole = r.readByte().toInt()
+                    val idx = r.readInt(); hostRole = r.readByte().toInt(); diff = r.readByte().toInt()
                     if (mode == CLIENT) { startRequested = idx }
                 }
                 Proto.INPUT -> if (mode == HOST) {

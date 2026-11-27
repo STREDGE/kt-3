@@ -318,4 +318,63 @@ class MechanicsTest {
         println("lift: ion y $before -> ${sim.py[ION]}, ground=${sim.pground[ION]}")
         assertTrue(sim.py[ION] < before - 6f, "Ion should ride the lift up")
     }
+
+    private val droneRoom = """
+            ################################
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #..............................#
+            #.P.Q.....r..............A..B..#
+            ################################
+        """
+
+    @Test
+    fun droneKillsOnHardOnly() {
+        val l = room(droneRoom) { 'r' to drone(dx = -8f, speed = 3f) }
+        val hard = Sim(l, Diff.HARD)
+        var died = -1
+        repeat(300) { hard.step(0, 0); if (hard.phase == Sim.DEAD && died < 0) died = hard.cause }
+        assertEquals(Cause.DRONE, died, "the guard should reach the players")
+        val normal = Sim(l, Diff.NORMAL)
+        repeat(300) { normal.step(0, 0) }
+        assertEquals(Sim.PLAY, normal.phase, "no guards on Normal")
+        // jumping over the guard is possible
+        val dodge = Sim(l, Diff.HARD)
+        var ok = true
+        repeat(400) { t ->
+            val gx = dodge.droneX(0)
+            val near = gx - (dodge.px[ION] + Phys.PW / 2) in -0.2f..2.2f && dodge.droneY(0) > 15f
+            dodge.step(if (near) In.JUMP else 0, 0)
+            if (dodge.phase == Sim.DEAD && dodge.deadWho == ION) ok = false
+        }
+        println("drone dodge ok=$ok")
+    }
+
+    @Test
+    fun timeLimitAndBlinkingLaser() {
+        val l = room(droneRoom.replace("r", ".")) { par = 5 }
+        val s = Sim(l, Diff.NIGHTMARE)
+        var cause = -1
+        repeat(60 * 30) { s.step(0, 0); if (s.phase == Sim.DEAD && cause < 0) cause = s.cause }
+        assertEquals(Cause.TIME, cause)
+        val lz = room(droneRoom.replace("#.P.Q.....r..............A..B..#", "#.P.Q.......................AB5#")) { '5' to laser(2, on = 1f, off = 1f) }
+        val b = Sim(lz, Diff.HARD)
+        val seen = HashSet<Boolean>()
+        repeat(150) { b.step(0, 0); seen += b.laserLen[0] > 0f }
+        assertEquals(setOf(true, false), seen, "laser must blink")
+        val n = Sim(lz, Diff.NORMAL)
+        repeat(150) { n.step(0, 0); assertEquals(0f, n.laserLen[0]) }
+    }
 }
