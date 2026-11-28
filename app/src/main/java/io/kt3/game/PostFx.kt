@@ -65,7 +65,7 @@ class PostFx {
         if (winTime < 1000f) return
         val fps = winFrames * 1000f / winTime
         winFrames = 0; winTime = 0f
-        if (fps < refreshHz * 0.85f && scale > 0.8f) { scale = max(0.8f, scale - 0.05f); goodWindows = 0 }
+        if (fps < refreshHz * 0.85f && scale > 0.9f) { scale = max(0.9f, scale - 0.05f); goodWindows = 0 }
         else if (fps > refreshHz * 0.95f) { goodWindows++; if (goodWindows >= 2 && scale < 1f) { scale = min(1f, scale + 0.05f); goodWindows = 0 } }
         else goodWindows = 0
     }
