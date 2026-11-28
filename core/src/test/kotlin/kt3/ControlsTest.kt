@@ -43,8 +43,16 @@ class ControlsTest {
         repeat(40) { frame(app, img) }
         val x1 = sess.sim!!.px[ION]
         ImageIO.write(img, "png", File(out, "ui_joystick.png"))
+        // drag far to the right: the base follows, so reversing is instant
+        app.touchMove(2, W * 0.2f + 300f, H * 0.7f)
+        repeat(30) { frame(app, img) }
+        val x2 = sess.sim!!.px[ION]
+        ImageIO.write(img, "png", File(out, "ui_joystick2.png"))
         app.touchUp(2, 0f, 0f)
-        println("joystick moved Ion from $x0 to $x1")
+        repeat(20) { frame(app, img) }
+        ImageIO.write(img, "png", File(out, "ui_joystick_hidden.png"))
+        println("joystick moved Ion from $x0 to $x1, then right to $x2")
+        assertTrue(x2 > x1 + 0.5f, "reversing direction works")
         assertTrue(x1 < x0 - 0.3f, "Ion walked left with the joystick")
         assertEquals(0, sess.sim!!.pvx[SPORE].toInt(), "Spore untouched")
     }
