@@ -22,7 +22,7 @@ class SporeCloseupTest {
                 1 -> CharArt.pose(pose, Phys.RUN, 2.1f, true, 0f, false, 1f, 0, style)
                 else -> CharArt.pose(pose, 2f, 0f, false, -8f, false, 1f, 0, style)
             }
-            g.save(); g.translate(250f + c * 500f, 790f); g.scale(660f, 660f)
+            g.save(); g.translate(250f + c * 500f, 790f); g.scale(600f, 600f)
             r.drawCharacter(g, SPORE, 0f, 0f, 1f, 1f, 1, 0f, 0f, 1.3f, 0, 0, pose)
             g.restore()
         }

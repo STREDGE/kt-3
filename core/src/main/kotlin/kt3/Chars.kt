@@ -81,9 +81,11 @@ object CharArt {
     const val P_HX = 0; const val P_HY = 1; const val P_TORSO = 2; const val P_HEAD = 3
     const val P_THN = 4; const val P_KNN = 5; const val P_THF = 6; const val P_KNF = 7
     const val P_SHN = 8; const val P_ELN = 9; const val P_SHF = 10; const val P_ELF = 11
-    const val POSE = 12
+    /** Swing of skirts and other hanging cloth (trails behind the motion). */
+    const val P_SWAY = 12
+    const val POSE = 13
 
-    const val PPT = 224
+    const val PPT = 300
 
     private val rigs = HashMap<Int, Rig>()
     fun rig(who: Int, skin: Int): Rig = synchronized(rigs) {
@@ -121,6 +123,7 @@ object CharArt {
     fun pose(out: FloatArray, vx: Float, walk: Float, grounded: Boolean, vy: Float, push: Boolean, time: Float, seed: Int, style: Int = 0) {
         val a = (abs(vx) / Phys.RUN).coerceIn(0f, 1f)
         out[P_HX] = 0f
+        out[P_SWAY] = 0.18f * a + 0.05f * a * sin(walk * 2f) + 0.02f * sin(time * 1.3f + seed) + (if (!grounded) (if (vy > 0f) -0.08f else 0.06f) else 0f)
         if (!grounded) {
             if (vy < 0f) {
                 out[P_TORSO] = 0.12f; out[P_HEAD] = -0.1f
@@ -657,14 +660,29 @@ object CharArt {
     private fun spore(): Rig {
         val mint = 0x7FDCC0
         val skin = Mat { s, x, y, _, _, _ ->
-            s.set(0xFFCDB4)
+            s.set(0xFFC6A8)
             val f = vn(x * 140f, y * 12f, 81)
-            s.mul(0.95f + 0.07f * f); s.bump = 0.0003f * f
+            s.mul(0.95f + 0.07f * f); s.bump = 0.0003f * f + 0.00015f * vn(x * 900f, y * 900f, 89)
             s.rough = 0.5f; s.spec = 0.45f; s.sss = 0.85f
         }
+        // knees and elbows are a little rosier, like real skin
+        fun rosy(at: Float) = Mat { s, x, y, u, v, w -> skin.eval(s, x, y, u, v, w); s.mix(0xF59A98, 0.35f * (1f - sm(0f, 0.16f, abs(u - at)))) }
+        val nail = Mat { s, x, y, u, v, w -> skin.eval(s, x, y, u, v, w); if (u > 0.72f && v > -0.2f) { s.set(0xFFC8D0); s.rough = 0.12f; s.spec = 1.1f } }
+        val pearl = Mat { s, _, _, u, v, w ->
+            s.set(0xFFF8F0); s.mix(0xE8D8FF, (1f - w) * 0.5f); s.mix(0xFFE0E8, abs(v) * 0.3f)
+            s.rough = 0.12f; s.spec = 1.2f; s.sss = 0.3f
+        }
+        val dew = Mat { s, _, _, u, v, w ->
+            s.set(0xC8F8E8); s.mix(0xFFFFFF, (1f - w) * 0.4f); s.alpha = 0.85f; s.rough = 0.02f; s.spec = 1.6f; s.sss = 0.6f
+            if ((u - 0.3f) * (u - 0.3f) + (v + 0.35f) * (v + 0.35f) < 0.05f) s.emit(0xFFFFFF, 1.2f)
+        }
+        val gold = metal(0xF0C860, 90, 0.18f, 0.2f)
         val dress = Mat { s, x, y, u, v, w ->
-            s.set(0xF2A5C0)
+            s.set(0xF08CB2)
             s.mul(0.88f + 0.18f * fbm(x * 50f, y * 50f, 82))
+            // princess seam with stitching
+            val sd = abs(x - 0.03f)
+            if (y < -0.06f && sd < 0.0025f) { s.mul(0.72f); s.bump -= 0.0006f; if (sd < 0.0009f && frac(y * 260f) < 0.5f) s.mix(0xFFE8F0, 0.7f) }
             val weave = sin(x * 700f) * sin(y * 700f) * 0.5f + 0.5f
             s.mul(0.96f + 0.06f * weave)
             // tiny cream polka dots
@@ -677,19 +695,27 @@ object CharArt {
             dress.eval(s, x, y, u, v, w)
             val pleat = sin(v * 15f)
             s.bump += 0.0012f * pleat * u; s.mul(0.95f + 0.07f * pleat * u)
+            // hem stitching just above the frill
+            val hd = abs(y - 0.096f)
+            if (hd < 0.0011f && frac(x * 260f) < 0.55f) s.mix(0xFFEAF2, 0.8f)
         }
         val frill = Mat { s, x, y, _, _, _ ->
-            s.set(0xFFF1E4); val l = 0.5f + 0.5f * sin(x * 420f)
+            s.set(0xFBE8DA); val l = 0.5f + 0.5f * sin(x * 420f)
             s.mul(0.82f + 0.2f * l); s.bump = 0.0009f * l
             s.rough = 0.55f; s.spec = 0.45f; s.sss = 0.8f
+            // lace: a fine pattern of little openings
+            val c = worley(x, y, 520f, 92)
+            if (c[0] < 0.14f) { s.alpha = 0.55f; s.mul(0.88f) } else if (c[0] < 0.2f) { s.mix(0xFFFFFF, 0.35f); s.bump += 0.0003f }
         }
         val ribbon = Mat { s, _, _, u, v, _ ->
             s.set(mint); s.mul(0.82f + 0.3f * abs(v)); s.mix(0xFFFFFF, max(0f, 0.5f - abs(v - 0.25f)) * 0.5f)
+            val fold = sin(u * 38f); s.bump = 0.0007f * fold; s.mul(0.94f + 0.08f * fold)
             s.rough = 0.2f; s.spec = 0.9f; s.sss = 0.3f
         }
         val boot = Mat { s, x, y, u, _, _ ->
-            s.set(0xC27C68); s.mul(0.85f + 0.2f * fbm(x * 90f, y * 90f, 85))
-            s.rough = 0.82f; s.spec = 0.3f
+            // patent leather
+            s.set(0xB45A6C); s.mul(0.9f + 0.12f * fbm(x * 40f, y * 40f, 85))
+            s.rough = 0.16f; s.spec = 1.1f
         }
         val sole = Mat { s, x, y, _, _, _ -> s.set(0x6A4034); s.mul(0.9f + 0.15f * fbm(x * 80f, y * 80f, 86)); s.rough = 0.7f; s.spec = 0.3f }
         val glowDot = emissive(0xC8FFE8, 0.9f, 0xFFFFFF)
@@ -699,8 +725,10 @@ object CharArt {
             cap(0.004f, -0.14f, 0.01f, -0.222f, 0.06f, 0.07f, 0.004f, dress, depth = 0.9f),
             cap(0.012f, -0.27f, 0.012f, -0.322f, 0.025f, 0.024f, -0.005f, skin),
             ell(0.012f, -0.284f, 0.052f, 0.02f, 0.03f, frill),
-            ell(0.058f, -0.2f, 0.008f, 0.008f, 0.062f, glowDot),
-            ell(0.06f, -0.165f, 0.007f, 0.007f, 0.06f, glowDot),
+            ell(0.06f, -0.215f, 0.0065f, 0.0065f, 0.062f, pearl),
+            ell(0.062f, -0.19f, 0.0065f, 0.0065f, 0.064f, pearl),
+            ell(0.062f, -0.165f, 0.0065f, 0.0065f, 0.062f, pearl),
+            ell(0.028f, -0.236f, 0.007f, 0.007f, 0.07f, glowDot),
         )
         // skirt with a scalloped frill hem, sash and a bow at the back
         val hem = 0.115f
@@ -724,17 +752,24 @@ object CharArt {
             cap(-0.036f, 0.044f, 0.036f, 0.044f, 0.008f, 0.008f, 0.04f, frill),
         )
         val farm = arrayListOf(
-            cap(0f, 0f, 0f, 0.122f, 0.022f, 0.019f, 0f, skin),
-            ell(0.004f, 0.146f, 0.02f, 0.026f, 0.004f, skin),
-            cap(0.018f, 0.13f, 0.024f, 0.152f, 0.007f, 0.006f, 0.016f, skin),
+            cap(0f, 0f, 0f, 0.122f, 0.022f, 0.019f, 0f, rosy(0f)),
+            ell(0.003f, 0.141f, 0.017f, 0.02f, 0.004f, skin),
+            cap(0.018f, 0.132f, 0.025f, 0.155f, 0.0062f, 0.0052f, 0.016f, nail),
         )
-        val thigh = arrayListOf(cap(0f, 0f, 0f, THIGH_L, 0.04f, 0.031f, 0f, skin))
+        // four slender fingers, the nearest one in front
+        for (k in 0 until 4) {
+            val fx = -0.01f + k * 0.0068f
+            farm += cap(fx, 0.15f, fx + 0.003f, 0.172f - abs(k - 1.5f) * 0.003f, 0.0052f, 0.0044f, 0.006f + k * 0.002f, nail)
+        }
+        val thigh = arrayListOf(cap(0f, 0f, 0f, THIGH_L, 0.04f, 0.031f, 0f, rosy(1f)))
         val shin = arrayListOf(
-            cap(0f, 0f, 0f, 0.165f, 0.031f, 0.026f, 0f, skin),
+            cap(0f, 0f, 0f, 0.165f, 0.031f, 0.026f, 0f, rosy(0f)),
             cap(-0.008f, 0.16f, 0f, 0.2f, 0.034f, 0.036f, -0.002f, boot),
             cap(-0.018f, 0.205f, 0.068f, 0.21f, 0.033f, 0.03f, 0.004f, boot),
             ell(-0.002f, 0.163f, 0.04f, 0.014f, 0.03f, frill),
             cap(-0.042f, 0.235f, 0.092f, 0.235f, 0.01f, 0.01f, 0.012f, sole),
+            cap(-0.004f, 0.19f, 0.042f, 0.186f, 0.0055f, 0.0055f, 0.03f, sole),
+            ell(0.046f, 0.187f, 0.0065f, 0.0065f, 0.034f, gold),
         )
         // head: soft face with big glossy eyes, blush and a smile; gill bangs; a polka-dot cap with a baby mushroom
         val face = Mat { s, x, y, u, v, w ->
@@ -747,9 +782,17 @@ object CharArt {
             // button nose: a soft highlight with a hint of shade below
             val nd = sqrt((x - 0.052f) * (x - 0.052f) + (y + 0.054f) * (y + 0.054f)) / 0.006f
             if (nd < 1f) { s.mix(0xFFF0E6, 0.35f * (1f - nd)); s.bump += 0.0012f * (1f - nd * nd) }
-            // little smile
+            // small glossy lips and a smile line
+            val ld = ((x - 0.036f) / 0.0075f).let { it * it } + ((y + 0.0352f) / 0.0032f).let { it * it }
+            if (ld < 1f) { s.mix(0xE8788E, 0.75f * (1f - ld * 0.5f)); s.rough = 0.2f; s.spec = 0.9f; s.bump += 0.0005f * (1f - ld) }
             val mdx = x - 0.036f; val my = -0.0385f - 70f * mdx * mdx
-            if (abs(mdx) < 0.008f && abs(y - my) < 0.0017f) { s.set(0xB4466A); s.rough = 0.35f }
+            if (abs(mdx) < 0.008f && abs(y - my) < 0.0015f) { s.set(0xA03C5E); s.rough = 0.35f }
+            // eyelid creases and soft lower lashes
+            for ((ex, rx) in arrayOf(0.046f to 0.017f, 0.008f to 0.0135f)) {
+                val dx = (x - ex) / rx; val dy = (y + 0.074f) / 0.021f; val d = sqrt(dx * dx + dy * dy)
+                if (dy < -0.3f && abs(d - 1.38f) < 0.07f) s.mix(0xC07868, 0.45f)
+                if (dy > 0.5f && abs(d - 1.06f) < 0.06f && (dx * 7f).toInt() % 2 == 0) s.mix(0x6A4038, 0.5f)
+            }
             // thin arched brows
             for ((bx, bw) in arrayOf(0.047f to 0.017f, 0.008f to 0.013f)) {
                 val dx = x - bx; val by = -0.1f + 45f * dx * dx
@@ -763,7 +806,8 @@ object CharArt {
             s.rough = 0.5f; s.spec = 0.5f; s.sss = 0.85f
         }
         val hair = Mat { s, x, y, u, v, _ ->
-            s.set(0xEFA6B8); val l = 0.5f + 0.5f * sin(v * 22f + u * 3f); s.mul(0.8f + 0.25f * l); s.bump = 0.0007f * l
+            s.set(0xEFA6B8); val l = 0.5f + 0.5f * sin(v * 22f + u * 3f) * (0.7f + 0.3f * sin(v * 61f)); s.mul(0.8f + 0.25f * l); s.bump = 0.0007f * l
+            s.mix(0xFFE4EC, (1f - sm(0f, 0.09f, abs(u - 0.28f))) * 0.45f)   // sheen band across the strands
             s.rough = 0.35f; s.spec = 0.7f; s.sss = 0.7f
         }
         val capM = Mat { s, x, y, u, v, w ->
@@ -784,6 +828,8 @@ object CharArt {
             cap(-0.058f, -0.118f, -0.086f, 0.005f, 0.03f, 0.012f, -0.03f, hair),
             cap(-0.07f, -0.06f, -0.094f, 0.02f, 0.016f, 0.008f, -0.02f, hair),
             ell(0.01f, -0.072f, 0.078f, 0.076f, 0f, face),
+            ell(-0.052f, -0.066f, 0.012f, 0.018f, 0.03f, Mat { s, x, y, u, v, w -> skin.eval(s, x, y, u, v, w); if (u in 0.25f..0.8f && abs(v) < 0.45f) { s.mul(0.78f); s.mix(0xF09090, 0.25f) } }),
+            cap(-0.036f, -0.122f, -0.046f, -0.04f, 0.013f, 0.006f, 0.07f, hair),
             cap(0.061f, -0.084f, 0.072f, -0.094f, 0.0028f, 0.0018f, 0.072f, lash),
             cap(0.063f, -0.079f, 0.076f, -0.083f, 0.0028f, 0.0018f, 0.072f, lash),
             cap(-0.004f, -0.086f, -0.012f, -0.095f, 0.0025f, 0.0016f, 0.072f, lash),
@@ -794,10 +840,13 @@ object CharArt {
         head += ell(0.0f, -0.148f, 0.138f, 0.09f, 0f, capM, rot = -0.1f, depth = 0.75f, cut = -0.124f)
         head += cap(-0.064f, -0.21f, -0.07f, -0.238f, 0.0075f, 0.0065f, 0.02f, skin)
         head += ell(-0.071f, -0.241f, 0.022f, 0.015f, 0.024f, capM, cut = -0.237f)
+        for ((dx, dy) in arrayOf(0.05f to -0.205f, -0.015f to -0.228f, 0.092f to -0.168f, -0.095f to -0.17f)) head += ell(dx, dy, 0.006f, 0.0055f, 0.075f, dew)
         val parts = arrayOf(torso, head, uarm, farm, thigh, shin, over)
         return rig(parts, 0xB8F0D8, listOf(
             Glow(HEAD, 0.0f, -0.17f, 0.16f, 0xA8FFD8, 1.2f),
-            Glow(TORSO, 0.059f, -0.183f, 0.04f, 0xC8FFE8, 2.2f),
+            Glow(TORSO, 0.028f, -0.236f, 0.03f, 0xC8FFE8, 2.2f),
+            Glow(HEAD, 0.046f, -0.074f, 0.017f, 0xF0B496, 0f, 4),
+            Glow(HEAD, 0.008f, -0.074f, 0.0135f, 0xE8AC90, 0f, 4),
         ), style = 1)
     }
 
@@ -902,6 +951,8 @@ object CharArt {
         return rig(p, 0xB8FF8A, listOf(
             Glow(TORSO, 0.025f, -0.19f, 0.11f, 0xC8FF6A, 2f),
             Glow(TORSO, 0.0f, -0.12f, 0.02f, 0xE8FFD8, 0.6f, 3),
+            Glow(HEAD, 0.044f, -0.093f, 0.013f, 0x5CC846, 0f, 4),
+            Glow(HEAD, 0.014f, -0.093f, 0.013f, 0x54C040, 0f, 4),
         ))
     }
 }

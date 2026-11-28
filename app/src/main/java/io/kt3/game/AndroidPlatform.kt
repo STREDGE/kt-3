@@ -51,11 +51,11 @@ class AndroidPlatform(private val activity: Activity, private val post: (() -> U
         Thread {
             val dir = File(activity.cacheDir, "sfx").apply { mkdirs() }
             for (i in 0 until Sfx.COUNT) {
-                val f = File(dir, "s$i.wav")
+                val f = File(dir, "s${i}_v${Sfx.VERSION}.wav")
                 if (!f.exists() || f.length() < 64) f.writeBytes(Sfx.wav(Sfx.generate(i)))
                 soundIds[i] = soundPool.load(f.path, 1)
             }
-            val m = File(dir, "music_v1.wav")
+            val m = File(dir, "music_v${Sfx.VERSION}.wav")
             if (!m.exists()) m.writeBytes(Sfx.wav(Sfx.music()))
             musicFile = m
             activity.runOnUiThread { if (musicWanted) startMusic() }

@@ -3,6 +3,7 @@ package kt3
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
@@ -72,6 +73,8 @@ class PlayerVis {
     var walk = 0f
     val pose = FloatArray(CharArt.POSE)
     var poseInit = false
+    /** Facing, eased so turning around reads as a quick turn rather than a flip. */
+    var faceAnim = Float.NaN
     var rx = Float.NaN
     var ry = Float.NaN
     val tx = FloatArray(8); val ty = FloatArray(8)
@@ -82,14 +85,33 @@ class Particles {
     val n = 900
     val x = FloatArray(n); val y = FloatArray(n); val vx = FloatArray(n); val vy = FloatArray(n)
     val life = FloatArray(n); val max = FloatArray(n); val size = FloatArray(n); val color = IntArray(n); val grav = FloatArray(n)
+    /** 0 = glowing spark (additive), 1 = dust / smoke (normal blend, billows out), 2 = liquid droplet (normal blend, glossy). */
+    val kind = IntArray(n)
     private var next = 0
     private var seed = 12345
 
     fun rnd(): Float { seed = seed * 1103515245 + 12345; return ((seed ushr 8) and 0xFFFF) / 65536f }
 
-    fun add(px: Float, py: Float, pvx: Float, pvy: Float, l: Float, s: Float, c: Int, g: Float = 0f) {
+    fun add(px: Float, py: Float, pvx: Float, pvy: Float, l: Float, s: Float, c: Int, g: Float = 0f, k: Int = 0) {
         val i = next; next = (next + 1) % n
-        x[i] = px; y[i] = py; vx[i] = pvx; vy[i] = pvy; life[i] = l; max[i] = l; size[i] = s; color[i] = c; grav[i] = g
+        x[i] = px; y[i] = py; vx[i] = pvx; vy[i] = pvy; life[i] = l; max[i] = l; size[i] = s; color[i] = c; grav[i] = g; kind[i] = k
+    }
+
+    /** A low puff of dust kicked up from the floor. */
+    fun dust(px: Float, py: Float, count: Int, spread: Float, dir: Float = 0f) {
+        repeat(count) {
+            val side = if (dir != 0f) dir else (if (rnd() < 0.5f) -1f else 1f)
+            add(px + (rnd() - 0.5f) * 0.15f, py - 0.03f, side * spread * (0.3f + rnd() * 0.7f), -0.25f - rnd() * 0.35f,
+                0.45f + rnd() * 0.4f, 0.04f + rnd() * 0.04f, Col.argb(70, 150, 140, 130), -0.2f, 1)
+        }
+    }
+
+    /** Droplets thrown out of a liquid. */
+    fun droplets(px: Float, py: Float, count: Int, speed: Float, c: Int) {
+        repeat(count) {
+            val a = -PI.toFloat() / 2 + (rnd() - 0.5f) * 1.9f; val v = speed * (0.35f + rnd() * 0.65f)
+            add(px + (rnd() - 0.5f) * 0.3f, py, cos(a) * v, sin(a) * v, 0.5f + rnd() * 0.4f, 0.025f + rnd() * 0.03f, c, 16f, 2)
+        }
     }
 
     fun burst(px: Float, py: Float, count: Int, speed: Float, l: Float, s: Float, c: Int, g: Float = 0f) {
@@ -105,14 +127,27 @@ class Particles {
             life[i] -= dt
             vy[i] += grav[i] * dt
             x[i] += vx[i] * dt; y[i] += vy[i] * dt
-            vx[i] *= 0.985f; vy[i] *= 0.985f
+            val drag = if (kind[i] == 1) 0.94f else 0.985f
+            vx[i] *= drag; vy[i] *= drag
         }
     }
 
     fun draw(g: Gfx) {
+        // dust and droplets first, with normal blending
+        for (i in 0 until n) {
+            if (life[i] <= 0f || kind[i] == 0) continue
+            val k = life[i] / max[i]
+            if (kind[i] == 1) {
+                val s = size[i] * (1f + 1.6f * (1f - k))
+                g.fillOval(x[i] - s, y[i] - s, s * 2, s * 2, Fill.radial(x[i], y[i], s, Col.alpha(color[i], k), Col.withA(color[i], 0)))
+            } else {
+                val s = size[i]
+                g.fillOval(x[i] - s, y[i] - s * 1.2f, s * 2, s * 2.4f, Fill.radial(x[i] - s * 0.3f, y[i] - s * 0.4f, s * 1.3f, Col.alpha(Col.lighten(color[i], 0.6f), min(1f, k * 1.5f)), Col.alpha(color[i], min(1f, k * 1.5f) * 0.8f)))
+            }
+        }
         g.setAdditive(true)
         for (i in 0 until n) {
-            if (life[i] <= 0f) continue
+            if (life[i] <= 0f || kind[i] != 0) continue
             val k = life[i] / max[i]
             val s = size[i] * (0.4f + 0.6f * k)
             g.fillOval(x[i] - s, y[i] - s, s * 2, s * 2, Fill.solid(Col.alpha(color[i], k)))
@@ -894,7 +929,29 @@ class Renderer {
     }
 
     /** Surface height offset of a liquid at x (several overlapping waves). */
-    private fun wave(t: Int, x: Float, time: Float): Float = when (t) {
+    /** Expanding rings on liquid surfaces: x, row, birth time, strength. */
+    private val ripples = ArrayList<FloatArray>()
+
+    fun ripple(x: Float, row: Int, time: Float, strength: Float) {
+        if (ripples.size > 24) ripples.removeAt(0)
+        ripples.add(floatArrayOf(x, row.toFloat(), time, strength))
+    }
+
+    private fun rippleAt(x: Float, row: Int, time: Float): Float {
+        var h = 0f
+        for (r in ripples) {
+            if (r[1].toInt() != row) continue
+            val age = time - r[2]
+            if (age < 0f || age > 2.5f) continue
+            val d = abs(x - r[0])
+            val front = age * 1.6f
+            if (d > front + 0.3f) continue
+            h += r[3] * 0.06f * exp(-age * 1.8f) * exp(-d * 1.4f) * sin((d - front) * 18f)
+        }
+        return h
+    }
+
+    private fun wave(t: Int, x: Float, time: Float, row: Int = -1): Float = (if (row >= 0) rippleAt(x, row, time) else 0f) + when (t) {
         T.GOO -> 0.03f * sin(x * 1.6f + time * 1.1f) + 0.014f * sin(x * 3.7f - time * 1.6f)
         T.PLASMA -> 0.028f * sin(x * 2.3f + time * 2.4f) + 0.016f * sin(x * 5.1f - time * 3.3f) + 0.008f * sin(x * 11f + time * 6f)
         else -> 0.02f * sin(x * 1.3f + time * 0.7f) + 0.01f * sin(x * 2.9f - time * 0.9f)
@@ -926,9 +983,9 @@ class Renderer {
         val w = x1 - x0
         // basin: dark stone walls with a wet rim
         g.fillRect(x0, cy + 0.25f, w, 0.75f, Fill.linear(x0, cy + 0.25f, Col.rgb(0x1A1A22), x0, cy + 1f, Col.rgb(0x0C0C12)))
-        val n = (w * 12).toInt().coerceAtLeast(4)
+        val n = (w * 24).toInt().coerceAtLeast(4)
         val sx = FloatArray(n + 3); val sy = FloatArray(n + 3)
-        for (k in 0..n) { val x = x0 + w * k / n; sx[k] = x; sy[k] = base + wave(t, x, time) }
+        for (k in 0..n) { val x = x0 + w * k / n; sx[k] = x; sy[k] = base + wave(t, x, time, cy) }
         // meniscus: liquid climbs a little at the walls
         sy[0] -= 0.035f; sy[n] -= 0.035f
         sx[n + 1] = x1; sy[n + 1] = bottom; sx[n + 2] = x0; sy[n + 2] = bottom
@@ -1002,7 +1059,7 @@ class Renderer {
         g.strokePoly(sx, sy, n + 1, false, 0.045f, Col.alpha(Col.lighten(top, 0.3f), 0.9f))
         for (k in 0 until (w * 1.5f).toInt().coerceAtLeast(1)) {
             val gx = x0 + ((time * (0.15f + 0.1f * hash(k, cy, 13)) + hash(k, cy, 14)) % 1f) * w
-            val gy = base + wave(t, gx, time) + 0.02f
+            val gy = base + wave(t, gx, time, cy) + 0.02f
             g.line(gx - 0.12f, gy, gx + 0.12f, gy, 0.03f, Col.argb(180, 255, 255, 255))
         }
         // soft glow over the surface
@@ -1377,15 +1434,22 @@ class Renderer {
             val stretch = if (!grounded) (-sim.pvy[p] / 40f).coerceIn(-0.12f, 0.15f) else 0f
             // stride: about two tiles per running cycle
             if (grounded && abs(sim.pvx[p]) > 0.5f) v.walk += dt * abs(sim.pvx[p]) * 2.9f else v.walk *= 0.8f
-            val sx = 1f + v.squash - stretch * 0.6f
-            val sy = 1f - v.squash + stretch
             // skeletal pose, eased between states so limbs never snap
             CharArt.pose(tmpPose, sim.pvx[p], v.walk, grounded, sim.pvy[p], sim.ppush[p], time, p, CharArt.rig(p, skins[p].coerceIn(0, Skins.COUNT - 1)).style)
             if (!v.poseInit) { tmpPose.copyInto(v.pose); v.poseInit = true }
             val k = 1f - kotlin.math.exp(-dt * 22f)
             for (i in 0 until CharArt.POSE) v.pose[i] += (tmpPose[i] - v.pose[i]) * k
-            if (grounded) CharArt.plant(v.pose)
-            drawCharacter(g, p, v.rx + Phys.PW / 2, v.ry + Phys.PH, sx, sy, sim.pface[p], sim.pvx[p], v.walk, time, p, pose = v.pose)
+            if (grounded) {
+                // knees absorb the landing and the body sinks with them
+                val q = v.squash
+                v.pose[CharArt.P_KNN] += q * 2.2f; v.pose[CharArt.P_THN] -= q * 1.1f
+                v.pose[CharArt.P_KNF] += q * 2.0f; v.pose[CharArt.P_THF] -= q * 0.9f
+                v.pose[CharArt.P_TORSO] += q * 0.5f
+                CharArt.plant(v.pose)
+            }
+            val target = sim.pface[p].toFloat()
+            v.faceAnim = if (v.faceAnim.isNaN()) target else v.faceAnim + (target - v.faceAnim) * min(1f, dt * 16f)
+            drawCharacter(g, p, v.rx + Phys.PW / 2, v.ry + Phys.PH, 1f - stretch * 0.6f, 1f + stretch, sim.pface[p], sim.pvx[p], v.walk, time, p, pose = v.pose, faceF = v.faceAnim)
             if (sim.ppush[p]) {
                 if (particles.rnd() < 0.3f) particles.add(v.rx + Phys.PW / 2 - sim.pface[p] * 0.3f, v.ry + Phys.PH, -sim.pface[p] * 0.5f, -0.4f, 0.4f, 0.05f, Col.alpha(Col.WHITE, 0.5f))
             }
@@ -1428,6 +1492,18 @@ class Renderer {
                     }
                 }
                 2 -> k = if (((time * gl.pulse / 6.28f) + seed * 0.37f) % 1f < 0.5f) 1f else 0.2f
+                4 -> {
+                    // eyelids close for a blink every few seconds (sometimes twice)
+                    val ph = (time + seed * 1.37f) % 3.6f
+                    if (ph < 0.13f || (seed % 2 == 0 && ph in 0.3f..0.4f)) {
+                        g.setAdditive(false)
+                        val rx = gl.r; val ry = gl.r * 1.3f
+                        g.fillOval(gl.x - rx * 1.15f, gl.y - ry * 1.15f, rx * 2.3f, ry * 2.3f, Fill.linear(gl.x, gl.y - ry, Col.lighten(gl.color, 0.12f), gl.x, gl.y + ry, Col.darken(gl.color, 0.12f)))
+                        g.line(gl.x - rx * 1.05f, gl.y + ry * 0.25f, gl.x + rx * 1.15f, gl.y + ry * 0.05f, rx * 0.2f, Col.rgb(0x2E1C18))
+                        g.setAdditive(true)
+                    }
+                    continue
+                }
                 3 -> {
                     // bubbles drifting up through the gel
                     for (i in 0 until 5) {
@@ -1465,7 +1541,7 @@ class Renderer {
     }
 
     /** Draws a character with feet at (fx, fy). Public for menus. */
-    fun drawCharacter(g: Gfx, who: Int, fx: Float, fy: Float, sx: Float, sy: Float, face: Int, vx: Float, walk: Float, time: Float, seed: Int, skinOverride: Int = -1, pose: FloatArray? = null) {
+    fun drawCharacter(g: Gfx, who: Int, fx: Float, fy: Float, sx: Float, sy: Float, face: Int, vx: Float, walk: Float, time: Float, seed: Int, skinOverride: Int = -1, pose: FloatArray? = null, faceF: Float = Float.NaN) {
         val skin = (if (skinOverride >= 0) skinOverride else skins[who]).coerceIn(0, Skins.COUNT - 1)
         val rig = CharArt.rig(who, skin)
         val p = pose ?: tmpPose.also { CharArt.pose(it, vx, walk, true, 0f, false, time, seed, rig.style) }
@@ -1476,7 +1552,8 @@ class Renderer {
         g.setAdditive(false)
         g.save()
         g.translate(fx, fy)
-        g.scale(face * 1.12f * (1f + (sx - 1f) * 0.35f), 1.12f * (1f + (sy - 1f) * 0.35f))
+        val fs = if (faceF.isNaN()) face.toFloat() else faceF.let { if (abs(it) < 0.12f) (if (face > 0) 0.12f else -0.12f) else it }
+        g.scale(fs * 1.12f * (1f + (sx - 1f) * 0.35f), 1.12f * (1f + (sy - 1f) * 0.35f))
         val hx = p[CharArt.P_HX]; val hy = -p[CharArt.P_HY]
         // far limbs (in shadow) behind the body
         drawArm(g, who, skin, rig, p, true, time, seed)
@@ -1487,6 +1564,8 @@ class Renderer {
         drawLeg(g, who, skin, rig, hx + CharArt.HIP_NEAR[0], hy + CharArt.HIP_NEAR[1], p[CharArt.P_THN], p[CharArt.P_KNN], false, time, seed)
         if (rig.parts[CharArt.OVER].isNotEmpty()) {
             g.save(); g.translate(hx, hy); g.rotate(p[CharArt.P_TORSO])
+            // the skirt swings from the waist
+            g.translate(0f, -0.09f); g.rotate(p[CharArt.P_SWAY]); g.translate(0f, 0.09f)
             drawPart(g, who, skin, CharArt.OVER, false); partGlows(g, rig, CharArt.OVER, time, seed)
             g.restore()
         }
@@ -1562,14 +1641,14 @@ class Renderer {
     fun onEvent(type: Int, x: Float, y: Float, who: Int) {
         val c = when (who) { ION -> Pal.ION_GLOW; SPORE -> Pal.SPORE_GLOW; else -> Col.WHITE }
         when (type) {
-            Ev.JUMP -> particles.burst(x, y, 8, 2.5f, 0.35f, 0.06f, Col.alpha(Col.WHITE, 0.6f), 2f)
-            Ev.LAND -> { particles.burst(x, y, 10, 3f, 0.3f, 0.06f, Col.alpha(Col.WHITE, 0.5f), 3f); if (who in 0..1) vis[who].squash = 0.3f }
+            Ev.JUMP -> particles.dust(x, y, 7, 1.2f)
+            Ev.LAND -> { particles.dust(x, y, 6, 1.8f, -1f); particles.dust(x, y, 6, 1.8f, 1f); if (who in 0..1) vis[who].squash = 0.3f }
             Ev.DIE -> { particles.burst(x, y, 70, 9f, 1.1f, 0.12f, if (who < 0) Pal.LASER else c, 6f); particles.burst(x, y, 30, 4f, 1.4f, 0.2f, Col.WHITE, 0f) }
             Ev.GEM -> particles.burst(x, y, 30, 5f, 0.7f, 0.08f, c, 0f)
             Ev.SPRING -> particles.burst(x, y - 0.4f, 14, 4f, 0.4f, 0.06f, Col.rgb(0xFF8A5D), 0f)
             Ev.TELEPORT -> particles.burst(x, y, 30, 4f, 0.6f, 0.08f, c, -2f)
             Ev.KEY, Ev.UNLOCK -> particles.burst(x, y, 30, 5f, 0.7f, 0.08f, Pal.GOLD, 0f)
-            Ev.CRUMBLE -> particles.burst(x, y, 20, 3f, 0.8f, 0.09f, Col.rgb(0xC09868), 9f)
+            Ev.CRUMBLE -> { particles.burst(x, y, 20, 3f, 0.8f, 0.09f, Col.rgb(0xC09868), 9f); particles.dust(x, y + 0.3f, 10, 1.2f) }
             Ev.WIN -> { particles.burst(x, y, 80, 8f, 1.5f, 0.1f, Pal.ION_GLOW, 1f); particles.burst(x, y, 80, 8f, 1.5f, 0.1f, Pal.SPORE_GLOW, 1f) }
             Ev.LEVER, Ev.PLATE, Ev.BUTTON -> particles.burst(x, y, 8, 2f, 0.3f, 0.05f, Col.alpha(Col.WHITE, 0.8f), 0f)
             Ev.BOOM -> {

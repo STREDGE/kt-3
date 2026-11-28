@@ -220,14 +220,61 @@ class App(val platform: Platform) {
             renderer.onEvent(type, e[1], e[2], e[3].toInt())
             val who = e[3].toInt()
             val vol = if (type == Ev.JUMP || type == Ev.LAND) (if (s.localIdx < 0 || who == s.localIdx) 0.6f else 0.35f) else 1f
-            sfx(Sfx.forEvent(type), vol)
+            // natural variation: no two jumps or landings sound exactly alike
+            sfx(Sfx.forEvent(type), vol, 0.93f + 0.14f * sndRnd.nextFloat())
+            if (type == Ev.DIE && sim.cause == Cause.POOL) sfx(Sfx.SPLASH, 0.9f, 0.9f)
             if (type == Ev.DIE && vibrateOn) platform.vibrate(120)
             if (type == Ev.BOOM && vibrateOn) platform.vibrate(250)
         }
+        ambientSounds(s, sim)
         if (sim.phase == Sim.DEAD && lastPhase != Sim.DEAD) deathFlash = 1f
         if (sim.phase == Sim.WIN && lastPhase != Sim.WIN) onWin(sim)
         lastPhase = sim.phase
         if (hintT > 0f) hintT -= Phys.DT
+    }
+
+    // footsteps and liquids: derived from the simulation state on every tick
+    private val stepDist = FloatArray(2)
+    private val liquidIn = IntArray(2)
+    private val sloshT = FloatArray(2)
+    private val sndRnd = kotlin.random.Random(7)
+
+    private fun ambientSounds(s: Session, sim: Sim) {
+        for (p in 0..1) {
+            val alive = sim.phase != Sim.DEAD || sim.deadWho != p
+            val vol = if (s.localIdx < 0 || p == s.localIdx) 1f else 0.6f
+            val cx = (sim.px[p] + Phys.PW / 2).toInt(); val cy = (sim.py[p] + Phys.PH - 0.05f).toInt()
+            val t = sim.level.tile(cx, cy)
+            val liq = if (alive && (t == T.PLASMA || t == T.GOO || t == T.VOID)) t else 0
+            val thick = if (liq == T.GOO) 0.78f else 1f
+            val fx = sim.px[p] + Phys.PW / 2; val surf = cy + Phys.POOL_TOP
+            val liqCol = when (liq) { T.PLASMA -> Pal.PLASMA_TOP; T.GOO -> Pal.GOO_TOP; else -> Pal.VOID_TOP }
+            if (liq != 0 && liquidIn[p] == 0) {
+                sfx(Sfx.SPLASH, 0.85f * vol, thick * (0.92f + 0.16f * sndRnd.nextFloat())); sloshT[p] = 0.5f
+                renderer.particles.droplets(fx, surf, if (liq == T.GOO) 12 else 20, (if (liq == T.GOO) 3.5f else 5f) * (0.6f + 0.4f * min(1f, abs(sim.pvy[p]) / 10f)), liqCol)
+                renderer.ripple(fx, cy, time, 1.3f)
+            }
+            liquidIn[p] = liq
+            val moving = abs(sim.pvx[p]) > 0.5f
+            if (liq != 0) {
+                // wading or simply standing in the liquid: it laps and bubbles around the legs
+                sloshT[p] -= Phys.DT * (if (moving) 1.6f else 1f)
+                if (sloshT[p] <= 0f) {
+                    sfx(Sfx.SLOSH, (if (moving) 0.6f else 0.32f) * vol, thick * (0.85f + 0.3f * sndRnd.nextFloat()))
+                    renderer.ripple(fx, cy, time, if (moving) 0.7f else 0.35f)
+                    if (moving) renderer.particles.droplets(fx, surf, 4, 2.2f, liqCol)
+                    sloshT[p] = 0.45f + 0.45f * sndRnd.nextFloat()
+                }
+                stepDist[p] = 0f
+            } else if (alive && sim.pground[p] != 0 && moving) {
+                stepDist[p] += abs(sim.pvx[p]) * Phys.DT
+                if (stepDist[p] >= 0.95f) {
+                    stepDist[p] = 0f
+                    sfx(Sfx.STEP, (0.35f + 0.15f * sndRnd.nextFloat()) * vol, 0.85f + 0.3f * sndRnd.nextFloat())
+                    renderer.particles.dust(fx, sim.py[p] + Phys.PH, 2, 0.5f, -sim.pface[p].toFloat())
+                }
+            } else stepDist[p] = 0.6f
+        }
     }
 
     private fun toastMsg(t: String) { message = t; messageT = 4f }
