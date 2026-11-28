@@ -162,11 +162,11 @@ class Ping(val x: Float, val y: Float, val who: Int, var t: Float = 0f)
 
 /** Playable characters: three looks for each element team. */
 object Skins {
-    const val COUNT = 3
-    val NAMES = arrayOf(arrayOf("Ион", "Нова", "Вольт"), arrayOf("Спора", "Лиана", "Желе"))
+    const val COUNT = 4
+    val NAMES = arrayOf(arrayOf("Ион", "Нова", "Вольт", "Андроид"), arrayOf("Спора", "Лиана", "Желе", "Фея"))
     val ABOUT = arrayOf(
-        arrayOf("Энергоинженер в керамическом экзокостюме", "Рыцарь в доспехах из живого льда", "Сервисный андроид с гидравликой"),
-        arrayOf("Девочка-грибочек в платье с оборками", "Дриада из коры, лоз и листьев", "Гелевое существо с живым ядром"),
+        arrayOf("Сгусток живой плазмы со светящимся ядром", "Живой кристалл кварца, светится изнутри", "Маленький робот из шлифованного металла", "Сервисный андроид с гидравликой"),
+        arrayOf("Настоящий гриб со светящимися пятнами", "Пухлый бутон с листьями и цветком", "Кубик живого желе с ядром", "Девочка-грибочек в платье с оборками"),
     )
     fun name(who: Int, skin: Int) = NAMES[who][skin.coerceIn(0, COUNT - 1)]
 }
@@ -1716,11 +1716,13 @@ class Renderer {
             // stride: about two tiles per running cycle
             if (grounded && abs(sim.pvx[p]) > 0.5f) v.walk += dt * abs(sim.pvx[p]) * 2.9f else v.walk *= 0.8f
             // skeletal pose, eased between states so limbs never snap
-            CharArt.pose(tmpPose, sim.pvx[p], v.walk, grounded, sim.pvy[p], sim.ppush[p], time, p, CharArt.rig(p, skins[p].coerceIn(0, Skins.COUNT - 1)).style)
+            val rig = CharArt.rig(p, skins[p].coerceIn(0, Skins.COUNT - 1))
+            if (rig.creature) CharArt.creaturePose(tmpPose, sim.pvx[p], v.walk, grounded, sim.pvy[p], sim.ppush[p], time, p)
+            else CharArt.pose(tmpPose, sim.pvx[p], v.walk, grounded, sim.pvy[p], sim.ppush[p], time, p, rig.style)
             if (!v.poseInit) { tmpPose.copyInto(v.pose); v.poseInit = true }
             val k = 1f - kotlin.math.exp(-dt * 22f)
             for (i in 0 until CharArt.POSE) v.pose[i] += (tmpPose[i] - v.pose[i]) * k
-            if (grounded) {
+            if (grounded && !rig.creature) {
                 // knees absorb the landing and the body sinks with them
                 val q = v.squash
                 v.pose[CharArt.P_KNN] += q * 2.2f; v.pose[CharArt.P_THN] -= q * 1.1f
@@ -1732,7 +1734,9 @@ class Renderer {
             // on a turn the skirt keeps swinging the old way for a moment
             if (!v.faceAnim.isNaN() && target * v.faceAnim < 0f && abs(v.faceAnim) > 0.9f) v.pose[CharArt.P_SWAY] += 0.35f
             v.faceAnim = if (v.faceAnim.isNaN()) target else v.faceAnim + (target - v.faceAnim) * min(1f, dt * 20f)
-            drawCharacter(g, p, v.rx + Phys.PW / 2, v.ry + Phys.PH, 1f - stretch * 0.6f, 1f + stretch, sim.pface[p], sim.pvx[p], v.walk, time, p, pose = v.pose, faceF = v.faceAnim)
+            val sqx = if (rig.creature) 1f + v.squash - stretch * 0.6f else 1f - stretch * 0.6f
+            val sqy = if (rig.creature) 1f - v.squash + stretch else 1f + stretch
+            drawCharacter(g, p, v.rx + Phys.PW / 2, v.ry + Phys.PH, sqx, sqy, sim.pface[p], sim.pvx[p], v.walk, time, p, pose = v.pose, faceF = v.faceAnim)
             if (sim.ppush[p]) {
                 if (particles.rnd() < 0.3f) particles.add(v.rx + Phys.PW / 2 - sim.pface[p] * 0.3f, v.ry + Phys.PH, -sim.pface[p] * 0.5f, -0.4f, 0.4f, 0.05f, Col.alpha(Col.WHITE, 0.5f))
             }
@@ -1781,6 +1785,32 @@ class Renderer {
                     }
                 }
                 2 -> k = if (((time * gl.pulse / 6.28f) + seed * 0.37f) % 1f < 0.5f) 1f else 0.2f
+                5 -> {
+                    // soft tongues of plasma licking upwards from the crown of the body
+                    for (q in 0 until 6) {
+                        val bx0 = gl.x + (q - 2.5f) * gl.r * 0.38f
+                        val hgt = gl.r * (0.7f + 0.5f * sin(time * gl.pulse + q * 1.9f + seed)) * (1f - abs(q - 2.5f) * 0.18f)
+                        var px0 = bx0; var py0 = gl.y + 0.03f
+                        for (sg in 1..4) {
+                            val t = sg / 4f
+                            val nx = bx0 + sin(time * 5f + q * 2.3f + t * 3f) * gl.r * 0.18f * t
+                            val ny = gl.y + 0.03f - hgt * t
+                            g.line(px0, py0, nx, ny, gl.r * 0.22f * (1f - t * 0.8f), Col.alpha(Col.lighten(gl.color, 0.3f * t), 0.28f * (1f - t * 0.7f)))
+                            px0 = nx; py0 = ny
+                        }
+                    }
+                    continue
+                }
+                7 -> {
+                    // a small star circling the crystals
+                    val an = time * 2.4f + seed
+                    val ox = gl.x + cos(an) * gl.r; val oy = gl.y + sin(an) * gl.r * 0.35f
+                    val tw = 0.7f + 0.3f * sin(time * 9f)
+                    g.fillOval(ox - 0.1f, oy - 0.1f, 0.2f, 0.2f, Fill.radial(ox, oy, 0.1f, Col.alpha(gl.color, 0.6f * tw), Col.withA(gl.color, 0)))
+                    g.line(ox - 0.07f * tw, oy, ox + 0.07f * tw, oy, 0.012f, Col.argb(230, 255, 255, 255))
+                    g.line(ox, oy - 0.07f * tw, ox, oy + 0.07f * tw, 0.012f, Col.argb(230, 255, 255, 255))
+                    continue
+                }
                 4 -> {
                     // eyelids close for a blink every few seconds (sometimes twice)
                     val ph = (time + seed * 1.37f) % 3.6f
@@ -1829,10 +1859,55 @@ class Renderer {
         g.restore()
     }
 
+    /** One of the original creatures: feet, a body that bobs and leans, a lagging topper and little arms. */
+    private fun drawCreature(g: Gfx, who: Int, skin: Int, rig: Rig, fx: Float, fy: Float, sx: Float, sy: Float, face: Int, vx: Float, walk: Float, time: Float, seed: Int, pose: FloatArray?, faceF: Float) {
+        val p = pose ?: tmpPose.also { CharArt.creaturePose(it, vx, walk, true, 0f, false, time, seed) }
+        val a = rig.anchors
+        val glow = if (who == ION) Pal.ION_GLOW else Pal.SPORE_GLOW
+        g.setAdditive(true)
+        g.fillOval(fx - 0.85f, fy - 0.45f - 0.85f, 1.7f, 1.7f, Fill.radial(fx, fy - 0.45f, 0.85f, Col.alpha(glow, 0.18f), Col.withA(glow, 0)))
+        g.setAdditive(false)
+        // soft contact shadow under the feet
+        g.fillOval(fx - 0.3f, fy - 0.04f, 0.6f, 0.08f, Fill.radial(fx, fy, 0.3f, Col.argb(110, 0, 0, 0), Col.argb(0, 0, 0, 0)))
+        g.save()
+        g.translate(fx, fy)
+        val fs = if (faceF.isNaN()) face.toFloat() else face * (0.84f + 0.16f * abs(faceF))
+        // squishy: squash and stretch read strongly on a soft body; jelly also wobbles on its own
+        var kx = 1f + (sx - 1f) * 0.9f; var ky = 1f + (sy - 1f) * 0.9f
+        if (rig.style == 2) { val wob = sin(time * 6.5f + seed) * 0.03f; kx += wob; ky -= wob }
+        kx += p[CharArt.P_HEAD]; ky -= p[CharArt.P_HEAD]
+        g.scale(fs * kx, ky)
+        val lift = a[7]
+        fun foot(x: Float, dx: Float, up: Float, far: Boolean) {
+            g.save(); g.translate(x + dx, -0.08f - up); drawPart(g, who, skin, CharArt.SHIN, far); g.restore()
+        }
+        fun arm(x: Float, y: Float, rot: Float, far: Boolean) {
+            g.save(); g.translate(x, y); g.rotate(rot); drawPart(g, who, skin, CharArt.UARM, far); if (!far) partGlows(g, rig, CharArt.UARM, time, seed); g.restore()
+        }
+        foot(a[6], p[CharArt.P_THF], p[CharArt.P_KNF], true)
+        g.save()
+        g.translate(0f, -lift - p[CharArt.P_HY])
+        g.rotate(p[CharArt.P_TORSO])
+        arm(a[4], a[3], p[CharArt.P_SHF] + 0.25f, true)
+        drawPart(g, who, skin, CharArt.TORSO, false); partGlows(g, rig, CharArt.TORSO, time, seed)
+        if (rig.parts[CharArt.HEAD].isNotEmpty() || rig.glows.any { it.part == CharArt.HEAD }) {
+            g.save(); g.translate(a[0], a[1]); g.rotate(-p[CharArt.P_SWAY] * 0.6f)
+            drawPart(g, who, skin, CharArt.HEAD, false); partGlows(g, rig, CharArt.HEAD, time, seed)
+            g.restore()
+        }
+        g.restore()
+        foot(a[5], p[CharArt.P_THN], p[CharArt.P_KNN], false)
+        g.save(); g.translate(0f, -lift - p[CharArt.P_HY]); g.rotate(p[CharArt.P_TORSO])
+        arm(a[2], a[3], p[CharArt.P_SHN] - 0.25f, false)
+        g.restore()
+        g.restore()
+    }
+
     /** Draws a character with feet at (fx, fy). Public for menus. */
     fun drawCharacter(g: Gfx, who: Int, fx: Float, fy: Float, sx: Float, sy: Float, face: Int, vx: Float, walk: Float, time: Float, seed: Int, skinOverride: Int = -1, pose: FloatArray? = null, faceF: Float = Float.NaN) {
         val skin = (if (skinOverride >= 0) skinOverride else skins[who]).coerceIn(0, Skins.COUNT - 1)
         val rig = CharArt.rig(who, skin)
+        if (rig.creature) { drawCreature(g, who, skin, rig, fx, fy, sx, sy, face, vx, walk, time, seed, pose, faceF); return }
         val p = pose ?: tmpPose.also { CharArt.pose(it, vx, walk, true, 0f, false, time, seed, rig.style) }
         val glow = if (who == ION) Pal.ION_GLOW else Pal.SPORE_GLOW
         // the soft light the character casts around itself

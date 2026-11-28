@@ -19,15 +19,15 @@ class SkinShotsTest {
         ImageIO.write(img, "png", File(out, "ui_chars.png"))
         // lineup of all six looks
         val r = Renderer()
-        val lineup = BufferedImage(1800, 500, BufferedImage.TYPE_INT_ARGB)
-        val g2 = lineup.createGraphics(); val g = AwtGfx(g2, 1800f, 500f)
+        val lineup = BufferedImage(2400, 520, BufferedImage.TYPE_INT_ARGB)
+        val g2 = lineup.createGraphics(); val g = AwtGfx(g2, 2400f, 520f)
         r.drawBackground(g, Pal.THEMES[0], 0, 1f)
         for (who in 0..1) for (sk in 0 until Skins.COUNT) {
-            val i = who * 3 + sk
-            g.save(); g.translate(150f + i * 300f, 330f); g.scale(170f, 170f)
+            val i = who * Skins.COUNT + sk
+            g.save(); g.translate(150f + i * 300f, 400f); g.scale(260f, 260f)
             r.drawCharacter(g, who, 0f, 0.5f, 1f, 1f, 1, 0f, 0f, 1.3f, i, sk)
             g.restore()
-            g.text(Skins.name(who, sk), 150f + i * 300f, 460f, 40f, Col.WHITE, 1, true)
+            g.text(Skins.name(who, sk), 150f + i * 300f, 480f, 36f, Col.WHITE, 1, true)
         }
         g2.dispose()
         ImageIO.write(lineup, "png", File(out, "skins.png"))

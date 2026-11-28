@@ -44,18 +44,24 @@ fun interface Mat { fun eval(s: Surf, x: Float, y: Float, u: Float, v: Float, w:
 
 /** Tapered capsule (ell = false: a → b, radii r0 → r1) or rotated ellipsoid (ell = true: centre a, radii b, rotation r0). */
 class Prim(val ell: Boolean, val ax: Float, val ay: Float, val bx: Float, val by: Float, val r0: Float, val r1: Float,
-           val z: Float, val depth: Float, val mat: Mat, val cut: Float)
+           val z: Float, val depth: Float, val mat: Mat, val cut: Float, val box: Boolean = false)
 
 private fun cap(ax: Float, ay: Float, bx: Float, by: Float, r0: Float, r1: Float, z: Float, mat: Mat, depth: Float = 1f, cut: Float = 9f) =
     Prim(false, ax, ay, bx, by, r0, r1, z, depth, mat, cut)
 private fun ell(cx: Float, cy: Float, rx: Float, ry: Float, z: Float, mat: Mat, rot: Float = 0f, depth: Float = 1f, cut: Float = 9f) =
     Prim(true, cx, cy, rx, ry, rot, 0f, z, depth, mat, cut)
 
+/** Rounded box with a bevelled (pillow) profile: centre, half sizes, corner radius, bevel width. */
+private fun box(cx: Float, cy: Float, hx: Float, hy: Float, r: Float, bevel: Float, z: Float, mat: Mat, depth: Float = 1f, cut: Float = 9f) =
+    Prim(false, cx, cy, hx, hy, r, bevel, z, depth, mat, cut, box = true)
+
 /** Additive light drawn over a part at runtime (cores, visors, eyes). */
 class Glow(val part: Int, val x: Float, val y: Float, val r: Float, val color: Int, val pulse: Float, val kind: Int = 0)
 
 /** style 1 = cute (head tilt, hands together when idle). */
-class Rig(val parts: Array<List<Prim>>, val rim: Int, val glows: List<Glow>, val style: Int = 0)
+class Rig(val parts: Array<List<Prim>>, val rim: Int, val glows: List<Glow>, val style: Int = 0,
+          /** A creature (no skeleton): body, topper, little arms and feet; anchors in body space. */
+          val creature: Boolean = false, val anchors: FloatArray = FloatArray(0))
 
 class Baked(val w: Int, val h: Int, val left: Float, val top: Float, val ppt: Int, val px: IntArray)
 
@@ -91,12 +97,14 @@ object CharArt {
     fun rig(who: Int, skin: Int): Rig = synchronized(rigs) {
         rigs.getOrPut(who * 8 + skin) {
             when {
-                who == ION && skin == 1 -> nova()
-                who == ION && skin == 2 -> volt()
-                who == ION -> ion()
-                skin == 1 -> liana()
-                skin == 2 -> jelly()
-                else -> spore()
+                who == ION && skin == 1 -> novaCreature()
+                who == ION && skin == 2 -> voltCreature()
+                who == ION && skin == 3 -> volt()
+                who == ION -> ionCreature()
+                skin == 1 -> lianaCreature()
+                skin == 2 -> jellyCreature()
+                skin == 3 -> spore()
+                else -> sporeCreature()
             }
         }
     }
@@ -178,7 +186,31 @@ object CharArt {
 
     private class Geo { var e = 0f; var z = 0f; var zTop = 0f; var nx = 0f; var ny = 0f; var nz = 1f; var u = 0f; var v = 0f; var w = 0f }
 
+    private fun sdBox(p: Prim, x: Float, y: Float): Float {
+        val qx = abs(x - p.ax) - (p.bx - p.r0); val qy = abs(y - p.ay) - (p.by - p.r0)
+        val ox = max(qx, 0f); val oy = max(qy, 0f)
+        return sqrt(ox * ox + oy * oy) + min(max(qx, qy), 0f) - p.r0
+    }
+
     private fun geo(p: Prim, x: Float, y: Float, o: Geo) {
+        if (p.box) {
+            val d = sdBox(p, x, y)
+            val eps = 0.002f
+            var gx = sdBox(p, x + eps, y) - sdBox(p, x - eps, y); var gy = sdBox(p, x, y + eps) - sdBox(p, x, y - eps)
+            val gl = sqrt(gx * gx + gy * gy).coerceAtLeast(1e-6f); gx /= gl; gy /= gl
+            val inset = -d; val b = p.r1
+            o.e = inset
+            val t = (1f - inset / b).coerceIn(0f, 1f)
+            val hh = b * sqrt(max(0f, 1f - t * t))
+            val slope = t / max(sqrt(max(0f, 1f - t * t)), 0.06f)
+            val nx = gx * slope * p.depth; val ny = gy * slope * p.depth
+            val nl = sqrt(nx * nx + ny * ny + 1f)
+            o.nx = nx / nl; o.ny = ny / nl; o.nz = 1f / nl
+            o.z = p.z + p.depth * hh; o.zTop = p.z + p.depth * b
+            o.u = ((y - (p.ay - p.by)) / (2f * p.by)).coerceIn(0f, 1f); o.v = ((x - p.ax) / p.bx).coerceIn(-1f, 1f); o.w = hh / b
+            o.e = min(o.e, p.cut - y)
+            return
+        }
         if (!p.ell) {
             val dx0 = p.bx - p.ax; val dy0 = p.by - p.ay
             val l2 = dx0 * dx0 + dy0 * dy0
@@ -226,9 +258,9 @@ object CharArt {
         if (prims.isEmpty()) return Baked(1, 1, 0f, 0f, ppt, IntArray(1))
         var x0 = 9f; var y0 = 9f; var x1 = -9f; var y1 = -9f
         for (p in prims) {
-            val r = if (p.ell) max(p.bx, p.by) else max(p.r0, p.r1)
-            val bx0 = if (p.ell) p.ax else min(p.ax, p.bx); val bx1 = if (p.ell) p.ax else max(p.ax, p.bx)
-            val by0 = if (p.ell) p.ay else min(p.ay, p.by); val by1 = if (p.ell) p.ay else max(p.ay, p.by)
+            val r = if (p.box) 0f else if (p.ell) max(p.bx, p.by) else max(p.r0, p.r1)
+            val bx0 = if (p.box) p.ax - p.bx else if (p.ell) p.ax else min(p.ax, p.bx); val bx1 = if (p.box) p.ax + p.bx else if (p.ell) p.ax else max(p.ax, p.bx)
+            val by0 = if (p.box) p.ay - p.by else if (p.ell) p.ay else min(p.ay, p.by); val by1 = if (p.box) p.ay + p.by else if (p.ell) p.ay else max(p.ay, p.by)
             x0 = min(x0, bx0 - r); x1 = max(x1, bx1 + r); y0 = min(y0, by0 - r); y1 = max(y1, by1 + r)
         }
         val pad = 2f / ppt
@@ -407,6 +439,264 @@ object CharArt {
         s.rough = 0.1f; s.spec = 1f
     }
 
+    // ================================================================== the original creatures (cute, plush, squishable)
+
+    // anchors: topper x, y; near arm x, y; far arm x; near foot x; far foot x; body lift
+    private fun anchors(topX: Float, topY: Float, armX: Float, armY: Float, armFar: Float, footX: Float, footFar: Float, lift: Float = 0.05f) =
+        floatArrayOf(topX, topY, armX, armY, armFar, footX, footFar, lift)
+
+    private fun creature(body: ArrayList<Prim>, top: ArrayList<Prim>, arm: ArrayList<Prim>, foot: ArrayList<Prim>, rim: Int, glows: List<Glow>, a: FloatArray, style: Int = 0): Rig {
+        val parts = Array<List<Prim>>(PARTS) { emptyList() }
+        parts[TORSO] = body; parts[HEAD] = top; parts[UARM] = arm; parts[SHIN] = foot
+        return Rig(parts, rim, glows, style, creature = true, anchors = a)
+    }
+
+    /** Soft, velvety plush: smooth colour, a lighter belly, a fuzzy sheen at the rim, light passing through. */
+    private fun plush(s: Surf, x: Float, y: Float, w: Float, base: Int, light: Int, seed: Int) {
+        s.set(base); s.mix(light, w * w * 0.5f)
+        s.mul(0.97f + 0.05f * fbm(x * 14f, y * 14f, seed))
+        s.mix(Col.lighten(Col.rgb(light), 0.3f) and 0xFFFFFF, (1f - w).pow(3f) * 0.35f)      // velvet sheen at the silhouette
+        s.bump = 0.0002f * fbm(x * 120f, y * 120f, seed + 1)
+        s.rough = 0.55f; s.spec = 0.5f; s.sss = 1f
+    }
+
+    /** Big, glossy, friendly eyes: a soft dark outline, a huge iris with a glow at the bottom, two big catch-lights. */
+    private fun cuteEye(s: Surf, x: Float, y: Float, ex: Float, ey: Float, rx: Float, ry: Float, iris: Int, irisDark: Int): Boolean {
+        val dx = (x - ex) / rx; val dy = (y - ey) / ry
+        val d = sqrt(dx * dx + dy * dy)
+        if (d >= 1.07f) return false
+        if (d > 0.95f) { s.set(0x22161E); s.rough = 0.5f; s.spec = 0.4f; s.sss = 0f; return true }
+        s.set(0xFFFFFF); s.mul(1f - 0.25f * sm(0f, -0.9f, dy)); s.sss = 0f
+        val ix = (x - (ex + 0.1f * rx)) / rx; val iy = (y - (ey + 0.06f * ry)) / ry
+        val di = sqrt(ix * ix + iy * iy)
+        if (di < 0.76f) {
+            val t = di / 0.76f
+            s.set(iris)
+            s.mix(irisDark, sm(0.2f, -0.7f, iy) * 0.75f)                   // darker under the upper lid
+            s.mix(Col.lighten(Col.rgb(iris), 0.5f) and 0xFFFFFF, sm(0.15f, 0.7f, iy) * 0.6f)  // glow pooling at the bottom
+            if (t > 0.88f) s.mix(irisDark, (t - 0.88f) / 0.12f * 0.7f)
+            if (di < 0.36f) { s.set(0x0A0810); s.mix(irisDark, sm(0.36f, 0.2f, di) * 0.0f) }
+        }
+        // catch-lights: a big soft one up-left, a small round one below
+        val h1 = ((ix + 0.3f) / 0.3f).let { it * it } + ((iy + 0.32f) / 0.26f).let { it * it }
+        if (h1 < 1f) { s.set(0xFFFFFF); s.emit(0xFFFFFF, 0.9f * (1f - h1 * 0.4f)) }
+        val h2 = ((ix - 0.3f) / 0.13f).let { it * it } + ((iy - 0.33f) / 0.12f).let { it * it }
+        if (h2 < 1f) { s.set(0xFFFFFF); s.emit(0xFFFFFF, 0.7f) }
+        s.rough = 0.05f; s.spec = 1.3f
+        return true
+    }
+
+    /** Rosy cheeks and a tiny smile. */
+    private fun cuteFace(s: Surf, x: Float, y: Float, cheeks: FloatArray, my: Float, mx: Float, blush: Int = 0xFF7A9A) {
+        for (k in 0 until cheeks.size / 2) {
+            val cx = cheeks[k * 2]; val cy = cheeks[k * 2 + 1]
+            val d = sqrt(((x - cx) / 0.06f).let { it * it } + ((y - cy) / 0.035f).let { it * it })
+            if (d < 1f) s.mix(blush, 0.55f * (1f - d * d))
+        }
+        // a little "w" smile
+        val dx = x - mx
+        val ly = my + 0.012f * abs(sin(dx / 0.022f * PI.toFloat() / 2f))
+        if (abs(dx) < 0.03f && abs(y - ly) < 0.0045f) { s.set(0x3A1420); s.rough = 0.4f; s.sss = 0f }
+    }
+
+    private fun face(s: Surf, x: Float, y: Float, ey: Float, iris: Int, irisDark: Int, big: Float = 1f): Boolean {
+        cuteFace(s, x, y, floatArrayOf(0.21f, ey + 0.1f, -0.13f, ey + 0.1f), ey + 0.1f, 0.05f)
+        return cuteEye(s, x, y, 0.13f, ey, 0.085f * big, 0.1f * big, iris, irisDark) || cuteEye(s, x, y, -0.07f, ey, 0.072f * big, 0.1f * big, iris, irisDark)
+    }
+
+    private fun nub(base: Int, light: Int, seed: Int) = Mat { s, x, y, _, _, w -> plush(s, x, y, w, base, light, seed) }
+
+    /** Ion: a round, squishy ball of friendly plasma that glows softly from inside, with one curly tuft. */
+    private fun ionCreature(): Rig {
+        val skin = Mat { s, x, y, u, v, w ->
+            plush(s, x, y, w, 0x2A7CE8, 0xA8E4FF, 101)
+            val d = sqrt((x - 0.02f) * (x - 0.02f) + (y + 0.3f) * (y + 0.3f)) / 0.3f
+            if (d < 1f) s.emit(0xBFF0FF, (1f - d) * (1f - d) * 0.35f)
+            s.rough = 0.35f; s.spec = 0.8f
+            face(s, x, y, -0.4f, 0x2A6AE0, 0x0A1A4A)
+        }
+        val tuft = Mat { s, x, y, _, _, w -> plush(s, x, y, w, 0x4A9CFF, 0xD8F4FF, 102); s.emit(0x9FE4FF, 0.25f * w) }
+        val body = arrayListOf(ell(0f, -0.36f, 0.37f, 0.36f, 0f, skin, depth = 0.95f))
+        val top = arrayListOf(cap(0f, 0.04f, 0.05f, -0.1f, 0.06f, 0.035f, 0f, tuft), cap(0.05f, -0.1f, 0.12f, -0.12f, 0.035f, 0.018f, 0.01f, tuft))
+        return creature(body, top, arrayListOf(ell(0f, 0.05f, 0.055f, 0.07f, 0f, nub(0x2A7CE8, 0x8FD4FF, 103))),
+            arrayListOf(ell(0.02f, 0.035f, 0.1f, 0.05f, 0f, nub(0x1E64C8, 0x7FC4FF, 104))), 0x7FD8FF, listOf(
+                Glow(TORSO, 0.02f, -0.3f, 0.34f, 0x7FE8FF, 2.6f),
+                Glow(TORSO, 0.13f, -0.4f, 0.085f, 0x3A8AF0, 0f, 4),
+                Glow(TORSO, -0.07f, -0.4f, 0.072f, 0x3A8AF0, 0f, 4),
+            ), anchors(0f, -0.7f, 0.33f, -0.26f, -0.31f, 0.13f, -0.12f), style = 4)
+    }
+
+    /** Nova: a smooth, rounded crystal friend with soft facets and a little crystal sprout on top. */
+    private fun novaCreature(): Rig {
+        val skin = Mat { s, x, y, u, v, w ->
+            plush(s, x, y, w, 0x7EC8F8, 0xEAF8FF, 111)
+            val c = worley(x, y, 7f, 112)
+            val ax = (hash((c[2] * 9973f).toInt(), 112, 1) - 0.5f) * 0.25f; val ay = (hash((c[2] * 9973f).toInt(), 112, 2) - 0.5f) * 0.25f
+            s.bump = x * ax + y * ay
+            s.mix(0xF4FCFF, (1f - sm(0f, 0.03f, c[1] - c[0])) * 0.12f)
+            s.rough = 0.12f; s.spec = 1.2f; s.alpha = 0.97f
+            face(s, x, y, -0.4f, 0x3A90E8, 0x0E2A5A)
+        }
+        val sprout = crystal(0xBFE8FF, 0x7FC8FF, 113, 0.92f, cells = 14f, edgeK = 0.2f)
+        val body = arrayListOf(ell(0f, -0.36f, 0.37f, 0.36f, 0f, skin, depth = 0.95f))
+        val top = arrayListOf(cap(0f, 0.04f, 0.05f, -0.16f, 0.06f, 0.012f, 0f, sprout), cap(0.06f, 0.04f, 0.14f, -0.06f, 0.035f, 0.008f, 0.01f, sprout))
+        return creature(body, top, arrayListOf(ell(0f, 0.05f, 0.055f, 0.07f, 0f, nub(0x7EC8F8, 0xD8F2FF, 114))),
+            arrayListOf(ell(0.02f, 0.035f, 0.1f, 0.05f, 0f, nub(0x5AA8E0, 0xB8E4FF, 115))), 0x9FDBFF, listOf(
+                Glow(TORSO, 0.02f, -0.32f, 0.32f, 0xBFE8FF, 2.2f),
+                Glow(HEAD, 0.02f, -0.1f, 0.22f, 0xFFF0B0, 2.5f, 7),
+                Glow(TORSO, 0.13f, -0.4f, 0.085f, 0x8ACFF8, 0f, 4),
+                Glow(TORSO, -0.07f, -0.4f, 0.072f, 0x8ACFF8, 0f, 4),
+            ), anchors(-0.06f, -0.7f, 0.33f, -0.26f, -0.31f, 0.13f, -0.12f))
+    }
+
+    /** Volt: a little rounded robot of glossy white plastic with big LED eyes and pink LED cheeks. */
+    private fun voltCreature(): Rig {
+        val shell = Mat { s, x, y, u, v, w ->
+            s.set(0xE6ECF4); s.mix(0xFFFFFF, w * 0.3f); s.mul(0.97f + 0.04f * fbm(x * 20f, y * 20f, 121))
+            s.rough = 0.25f; s.spec = 0.9f; s.sss = 0.2f
+            if (abs(y + 0.18f) < 0.003f) { s.mul(0.7f); s.bump -= 0.001f }
+        }
+        val visor = Mat { s, x, y, u, v, _ ->
+            s.set(0x0A0E18); s.rough = 0.04f; s.spec = 1.3f
+            for ((ex, er) in arrayOf(0.12f to 0.07f, -0.06f to 0.058f)) {
+                val dx = (x - ex) / er; val dy = (y + 0.4f) / 0.075f
+                val d = dx * dx + dy * dy
+                if (d < 1f) {
+                    s.set(0x7FEFFF); s.emit(0x7FEFFF, 1.1f * (1f - d * 0.4f))
+                    if ((dx + 0.35f) * (dx + 0.35f) + (dy + 0.35f) * (dy + 0.35f) < 0.08f) { s.set(0xFFFFFF); s.emit(0xFFFFFF, 1f) }
+                }
+            }
+            for (cx in floatArrayOf(0.2f, -0.12f)) { val d = ((x - cx) / 0.035f).let { it * it } + ((y + 0.3f) / 0.02f).let { it * it }; if (d < 1f) { s.emit(0xFF7AA8, 0.8f * (1f - d)) } }
+            val dx = x - 0.04f; if (abs(dx) < 0.03f && abs(y - (-0.3f + 0.012f * abs(sin(dx / 0.022f * PI.toFloat() / 2f)))) < 0.005f) s.emit(0x7FEFFF, 0.9f)
+            val st = v * 0.5f + u; if (st in 0.08f..0.2f) s.emit(0xFFFFFF, 0.1f)
+        }
+        val grey = Mat { s, x, y, _, _, w -> s.set(0x8A96A8); s.mix(0xD8E0EA, w * 0.4f); s.rough = 0.3f; s.spec = 0.8f; s.metal = 0.4f }
+        val body = arrayListOf(
+            box(0f, -0.36f, 0.35f, 0.34f, 0.18f, 0.12f, 0f, shell),
+            box(0.03f, -0.37f, 0.27f, 0.15f, 0.1f, 0.05f, 0.1f, visor),
+        )
+        val top = arrayListOf(cap(0f, 0.02f, 0.02f, -0.14f, 0.012f, 0.01f, 0f, grey), ell(0.022f, -0.17f, 0.045f, 0.045f, 0.01f, emissive(0xFF8A5A, 0.9f, 0xFFE0C8)))
+        return creature(body, top, arrayListOf(ell(0f, 0.05f, 0.05f, 0.065f, 0f, shell)),
+            arrayListOf(box(0.02f, 0.04f, 0.1f, 0.042f, 0.04f, 0.025f, 0f, grey)), 0x8FD8FF, listOf(
+                Glow(TORSO, 0.03f, -0.37f, 0.26f, 0x7FEFFF, 1.2f),
+                Glow(HEAD, 0.022f, -0.17f, 0.08f, 0xFF8A5A, 4f, 2),
+            ), anchors(-0.04f, -0.7f, 0.35f, -0.28f, -0.33f, 0.13f, -0.12f), style = 4)
+    }
+
+    /** Spore: a chubby little mushroom — a soft green body under a big rounded cap with glowing spots. */
+    private fun sporeCreature(): Rig {
+        val lime = 0xD8FF8A
+        val skin = Mat { s, x, y, u, v, w ->
+            plush(s, x, y, w, 0x4EC038, 0xC8FA98, 131)
+            s.mul(1f - 0.25f * sm(-0.44f, -0.6f, y))     // soft shade under the cap
+            face(s, x, y, -0.3f, 0x2A2418, 0x0A0806, big = 1.05f)
+        }
+        val capM = Mat { s, x, y, u, v, w ->
+            plush(s, x, y, w, 0x177A54, 0x52C892, 132)
+            s.rough = 0.4f; s.spec = 0.7f
+            // big soft glowing spots
+            for ((sx0, sy0, r) in arrayOf(Triple(-0.2f, -0.18f, 0.075f), Triple(0.06f, -0.27f, 0.085f), Triple(0.25f, -0.14f, 0.065f), Triple(-0.02f, -0.1f, 0.05f), Triple(0.3f, -0.06f, 0.04f), Triple(-0.33f, -0.06f, 0.045f))) {
+                val d = sqrt((x - sx0) * (x - sx0) + (y - sy0) * (y - sy0)) / r
+                if (d < 1.15f) { val k = sm(1.15f, 0.8f, d); s.mix(0xEFFFD0, k * 0.9f); s.emit(lime, k * 0.45f); s.bump += 0.0015f * sm(1f, 0.5f, d) }
+            }
+        }
+        val rimM = Mat { s, x, y, _, _, w -> plush(s, x, y, w, 0x0E4A34, 0x2A7A58, 133) }
+        val body = arrayListOf(ell(0f, -0.29f, 0.33f, 0.29f, 0f, skin, depth = 0.95f))
+        val top = arrayListOf(
+            ell(0f, 0.0f, 0.42f, 0.055f, -0.02f, rimM),
+            ell(0f, -0.04f, 0.45f, 0.32f, 0f, capM, depth = 0.8f, cut = 0.0f),
+        )
+        return creature(body, top, arrayListOf(ell(0f, 0.04f, 0.05f, 0.065f, 0f, nub(0x4EC038, 0xB8F08A, 134))),
+            arrayListOf(ell(0.02f, 0.035f, 0.1f, 0.05f, 0f, nub(0x2E8A28, 0x7AD050, 135))), 0x9BEA6C, listOf(
+                Glow(HEAD, 0.02f, -0.18f, 0.45f, lime, 1.3f),
+                Glow(TORSO, 0.13f, -0.3f, 0.089f, 0x6ACC50, 0f, 4),
+                Glow(TORSO, -0.07f, -0.3f, 0.076f, 0x6ACC50, 0f, 4),
+            ), anchors(0f, -0.5f, 0.31f, -0.2f, -0.29f, 0.12f, -0.11f), style = 4)
+    }
+
+    /** Liana: a round little seedling with two leaves sprouting from its head and a flower. */
+    private fun lianaCreature(): Rig {
+        val skin = Mat { s, x, y, u, v, w ->
+            plush(s, x, y, w, 0x6AC848, 0xD8FAA8, 141)
+            face(s, x, y, -0.38f, 0x6A4418, 0x241406)
+        }
+        val leaf = leafMat(0x4EB038, 142)
+        val stem = Mat { s, x, y, u, v, w -> plush(s, x, y, w, 0x3A8A2A, 0x8FD060, 143) }
+        val petal = Mat { s, x, y, u, v, w -> s.set(0xFF8AC0); s.mix(0xFFE8F4, (1f - u) * 0.55f); s.rough = 0.4f; s.spec = 0.5f; s.sss = 0.9f }
+        val body = arrayListOf(ell(0f, -0.35f, 0.37f, 0.35f, 0f, skin, depth = 0.95f))
+        val top = arrayListOf(
+            cap(0f, 0.04f, 0.01f, -0.08f, 0.025f, 0.02f, 0f, stem),
+            ell(-0.12f, -0.12f, 0.15f, 0.075f, 0.02f, leaf, rot = -0.5f),
+            ell(0.13f, -0.13f, 0.15f, 0.075f, 0.03f, leafMat(0x5AC040, 144), rot = 0.55f),
+        )
+        val fx = 0.24f; val fy = -0.56f
+        for (k in 0 until 5) { val a = k * 2f * PI.toFloat() / 5f; body += ell(fx + cos(a) * 0.035f, fy + sin(a) * 0.035f, 0.035f, 0.022f, 0.1f, petal, rot = a) }
+        body += ell(fx, fy, 0.02f, 0.02f, 0.11f, emissive(0xFFD84A, 0.5f))
+        return creature(body, top, arrayListOf(ell(0f, 0.05f, 0.05f, 0.065f, 0f, nub(0x6AC848, 0xC8F09A, 145))),
+            arrayListOf(ell(0.02f, 0.035f, 0.1f, 0.05f, 0f, nub(0x4A9A34, 0x9AD870, 146))), 0xA8E870, listOf(
+                Glow(TORSO, fx, fy, 0.07f, 0xFF8AC0, 0.8f),
+                Glow(TORSO, 0.13f, -0.38f, 0.085f, 0x7AD858, 0f, 4),
+                Glow(TORSO, -0.07f, -0.38f, 0.072f, 0x7AD858, 0f, 4),
+            ), anchors(0f, -0.69f, 0.33f, -0.25f, -0.31f, 0.13f, -0.12f), style = 4)
+    }
+
+    /** Jelly: a squishy cube of glossy gelatine with bubbles and a glowing heart. */
+    private fun jellyCreature(): Rig {
+        val gelM = Mat { s, x, y, u, v, w ->
+            s.set(0x62D84A); s.mix(0xC8FFB0, w * w * 0.3f)
+            val d = sqrt(x * x + (y + 0.28f) * (y + 0.28f))
+            if (d < 0.1f) { val k = 1f - d / 0.1f; s.mix(0x3A9A20, k * 0.5f); s.emit(0xD8FF8A, k * k * 0.6f) }
+            val c = worley(x, y, 26f, 151)
+            if (c[2] > 0.55f) { val ring = abs(c[0] - 0.12f); if (ring < 0.035f) s.emit(0xF0FFE8, (1f - ring / 0.035f) * 0.3f) }
+            s.rough = 0.06f; s.spec = 1.3f; s.sss = 1f
+            s.alpha = if (face(s, x, y, -0.4f, 0x1A5A12, 0x06200A)) 1f else 0.86f
+        }
+        val nubM = Mat { s, x, y, u, v, w -> s.set(0x52C83A); s.mix(0xB8FF9A, w * 0.35f); s.rough = 0.08f; s.spec = 1.2f; s.sss = 1f; s.alpha = 0.9f }
+        val body = arrayListOf(box(0f, -0.35f, 0.36f, 0.34f, 0.2f, 0.18f, 0f, gelM))
+        return creature(body, arrayListOf(), arrayListOf(ell(0f, 0.04f, 0.05f, 0.06f, 0f, nubM)),
+            arrayListOf(ell(0.02f, 0.035f, 0.1f, 0.048f, 0f, nubM)), 0xB8FF8A, listOf(
+                Glow(TORSO, 0f, -0.28f, 0.24f, 0xC8FF6A, 2f),
+                Glow(TORSO, 0f, -0.25f, 0.02f, 0xE8FFD8, 0.6f, 3),
+                Glow(TORSO, 0.13f, -0.4f, 0.085f, 0x6ADC52, 0f, 4),
+                Glow(TORSO, -0.07f, -0.4f, 0.072f, 0x6ADC52, 0f, 4),
+            ), anchors(0f, -0.69f, 0.34f, -0.26f, -0.32f, 0.13f, -0.12f), style = 2)
+    }
+
+    /** Pose of a creature: feet shuffle, the body bobs and leans, little arms swing, the topper lags behind. */
+    fun creaturePose(out: FloatArray, vx: Float, walk: Float, grounded: Boolean, vy: Float, push: Boolean, time: Float, seed: Int) {
+        val a = (abs(vx) / Phys.RUN).coerceIn(0f, 1f)
+        out.fill(0f)
+        if (grounded) {
+            if (a > 0.04f) {
+                val ph = walk * 1.7f
+                val s = sin(ph); val c = cos(ph)
+                out[P_THN] = 0.11f * a * s; out[P_KNN] = 0.07f * a * max(0f, c)
+                out[P_THF] = -0.11f * a * s; out[P_KNF] = 0.07f * a * max(0f, -c)
+                out[P_HY] = 0.035f * a * abs(c)
+                out[P_HEAD] = 0.045f * a * cos(ph * 2f)           // squish on every step
+                out[P_TORSO] = 0.13f * a + 0.03f * sin(ph * 2f) * a
+                out[P_SHN] = 0.8f * a * s; out[P_SHF] = -0.8f * a * s
+            } else {
+                val br = sin(time * 2.1f + seed * 1.3f)
+                out[P_HY] = 0.004f * (br + 1f)
+                out[P_HEAD] = 0.022f * br                          // breathing: a soft squish in and out
+                out[P_SHN] = 0.1f + 0.05f * br; out[P_SHF] = -0.1f - 0.05f * br
+                out[P_TORSO] = 0.012f * sin(time * 0.9f + seed)
+            }
+            if (push) { out[P_TORSO] = 0.28f; out[P_SHN] = -1.4f; out[P_SHF] = -1.2f }
+            out[P_SWAY] = 0.18f * a + 0.03f * sin(time * 1.3f + seed)
+        } else {
+            if (vy < 0f) {
+                out[P_KNN] = 0.06f; out[P_KNF] = 0.07f; out[P_THN] = 0.03f; out[P_THF] = -0.02f
+                out[P_SHN] = -2.3f; out[P_SHF] = -2.0f; out[P_TORSO] = 0.06f; out[P_SWAY] = 0.12f
+            } else {
+                val fl = sin(time * 13f + seed) * 0.2f
+                out[P_THN] = 0.04f; out[P_THF] = -0.04f
+                out[P_SHN] = -2.6f + fl; out[P_SHF] = -2.4f - fl; out[P_SWAY] = -0.15f
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ shared body
 
     private class Slots(val body: Mat, val abd: Mat, val plate: Mat?, val joint: Mat, val hand: Mat, val boot: Mat, val sole: Mat, val belt: Mat?,
@@ -515,15 +805,15 @@ object CharArt {
 
     // ------------------------------------------------------------------ Nova: crystal knight
 
-    private fun crystal(hex: Int, inner: Int, seed: Int, alpha: Float = 0.86f) = Mat { s, x, y, _, _, w ->
-        val c = worley(x, y, 26f, seed)
+    private fun crystal(hex: Int, inner: Int, seed: Int, alpha: Float = 0.86f, cells: Float = 26f, edgeK: Float = 0.45f) = Mat { s, x, y, _, _, w ->
+        val c = worley(x, y, cells, seed)
         val f1 = c[0]; val f2 = c[1]; val id = c[2]
         s.set(hex); s.mix(inner, (1f - w) * 0.3f + id * 0.25f)
         // flat facets: a constant tilt per Voronoi cell
         val ax = (hash((id * 9973f).toInt(), seed, 1) - 0.5f) * 0.7f; val ay = (hash((id * 9973f).toInt(), seed, 2) - 0.5f) * 0.7f
         s.bump = x * ax + y * ay
         val edge = 1f - sm(0f, 0.06f, f2 - f1)
-        s.emit(0xE8FBFF, edge * 0.45f); s.emit(inner, (0.15f + 0.25f * w) * (0.6f + 0.4f * id))
+        s.emit(0xE8FBFF, edge * edgeK); s.emit(inner, (0.15f + 0.25f * w) * (0.6f + 0.4f * id))
         s.rough = 0.05f; s.spec = 1.3f; s.sss = 0.6f; s.alpha = alpha
     }
 
@@ -633,25 +923,25 @@ object CharArt {
     // ------------------------------------------------------------------ Spore: a sweet mushroom girl
 
     /** A realistic, cute eye painted on the face: lash line, glossy sclera, layered iris, two catch-lights. */
-    private fun paintEye(s: Surf, x: Float, y: Float, ex: Float, ey: Float, rx: Float, ry: Float): Boolean {
+    private fun paintEye(s: Surf, x: Float, y: Float, ex: Float, ey: Float, rx: Float, ry: Float, iris: Int = 0x34A27C, irisDark: Int = 0x0C3426, lash: Boolean = true): Boolean {
         val dx = (x - ex) / rx; val dy = (y - ey) / ry
         val d = sqrt(dx * dx + dy * dy)
         // upper lid lash line, thicker towards the outer corner
-        if (dy < 0.15f && d > 0.86f && d < 1.14f + 0.18f * max(0f, dx)) { s.set(0x2E1C18); s.rough = 0.6f; s.spec = 0.3f; s.sss = 0f; return true }
+        if (dy < 0.15f && d > 0.86f && d < (if (lash) 1.14f + 0.18f * max(0f, dx) else 1.05f)) { s.set(if (lash) 0x2E1C18 else 0x1A1418); s.rough = 0.6f; s.spec = 0.3f; s.sss = 0f; return true }
         if (d >= 1f) return false
         s.set(0xFDFBFF); s.mul(1f - 0.3f * sm(-0.1f, -0.95f, dy)); s.sss = 0f
         val ix = (x - (ex + 0.22f * rx)) / rx; val iy = (y - (ey + 0.06f * ry)) / ry
         val di = sqrt(ix * ix + iy * iy)
         if (di < 0.7f) {
             val t = di / 0.7f
-            s.set(0x34A27C)
-            s.mix(0xA8F0C8, (1f - t) * 0.35f * sm(-0.2f, 0.6f, iy))
-            s.mix(0x0C3426, t * t * 0.85f)
-            s.mix(0x0C3426, sm(0f, -0.7f, iy) * 0.45f)
+            s.set(iris)
+            s.mix(0xFFFFFF, (1f - t) * 0.3f * sm(-0.2f, 0.6f, iy))
+            s.mix(irisDark, t * t * 0.85f)
+            s.mix(irisDark, sm(0f, -0.7f, iy) * 0.45f)
             s.mul(0.82f + 0.3f * vn(ix * 9f + 40f, iy * 9f + 40f, 91))
             val ang = kotlin.math.atan2(iy, ix)
             s.mul(0.88f + 0.2f * vn(ang * 6f + 30f, di * 3f, 93))                 // radial fibres
-            if (t > 0.86f) s.mix(0x0A2018, (t - 0.86f) / 0.14f * 0.8f)            // dark limbal ring
+            if (t > 0.86f) s.mix(irisDark, (t - 0.86f) / 0.14f * 0.8f)            // dark limbal ring
             if (di < 0.3f) s.set(0x060A08)
         }
         if ((ix + 0.27f) * (ix + 0.27f) + (iy + 0.3f) * (iy + 0.3f) < 0.055f) { s.set(0xFFFFFF); s.emit(0xFFFFFF, 0.9f) }
