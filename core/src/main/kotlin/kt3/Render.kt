@@ -853,6 +853,7 @@ class Renderer {
         particles.draw(g)
         ambientParticles(sim, time, th)
         drawPings(g, dtFrame)
+        drawHints(g, sim, time, local)
         // cinematic grade: cool top, warm floor glow
         val lh = level.rows.toFloat()
         g.fillRect(viewL, 0f, viewW, 4f, Fill.linear(0f, 0f, Col.argb(70, 0, 0, 10), 0f, 4f, Col.argb(0, 0, 0, 10)))
@@ -2362,18 +2363,73 @@ class Renderer {
                 g.fillOval(fx - r, cy - r, r * 2, r * 2, Fill.radial(fx, cy, r, Col.argb((220 * (1f - sp)).toInt(), 230, 250, 255), Col.argb(0, 150, 220, 255)))
                 g.setAdditive(false)
             }
-            // a shield shimmers around its owner; after it breaks, a short flicker of grace
-            if (sim.shieldLeft[p] > 0 || sim.invuln[p] > 0) {
+            // a raised shield: a shimmering bubble, its remaining time running round it, flickering at the end
+            if (sim.shieldOn[p] > 0) {
                 val cx = v.rx + Phys.PW / 2; val cy = v.ry + Phys.PH * 0.5f
-                val k = if (sim.invuln[p] > 0) (if ((sim.invuln[p] / 5) % 2 == 0) 0.8f else 0.2f) else 0.35f + 0.1f * sin(time * 3f)
+                val left = sim.shieldOn[p] / Sim.SHIELD_TICKS.toFloat()
+                val ending = sim.shieldOn[p] < 60 && (sim.shieldOn[p] / 6) % 2 == 0
+                val k = (if (ending) 0.35f else 0.8f) + 0.15f * sin(time * 5f) + (if (sim.invuln[p] > 0) 0.5f else 0f)
                 g.setAdditive(true)
-                g.fillOval(cx - 0.62f, cy - 0.68f, 1.24f, 1.36f, Fill.radial(cx, cy, 0.68f, Col.argb(0, 150, 220, 255), Col.argb((90 * k).toInt(), 150, 220, 255)))
-                g.strokeOval(cx - 0.6f, cy - 0.66f, 1.2f, 1.32f, 0.025f, Col.argb((200 * k).toInt(), 200, 240, 255))
+                g.fillOval(cx - 0.66f, cy - 0.72f, 1.32f, 1.44f, Fill.radial(cx, cy, 0.72f, Col.argb(0, 150, 220, 255), Col.argb((110 * k).toInt().coerceAtMost(255), 150, 220, 255)))
+                g.strokeOval(cx - 0.64f, cy - 0.7f, 1.28f, 1.4f, 0.03f, Col.argb((220 * k).toInt().coerceAtMost(255), 210, 245, 255))
+                // hexagonal cells drifting over the bubble
+                for (q in 0 until 6) { val a = time * 0.8f + q * 1.047f; val hx = cx + cos(a) * 0.42f; val hy = cy + sin(a) * 0.48f; g.strokeOval(hx - 0.09f, hy - 0.09f, 0.18f, 0.18f, 0.012f, Col.argb((90 * k).toInt().coerceAtMost(255), 200, 240, 255)) }
                 g.setAdditive(false)
+                val m = 24
+                for (q in 0..m) { val a = -PI.toFloat() / 2 + 2 * PI.toFloat() * left * q / m; xs[q] = cx + cos(a) * 0.74f; ys[q] = cy + sin(a) * 0.8f }
+                g.strokePoly(xs, ys, m + 1, false, 0.045f, Col.argb(230, 190, 235, 255))
             }
             if (sim.ppush[p]) {
                 if (particles.rnd() < 0.3f) particles.add(v.rx + Phys.PW / 2 - sim.pface[p] * 0.3f, v.ry + Phys.PH, -sim.pface[p] * 0.5f, -0.4f, 0.4f, 0.05f, Col.alpha(Col.WHITE, 0.5f))
             }
+        }
+    }
+
+    // ------------------------------------------------------------------ rhythm hints
+    /** Show WAIT / GO / JUMP timers over the players. */
+    var hintsOn = true
+    private var rhythm: RhythmHints? = null
+    private val hints = Array(2) { RhythmHints.Hint() }
+    private val hintA = FloatArray(2)
+    private val hintKind = IntArray(2)
+
+    private fun drawHints(g: Gfx, sim: Sim, time: Float, local: Int) {
+        if (!hintsOn || sim.phase != Sim.PLAY) return
+        val rh = rhythm.takeIf { it?.level === sim.level } ?: RhythmHints(sim.level).also { rhythm = it }
+        for (p in 0..1) {
+            if (local >= 0 && p != local) continue
+            val h = hints[p]
+            rh.compute(sim, p, dt(sim), h)
+            if (h.kind != 0) hintKind[p] = h.kind
+            hintA[p] = if (h.kind != 0) min(1f, hintA[p] + 0.12f) else max(0f, hintA[p] - 0.08f)
+            val a = hintA[p]
+            if (a <= 0f) continue
+            val kind = hintKind[p]
+            val col = when (kind) { 1 -> Col.rgb(0xFF5A4A); 2 -> Col.rgb(0x52F08A); else -> Col.rgb(0xFFD84A) }
+            val cx = ipx(sim, p) + Phys.PW / 2; val cy = ipy(sim, p) - 0.78f
+            // the stretch of floor the hazard sweeps: red while it is dangerous, green while it is clear
+            if (h.kind == 1 || h.kind == 2) {
+                val zc = if (h.dangerNow) Col.rgb(0xFF5A4A) else Col.rgb(0x52F08A)
+                g.setAdditive(true)
+                g.fillRect(h.x0, h.y - 0.05f, h.x1 - h.x0, 0.1f, Fill.linear(h.x0, h.y - 0.05f, Col.alpha(zc, 0.5f * a), h.x0, h.y + 0.05f, Col.alpha(zc, 0.1f * a)))
+                g.setAdditive(false)
+            }
+            // the timer: a dark disc, a ring that runs down, and a word above it
+            val pop = if (kind == 2 || (kind == 3 && h.secs < 0.3f)) 1f + 0.12f * sin(time * 14f) else 1f
+            val r = 0.44f * pop
+            g.fillOval(cx - r, cy - r, r * 2, r * 2, Fill.radial(cx, cy - r * 0.3f, r, Col.argb((190 * a).toInt(), 30, 34, 46), Col.argb((200 * a).toInt(), 8, 10, 16)))
+            val ring = when (kind) { 1 -> (h.secs / 2f).coerceIn(0f, 1f); 2 -> h.frac; else -> (h.secs / 1.33f).coerceIn(0f, 1f) }
+            val m = 28
+            for (q in 0..m) { val an = -PI.toFloat() / 2 + 2 * PI.toFloat() * ring * q / m; xs[q] = cx + cos(an) * r * 0.86f; ys[q] = cy + sin(an) * r * 0.86f }
+            g.strokePoly(xs, ys, m + 1, false, 0.07f, Col.alpha(col, a))
+            val inner = when (kind) {
+                1 -> "%.1f".format(h.secs.coerceAtMost(9.9f))
+                2 -> if (sim.pface[p] >= 0) "→" else "←"
+                else -> if (h.secs < 0.3f) "!" else "↑"
+            }
+            g.text(inner, cx, cy + 0.12f, if (kind == 1) 0.32f else 0.4f, Col.alpha(Col.WHITE, a), 1, true)
+            val word = when (kind) { 1 -> "ЖДИ"; 2 -> "ИДИ!"; else -> if (h.secs < 0.3f) "ПРЫГАЙ!" else "ПРЫЖОК" }
+            g.text(word, cx, cy - r - 0.1f, 0.3f, Col.alpha(col, a), 1, true)
         }
     }
 
@@ -2672,6 +2728,7 @@ class Renderer {
             Ev.RESPAWN -> flash(x, y, 5f, Col.rgb(0xBFF8FF), 0.7f)
             Ev.SAVE -> flash(x, y, 3.5f, Col.rgb(0x9AF8C0), 0.7f)
             Ev.SHIELD -> flash(x, y, 3.5f, Col.rgb(0xBFE8FF), 0.35f)
+            Ev.SHIELD_UP -> { flash(x, y, 4f, Col.rgb(0xBFE8FF), 0.45f); particles.burst(x, y, 30, 3f, 0.5f, 0.04f, Col.rgb(0xBFE8FF), 0f) }
             Ev.TELEPORT -> flash(x, y, 3.5f, c, 0.35f)
             Ev.GEM -> { flash(x, y, 2.4f, c, 0.35f); if (pickups.size < 8) pickups += floatArrayOf(x, y, Float.fromBits(if (who == SPORE) Col.rgb(0x2FD26A) else Col.rgb(0x3FA8FF)), 0f) }
             Ev.SHATTER, Ev.CRUMBLE -> flash(x, y, 2f, Col.rgb(0xC0B8A0), 0.12f)

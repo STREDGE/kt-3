@@ -18,6 +18,8 @@ object In {
     const val RIGHT = 2
     const val JUMP = 4
     const val DOWN = 8
+    /** Raise a shield (if you have one left). */
+    const val SHIELD = 16
 }
 
 object Phys {
@@ -63,6 +65,7 @@ object Ev {
     const val CRACK = 21     // a stalactite broke loose
     const val SHATTER = 22   // ... and smashed into the floor
     const val SHIELD = 23    // a shield took a fatal blow
+    const val SHIELD_UP = 27 // a shield was raised
     const val SHOOT = 24     // a gun fired (who = gun kind: 0 turret, 1 spread, 2 sentry)
     const val LAUNCH = 25    // a rocket left its launcher
     const val HIT = 26       // a bullet hit rock
@@ -135,11 +138,11 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
     val dronesActive get() = diff != Diff.NORMAL
 
     /** Blinking lasers are off on Normal; otherwise they follow their on/off cycle. */
-    fun blinkOn(o: ObjDef): Boolean {
+    fun blinkOn(o: ObjDef, at: Float = tick.toFloat()): Boolean {
         if (o.blinkOn <= 0f) return true
         if (diff == Diff.NORMAL) return false
         val period = o.blinkOn + o.blinkOff
-        val t = (tick / 60f + o.phase * period) % period
+        val t = (at / 60f + o.phase * period) % period
         return t < o.blinkOn
     }
     /** 0..1 warning before a blinking laser switches on. */
@@ -207,6 +210,9 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
     /** Shields left and the brief grace after one breaks. */
     val shieldLeft = IntArray(2)
     val invuln = IntArray(2)
+    /** Ticks left on a raised shield (it only comes up when its owner presses the button). */
+    val shieldOn = IntArray(2)
+    private val pShieldPrev = BooleanArray(2)
     /** The chain's length with any shop upgrade. */
     val chainLen get() = level.tether + perks.chain
     /** Pop-up traps: 0 waiting, >0 ticks since triggered. */
@@ -251,7 +257,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         buttonT.fill(0); recvHit.fill(false); laserLen.fill(0f); keyState.fill(-1); locksOpen = 0; crumbleT.fill(0); plateDown.fill(false); mineT.fill(0)
         cpFlags = 0L; checkpoint = null; cpWant = false; chainTaut = false
         trapT.fill(0); fallState.fill(0); fallV.fill(0f); level.fallers.forEachIndexed { i, f -> fallY[i] = f.y }
-        perks.shield.copyInto(shieldLeft); invuln.fill(0)
+        perks.shield.copyInto(shieldLeft); invuln.fill(0); shieldOn.fill(0); pShieldPrev.fill(false)
         level.sentries.forEachIndexed { i, o -> sentA[i] = dirAngle(o.dir); sentT[i] = -(o.phase * o.time * 60f).toInt(); sentSee[i] = false }
         sbLife.fill(0); rkLife.fill(0); rkCool.fill(60)
         events.clear()
@@ -280,7 +286,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         for (v in plateDown) o.writeBoolean(v)
         for (v in mineT) o.writeShort(v)
         o.writeLong(cpFlags)
-        for (p in 0..1) { o.writeByte(shieldLeft[p]); o.writeShort(invuln[p]) }
+        for (p in 0..1) { o.writeByte(shieldLeft[p]); o.writeShort(invuln[p]); o.writeShort(shieldOn[p]); o.writeBoolean(pShieldPrev[p]) }
         for (v in trapT) o.writeShort(v)
         for (k in fallState.indices) { o.writeShort(fallState[k]); o.writeFloat(fallY[k]); o.writeFloat(fallV[k]) }
         for (k in sentA.indices) { o.writeFloat(sentA[k]); o.writeShort(sentT[k]); o.writeBoolean(sentSee[k]) }
@@ -311,7 +317,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         for (k in plateDown.indices) plateDown[k] = i.readBoolean()
         for (k in mineT.indices) mineT[k] = i.readShort().toInt()
         cpFlags = i.readLong()
-        for (p in 0..1) { shieldLeft[p] = i.readByte().toInt(); invuln[p] = i.readShort().toInt() }
+        for (p in 0..1) { shieldLeft[p] = i.readByte().toInt(); invuln[p] = i.readShort().toInt(); shieldOn[p] = i.readShort().toInt(); pShieldPrev[p] = i.readBoolean() }
         for (k in trapT.indices) trapT[k] = i.readShort().toInt()
         for (k in fallState.indices) { fallState[k] = i.readShort().toInt(); fallY[k] = i.readFloat(); fallV[k] = i.readFloat() }
         for (k in sentA.indices) { sentA[k] = i.readFloat(); sentT[k] = i.readShort().toInt(); sentSee[k] = i.readBoolean() }
@@ -759,6 +765,15 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         val grounded = pground[p] != 0
         if (dir != 0) pface[p] = dir
 
+        // the shield: raised on a press of its button, for a few seconds
+        val shieldKey = inp and In.SHIELD != 0
+        if (shieldKey && !pShieldPrev[p] && shieldOn[p] == 0 && shieldLeft[p] > 0) {
+            shieldLeft[p]--; shieldOn[p] = SHIELD_TICKS
+            emit(Ev.SHIELD_UP, px[p] + Phys.PW / 2, py[p] + Phys.PH / 2, p)
+        }
+        pShieldPrev[p] = shieldKey
+        if (shieldOn[p] > 0) shieldOn[p]--
+
         // horizontal
         if (invuln[p] > 0) invuln[p]--
         val target = dir * Phys.RUN * (if (perks.run[p]) 1.12f else 1f)
@@ -1071,9 +1086,9 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         if (!authority || phase != PLAY) return
         if (p in 0..1) {
             if (invuln[p] > 0) return
-            if (shieldLeft[p] > 0) {
-                // the shield takes the blow: a bounce, a moment of grace, and out of the danger
-                shieldLeft[p]--; invuln[p] = 90
+            if (shieldOn[p] > 0) {
+                // the raised shield takes the blow: a bounce, a moment of grace, and out of the danger
+                invuln[p] = 24
                 emit(Ev.SHIELD, px[p] + Phys.PW / 2, py[p] + Phys.PH / 2, p)
                 when {
                     py[p] > level.rows - 0.5f -> { px[p] = px[1 - p]; py[p] = py[1 - p] - Phys.PH - 0.05f }
@@ -1426,6 +1441,8 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         const val TILE_REF = 100000
         /** Bullets in flight per aimed gun. */
         const val SB = 3
+        /** How long a raised shield lasts. */
+        const val SHIELD_TICKS = 4 * 60
         const val DRONE_R = 0.36f
     }
 }

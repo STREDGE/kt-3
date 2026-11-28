@@ -103,18 +103,26 @@ class TrapsTest {
     }
 
     @Test
-    fun shieldTakesOneBlow() {
+    fun shieldOnlyWhenRaised() {
         val l = room(rows("################################", mapOf(15 to "#.PQ...^^^^...............A.B..#")))
-        val perks = Perks().also { it.shield[0] = 1 }
-        val sim = Sim(l, Diff.HARD, perks)
+        // with a shield in the pocket but not raised, the spikes still kill: it never goes off by itself
+        val s0 = Sim(l, Diff.HARD, Perks().also { it.shield[0] = 1 })
+        var died0 = false
+        repeat(60) { s0.step(In.RIGHT, 0); if (s0.phase == Sim.DEAD) died0 = true }
+        assertTrue(died0, "an unraised shield does nothing")
+        assertEquals(1, s0.shieldLeft[0], "and is not used up")
+        // raised with its button: the spikes cannot hurt for a while
+        val sim = Sim(l, Diff.HARD, Perks().also { it.shield[0] = 1 })
+        sim.step(In.SHIELD, 0)
+        assertEquals(0, sim.shieldLeft[0]); assertTrue(sim.shieldOn[0] > 0)
         var died = false
-        repeat(50) { sim.step(In.RIGHT, 0); if (sim.phase == Sim.DEAD) died = true }
-        assertTrue(!died, "the shield saved Ion from the spikes")
-        assertEquals(0, sim.shieldLeft[0])
-        // standing on the spikes once the grace is over is fatal: no second shield
+        repeat(80) { sim.step(In.RIGHT or In.SHIELD, 0); if (sim.phase == Sim.DEAD) died = true }
+        assertTrue(!died, "the raised shield saved Ion from the spikes")
+        // holding the button does not raise a second one, and once it runs out the spikes are fatal again
+        repeat(Sim.SHIELD_TICKS) { sim.step(0, 0) }
+        assertEquals(0, sim.shieldOn[0])
         var died2 = false
-        repeat(100) { sim.step(0, 0) }    // the shield bounced Ion back off the spikes; wait out the grace
         repeat(150) { if (!died2) { sim.step(In.RIGHT, 0); if (sim.phase == Sim.DEAD) died2 = true } }
-        assertTrue(died2, "without a shield the next spikes are fatal")
+        assertTrue(died2, "without a shield the spikes are fatal")
     }
 }

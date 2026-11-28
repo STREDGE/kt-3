@@ -50,6 +50,8 @@ class App(val platform: Platform) {
     var soundOn = platform.prefGet("sound") != "0"
     var musicOn = platform.prefGet("music") != "0"
     var vibrateOn = platform.prefGet("vibrate") != "0"
+    /** WAIT / GO / JUMP timers over the players for moving hazards. */
+    var hintsOn = platform.prefGet("hints") != "0"
     var controlScale = (platform.prefGet("ctrl") ?: "1.0").toFloatOrNull() ?: 1f
     var gfxQuality = (platform.prefGet("gfx") ?: "0").toIntOrNull()?.coerceIn(0, 1) ?: 0
     var showFps = platform.prefGet("fps") == "1"
@@ -524,7 +526,9 @@ class App(val platform: Platform) {
             val key = "$mode${who}k$kind"
             val mx = if (ctlLeftHanded && !local) w - x else x
             val o = ctlOverride[key]
-            val joyHidden = ctlStyle == 1 && kind != 2
+            val joyHidden = ctlStyle == 1 && kind != 2 && kind != 4
+            // the shield button is only there while you have a shield to raise (always in the editor)
+            if (kind == 4 && screen != Screen.CONTROLS) { val sm = session?.sim; if (sm == null || (sm.shieldLeft[who] <= 0 && sm.shieldOn[who] <= 0)) return }
             if (joyHidden) return
             if (o != null) ctrl += Btn(o[0] * w, o[1] * h, r * o[2], kind, who, key)
             else ctrl += Btn(mx, y, r, kind, who, key)
@@ -537,6 +541,7 @@ class App(val platform: Platform) {
             add(m + r * 3.3f, by, r, 1, 0)
             add(w - m - r * 1.25f, by - r * 0.15f, r * 1.25f, 2, 0)
             add(w - m - r * 3.55f, by + r * 0.2f, r * 0.8f, 3, 0)
+            add(w - m - r * 1.25f, by - r * 2.75f, r * 0.85f, 4, 0)
         } else {
             val r = h * 0.072f * controlScale
             val m = r * 0.35f
@@ -549,6 +554,8 @@ class App(val platform: Platform) {
             add(w - m - r * 3.2f, by, r * 0.85f, 3, 1)
             add(w - m - r, by, r, 1, 1)
             if (ctlStyle == 1) add(w - m - r, by - r * 3.4f, r, 2, 1) else add(w - m - r * 3.2f, by - r * 2.3f, r, 2, 1)
+            add(m + r * 5.4f, by - r * 2.3f, r * 0.85f, 4, 0)
+            add(w - m - r * 5.4f, by - r * 2.3f, r * 0.85f, 4, 1)
         }
     }
 
@@ -618,7 +625,7 @@ class App(val platform: Platform) {
                     continue
                 }
                 val b = overBtn(p.x, p.y) ?: continue
-                bits[b.who] = bits[b.who] or when (b.kind) { 0 -> In.LEFT; 1 -> In.RIGHT; 2 -> In.JUMP; else -> In.DOWN }
+                bits[b.who] = bits[b.who] or when (b.kind) { 0 -> In.LEFT; 1 -> In.RIGHT; 2 -> In.JUMP; 4 -> In.SHIELD; else -> In.DOWN }
                 nowPressed += b.key
             }
         }
@@ -649,6 +656,23 @@ class App(val platform: Platform) {
             g.strokeOval(b.x - b.r, b.y - b.r, b.r * 2, b.r * 2, if (sel) 5f else 2.5f, if (sel) Col.rgb(0xFFE070) else Col.alpha(Col.WHITE, (if (pressed) 0.9f else 0.45f) * ctlAlpha.coerceIn(0.4f, 1.5f)))
             val ar = b.r * 0.4f
             val xs = FloatArray(3); val ys = FloatArray(3)
+            if (b.kind == 4) {
+                // a shield crest with the number of shields left; the remaining time rings it while raised
+                val sm = session?.sim
+                val left = sm?.shieldLeft?.get(b.who) ?: 1; val on = sm?.shieldOn?.get(b.who) ?: 0
+                val sx = b.x; val sy = b.y - ar * 0.1f; val sw = ar * 0.85f
+                val px = floatArrayOf(sx - sw, sx + sw, sx + sw, sx, sx - sw); val py = floatArrayOf(sy - sw, sy - sw, sy + sw * 0.15f, sy + sw * 1.2f, sy + sw * 0.15f)
+                g.fillPoly(px, py, 5, Fill.linear(sx, sy - sw, Col.argb(230, 200, 240, 255), sx, sy + sw, Col.argb(230, 80, 150, 220)))
+                g.strokePoly(px, py, 5, true, 2f, Col.alpha(Col.WHITE, 0.8f))
+                g.text("$left", sx, sy + sw * 0.35f, ar * 0.9f, Col.rgb(0x10304A), 1, true)
+                if (on > 0) {
+                    val k = on / Sim.SHIELD_TICKS.toFloat(); val n = 28
+                    val axs = FloatArray(n + 1); val ays = FloatArray(n + 1)
+                    for (q in 0..n) { val a = -PI.toFloat() / 2 + 2 * PI.toFloat() * k * q / n; axs[q] = b.x + cos(a) * b.r * 0.92f; ays[q] = b.y + sin(a) * b.r * 0.92f }
+                    g.strokePoly(axs, ays, n + 1, false, b.r * 0.12f, Col.argb(240, 190, 235, 255))
+                }
+                continue
+            }
             when (b.kind) {
                 0 -> { xs[0] = b.x - ar; ys[0] = b.y; xs[1] = b.x + ar * 0.6f; ys[1] = b.y - ar; xs[2] = b.x + ar * 0.6f; ys[2] = b.y + ar }
                 1 -> { xs[0] = b.x + ar; ys[0] = b.y; xs[1] = b.x - ar * 0.6f; ys[1] = b.y - ar; xs[2] = b.x - ar * 0.6f; ys[2] = b.y + ar }
@@ -1064,6 +1088,10 @@ class App(val platform: Platform) {
             glowLevel = (glowLevel + 2) % 3; platform.prefPut("glow", "$glowLevel"); platform.setGlow(glowLevel)
             toastMsg(when (glowLevel) { 0 -> "Без свечения: только чёткость и цвет"; 1 -> "Мягкое свечение — бережнее для глаз"; else -> "Обычное свечение" })
         }
+        row("Подсказки ритма", if (hintsOn) "Вкл" else "Выкл") {
+            hintsOn = !hintsOn; platform.prefPut("hints", if (hintsOn) "1" else "0")
+            toastMsg(if (hintsOn) "Над героем появится таймер: ЖДИ, ИДИ! или ПРЫГАЙ!" else "Подсказки ритма выключены")
+        }
         row("FPS на экране", if (showFps) "Вкл" else "Выкл") { showFps = !showFps; platform.prefPut("fps", if (showFps) "1" else "0") }
         row("Управление", "Настроить…") { editLocal = session?.mode == Session.LOCAL; selectedKey = null; screen = Screen.CONTROLS }
         row("Прогресс", "Сбросить") {
@@ -1395,7 +1423,7 @@ class App(val platform: Platform) {
     // ------------------------------------------------------------------ shop
     private class Item(val name: String, val about: String, val cost: Int)
     private val items = arrayOf(
-        Item("Щит", "Спасёт от одной гибели", 3),
+        Item("Щит", "Кнопкой: 4 с неуязвимости", 3),
         Item("Пружинные лапки", "Прыжок выше на 10%", 2),
         Item("Лёгкий шаг", "Бег быстрее на 12%", 2),
         Item("Длинная цепь", "+1 звено цепи для обоих", 4),
@@ -1573,6 +1601,7 @@ class App(val platform: Platform) {
         val topBar = g.height * 0.075f
         renderer.skins[0] = s.skins[0]; renderer.skins[1] = s.skins[1]
         renderer.layout(world, topBar)
+        renderer.hintsOn = hintsOn
         renderer.drawBackground(world, th, lv.world, time)
         renderer.drawWorld(world, sim, time, s.localIdx, dt)
 

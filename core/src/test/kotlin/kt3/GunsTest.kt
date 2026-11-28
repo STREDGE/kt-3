@@ -41,7 +41,7 @@ class GunsTest {
         val perks = Perks().apply { shield[ION] = 1; shield[SPORE] = 1 }
         val s2 = Sim(l2, perks = perks)
         var shielded = false
-        repeat(200) { s2.step(0, 0); if (s2.events.any { it[0].toInt() == Ev.SHIELD }) shielded = true }
+        repeat(200) { s2.step(In.SHIELD, In.SHIELD); if (s2.events.any { it[0].toInt() == Ev.SHIELD }) shielded = true }
         assertTrue(shielded, "a shield took the bolt")
     }
 
