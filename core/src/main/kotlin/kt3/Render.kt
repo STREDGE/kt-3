@@ -27,11 +27,11 @@ object Pal {
     val SPORE_CAP = Col.rgb(0x1E7A6A)
     val SPORE_GLOW = Col.rgb(0xD8FF7A)
     val PLASMA_TOP = Col.rgb(0x8AF0FF)
-    val PLASMA = Col.rgb(0x1E8FFF)
-    val PLASMA_DEEP = Col.rgb(0x0A3C9A)
+    val PLASMA = Col.rgb(0x1678D8)
+    val PLASMA_DEEP = Col.rgb(0x041C52)
     val GOO_TOP = Col.rgb(0xD6FF6E)
-    val GOO = Col.rgb(0x5CC92A)
-    val GOO_DEEP = Col.rgb(0x1F6A1C)
+    val GOO = Col.rgb(0x4AA824)
+    val GOO_DEEP = Col.rgb(0x0E3810)
     val VOID_TOP = Col.rgb(0xC77DFF)
     val VOID = Col.rgb(0x4A1470)
     val VOID_DEEP = Col.rgb(0x14051F)
@@ -453,6 +453,54 @@ class Renderer {
 
     private fun isSolidish(t: Int) = t == T.SOLID || t == T.CONV_L || t == T.CONV_R
 
+    /** A stone arch: pillars of stacked blocks, wedge-shaped voussoirs and a keystone, with gaps, bevels, chips and moss. */
+    private fun drawArch(g: Gfx, x: Float, y: Float, th: Theme, seed: Int, world: Int) {
+        val stone = Col.mix(th.stone, Col.rgb(0x8A8478), 0.35f)
+        fun block(n: Int, k: Int) {
+            val v = hash(k, seed, 300)
+            val c = Col.mix(Col.darken(stone, 0.25f), Col.lighten(stone, 0.12f), v)
+            g.fillPoly(xs, ys, n, Fill.linear(xs[0], ys[0], Col.lighten(c, 0.12f), xs[n / 2], ys[n / 2], Col.darken(c, 0.3f)))
+            // chisel marks and grit
+            for (q in 0 until 5) {
+                val t1 = hash(k, q, 301); val t2 = hash(k, q, 302)
+                val px = xs[0] + (xs[n / 2] - xs[0]) * t1; val py = ys[0] + (ys[n / 2] - ys[0]) * t2
+                g.fillOval(px - 0.012f, py - 0.008f, 0.024f, 0.016f, Fill.solid(Col.argb(90, 0, 0, 0)))
+            }
+            g.strokePoly(xs, ys, n, true, 0.03f, Col.argb(170, 12, 10, 14))
+            // bevel: the upper-left edges catch the light
+            g.line(xs[0], ys[0], xs[1], ys[1], 0.018f, Col.argb(90, 255, 250, 235))
+        }
+        val cx = x + 0.5f; val cy = y + 0.55f
+        // pillars: three stacked blocks each side, on a plinth
+        for (side in 0..1) {
+            val px0 = if (side == 0) x - 0.3f else x + 1f
+            for (k in 0 until 3) {
+                val by0 = cy + k * 0.48f; val by1 = by0 + 0.46f
+                xs[0] = px0; ys[0] = by0; xs[1] = px0 + 0.3f; ys[1] = by0; xs[2] = px0 + 0.3f; ys[2] = by1; xs[3] = px0; ys[3] = by1
+                block(4, side * 10 + k)
+            }
+            xs[0] = px0 - 0.06f; ys[0] = y + 1.88f; xs[1] = px0 + 0.36f; ys[1] = y + 1.88f; xs[2] = px0 + 0.36f; ys[2] = y + 2f; xs[3] = px0 - 0.06f; ys[3] = y + 2f
+            block(4, side * 10 + 5)
+        }
+        // arch ring: seven voussoirs, the middle one a taller keystone
+        val ri = 0.5f; val ro = 0.8f; val nV = 7
+        for (k in 0 until nV) {
+            val a0 = PI.toFloat() * (1f + k / nV.toFloat()); val a1 = PI.toFloat() * (1f + (k + 1) / nV.toFloat())
+            val ro2 = if (k == nV / 2) ro + 0.1f else ro
+            xs[0] = cx + cos(a0) * ro2; ys[0] = cy + sin(a0) * ro2
+            xs[1] = cx + cos(a1) * ro2; ys[1] = cy + sin(a1) * ro2
+            xs[2] = cx + cos(a1) * ri; ys[2] = cy + sin(a1) * ri
+            xs[3] = cx + cos(a0) * ri; ys[3] = cy + sin(a0) * ri
+            block(4, 20 + k)
+        }
+        // moss and drips on the crown of the arch
+        if (world == 0 || world == 3) for (k in 0 until 6) {
+            val a = PI.toFloat() * (1.2f + 0.6f * hash(k, seed, 310))
+            val mx = cx + cos(a) * (ro + 0.02f); val my = cy + sin(a) * (ro + 0.02f)
+            g.fillOval(mx - 0.08f, my - 0.03f, 0.16f, 0.07f, Fill.solid(Col.argb(200, 46, 86, 52)))
+        }
+    }
+
     private fun paintStatic(g: Gfx, level: Level, textured: Boolean = false) {
         val th = Pal.THEMES[level.world.coerceIn(0, Pal.THEMES.size - 1)]
         // depth from open air, for ambient occlusion
@@ -680,14 +728,8 @@ class Renderer {
                 }
             }
         }
-        // exits: stone arches
-        for (e in level.exits) {
-            val x = e.x; val y = e.y
-            val col = if (e.element == ION) Pal.ION else Pal.SPORE
-            g.fillRoundRect(x - 0.15f, y - 0.2f, 1.3f, 2.2f, 0.6f, Fill.linear(x, y, Col.rgb(0x8A8AA0), x, y + 2, Col.rgb(0x40404E)))
-            g.fillRoundRect(x + 0.05f, y + 0.02f, 0.9f, 1.98f, 0.45f, Fill.linear(x, y, Col.darken(col, 0.75f), x, y + 2f, Col.darken(col, 0.9f)))
-            g.strokeRoundRect(x - 0.15f, y - 0.2f, 1.3f, 2.2f, 0.6f, 0.04f, Col.alpha(col, 0.8f))
-        }
+        // exits: arches of dressed stone blocks
+        for ((ei, e) in level.exits.withIndex()) drawArch(g, e.x, e.y, th, ei, level.world)
     }
 
     // ------------------------------------------------------------------ world
@@ -1033,7 +1075,7 @@ class Renderer {
         sy[0] -= 0.035f; sy[n] -= 0.035f
         sx[n + 1] = x1; sy[n + 1] = bottom; sx[n + 2] = x0; sy[n + 2] = bottom
         // body: lighter near the surface, deep and dense below
-        g.fillPoly(sx, sy, n + 3, Fill.linear(x0, base, Col.alpha(mid, 0.92f), x0, bottom, Col.alpha(deep, 0.98f)))
+        g.fillPoly(sx, sy, n + 3, Fill.linear(x0, base, Col.alpha(mid, 0.86f), x0, bottom, Col.alpha(deep, 0.98f)))
         // reflections of characters standing above
         g.save(); g.clipRect(x0, base - 0.05f, w, bottom - base + 0.05f)
         for (p in 0..1) {
@@ -1050,9 +1092,31 @@ class Renderer {
         g.restore()
         // liquid over the reflection (it fades with depth)
         g.fillPoly(sx, sy, n + 3, Fill.linear(x0, base, Col.alpha(mid, 0.45f), x0, bottom, Col.alpha(deep, 0.92f)))
+        // longer light path near the basin walls: the liquid looks deeper and denser there
+        g.fillRect(x0, base, min(0.35f, w / 2), bottom - base, Fill.linear(x0, base, Col.alpha(deep, 0.55f), x0 + min(0.35f, w / 2), base, Col.withA(deep, 0)))
+        g.fillRect(x1 - min(0.35f, w / 2), base, min(0.35f, w / 2), bottom - base, Fill.linear(x1, base, Col.alpha(deep, 0.55f), x1 - min(0.35f, w / 2), base, Col.withA(deep, 0)))
         g.setAdditive(true)
-        // caustics: wandering light bands under the surface
         val speed = if (t == T.GOO) 0.5f else 1f
+        // light shafts slanting down from the moving surface
+        g.save(); g.clipRect(x0, base, w, bottom - base)
+        for (k in 0 until (w * 1.5f).toInt().coerceAtLeast(1)) {
+            val lx = x0 + w * ((hash(k, cy, 21) + time * 0.02f * speed) % 1f)
+            val a = 0.06f + 0.05f * sin(time * speed * (0.8f + 0.3f * hash(k, cy, 22)) + k)
+            val sw0 = 0.05f + 0.06f * hash(k, cy, 23)
+            xs[0] = lx - sw0; ys[0] = base; xs[1] = lx + sw0; ys[1] = base
+            xs[2] = lx + 0.18f + sw0 * 2.5f; ys[2] = bottom; xs[3] = lx + 0.18f - sw0 * 0.5f; ys[3] = bottom
+            g.fillPoly(xs, ys, 4, Fill.linear(lx, base, Col.alpha(Col.lighten(top, 0.4f), a), lx, bottom, Col.withA(top, 0)))
+        }
+        // suspended specks drifting in slow currents
+        for (k in 0 until (w * 7).toInt()) {
+            val ph = (time * 0.05f * speed + hash(k, cy, 24)) % 1f
+            val px = x0 + w * ((hash(k, cy, 25) + ph * 0.3f) % 1f) + 0.05f * sin(time * 0.7f + k)
+            val py = base + 0.08f + (bottom - base - 0.12f) * ((hash(k, cy, 26) + 0.15f * sin(time * 0.3f * speed + k * 1.3f)) % 1f)
+            val r = 0.006f + 0.01f * hash(k, cy, 27)
+            g.fillOval(px - r, py - r, r * 2, r * 2, Fill.solid(Col.alpha(Col.lighten(top, 0.5f), 0.35f + 0.3f * sin(time + k))))
+        }
+        g.restore()
+        // caustics: wandering light bands under the surface
         for (b in 0 until 4) {
             val m = (w * 6).toInt().coerceAtLeast(3)
             val cxs = FloatArray(m + 1); val cys = FloatArray(m + 1)
@@ -1066,14 +1130,26 @@ class Renderer {
         when (t) {
             T.PLASMA -> {
                 // electric arcs flickering inside
-                val seed = (time * 9f).toInt()
+                // fine branching filaments of charge, each living a fraction of a second
+                val seed = (time * 14f).toInt()
                 for (a in 0 until (w * 0.8f).toInt().coerceAtLeast(1)) {
-                    if (hash(a, seed, cy) < 0.55f) continue
-                    val ax = x0 + hash(a, seed, 3) * w
-                    val m = 6
+                    if (hash(a, seed, cy) < 0.7f) continue
+                    val ax = x0 + 0.1f + hash(a, seed, 3) * (w - 0.2f)
+                    val ay = base + 0.12f + hash(a, seed, 4) * (bottom - base - 0.25f)
+                    val m = 9
                     val axs = FloatArray(m); val ays = FloatArray(m)
-                    for (k in 0 until m) { axs[k] = ax + (k - m / 2f) * 0.09f; ays[k] = base + 0.15f + (hash(a * 7 + k, seed, 5) - 0.5f) * 0.18f + k * 0.03f }
-                    g.strokePoly(axs, ays, m, false, 0.02f, Col.argb(220, 210, 245, 255))
+                    var px2 = ax; var py2 = ay
+                    val dirA = hash(a, seed, 6) * 6.28f
+                    for (k in 0 until m) {
+                        axs[k] = px2; ays[k] = py2
+                        val jit = (hash(a * 13 + k, seed, 5) - 0.5f) * 1.6f
+                        px2 += cos(dirA + jit) * 0.045f; py2 += sin(dirA + jit) * 0.03f
+                    }
+                    g.strokePoly(axs, ays, m, false, 0.05f, Col.argb(60, 120, 200, 255))
+                    g.strokePoly(axs, ays, m, false, 0.012f, Col.argb(235, 225, 248, 255))
+                    // a small fork
+                    val fk = 3 + (hash(a, seed, 7) * 4).toInt()
+                    g.line(axs[fk], ays[fk], axs[fk] + cos(dirA + 1.2f) * 0.08f, ays[fk] + sin(dirA + 1.2f) * 0.06f, 0.009f, Col.argb(200, 225, 248, 255))
                 }
             }
             T.GOO -> {
@@ -1098,8 +1174,35 @@ class Renderer {
                 }
             }
         }
-        // glossy surface film with moving glints
-        g.strokePoly(sx, sy, n + 1, false, 0.045f, Col.alpha(Col.lighten(top, 0.3f), 0.9f))
+        // Fresnel sheen: just under the surface the liquid mirrors the lit cave above
+        g.save(); g.clipRect(x0, base - 0.1f, w, 0.3f)
+        for (k in 0 until n) {
+            g.fillRect(sx[k], sy[k], sx[k + 1] - sx[k] + 0.01f, 0.12f, Fill.linear(sx[k], sy[k], Col.alpha(Col.lighten(top, 0.55f), 0.28f), sx[k], sy[k] + 0.12f, Col.withA(top, 0)))
+        }
+        g.restore()
+        // light dancing on the rock above, reflected off the moving surface
+        for (b in 0 until 3) {
+            val m = (w * 6).toInt().coerceAtLeast(3)
+            val cxs = FloatArray(m + 1); val cys = FloatArray(m + 1)
+            for (k in 0..m) {
+                val x = x0 + w * k / m
+                cxs[k] = x; cys[k] = base - 0.35f - b * 0.28f + 0.05f * sin(x * (4f + b) - time * speed * (1.6f + b * 0.5f)) + 0.03f * sin(x * 9f + time * speed * 2.3f)
+            }
+            g.strokePoly(cxs, cys, m + 1, false, 0.08f, Col.alpha(Col.lighten(top, 0.3f), 0.045f - b * 0.012f))
+        }
+        // glossy surface film: a soft glow and a crisp bright line
+        g.strokePoly(sx, sy, n + 1, false, 0.1f, Col.alpha(top, 0.25f))
+        g.strokePoly(sx, sy, n + 1, false, 0.03f, Col.alpha(Col.lighten(top, 0.45f), 0.95f))
+        // crest glints: the top of each little wave catches the light
+        for (k in 1 until n) {
+            val d0 = sy[k] - sy[k - 1]; val d1 = sy[k + 1] - sy[k]
+            if (d0 < 0f && d1 >= 0f) {
+                val fl = 0.5f + 0.5f * sin(time * 7f + sx[k] * 13f)
+                g.fillOval(sx[k] - 0.07f, sy[k] - 0.02f, 0.14f, 0.035f, Fill.radial(sx[k], sy[k], 0.07f, Col.argb((230 * fl).toInt(), 255, 255, 255), Col.argb(0, 255, 255, 255)))
+            }
+        }
+        // meniscus: bright where the liquid climbs the basin walls
+        for (ex in floatArrayOf(x0 + 0.03f, x1 - 0.03f)) g.fillOval(ex - 0.05f, base - 0.06f, 0.1f, 0.1f, Fill.radial(ex, base - 0.02f, 0.06f, Col.argb(200, 255, 255, 255), Col.argb(0, 255, 255, 255)))
         for (k in 0 until (w * 1.5f).toInt().coerceAtLeast(1)) {
             val gx = x0 + ((time * (0.15f + 0.1f * hash(k, cy, 13)) + hash(k, cy, 14)) % 1f) * w
             val gy = base + wave(t, gx, time, cy) + 0.02f
@@ -1108,6 +1211,19 @@ class Renderer {
         // soft glow over the surface
         g.fillRect(x0, base - 0.6f, w, 0.65f, Fill.linear(x0, base - 0.6f, Col.withA(mid, 0), x0, base + 0.05f, Col.alpha(mid, 0.28f)))
         g.setAdditive(false)
+        // vapour: glowing mist over plasma, green fumes over goo, dark smoke over the void
+        for (k in 0 until (w * 1.6f).toInt().coerceAtLeast(1)) {
+            val per = 3.2f + 1.5f * hash(k, cy, 31)
+            val ph = ((time + hash(k, cy, 32) * per) % per) / per
+            val vx = x0 + w * hash(k, cy, 33) + sin(time * 0.6f + k) * 0.15f + ph * 0.25f
+            val vy = base - ph * 1.1f
+            val r = 0.12f + ph * 0.35f
+            val a = sin(ph * PI.toFloat()) * (if (t == T.VOID) 0.22f else 0.12f)
+            val vc = when (t) { T.PLASMA -> Col.lighten(top, 0.4f); T.GOO -> Col.rgb(0xB8F070); else -> Col.rgb(0x1A0E26) }
+            if (t != T.VOID) g.setAdditive(true)
+            g.fillOval(vx - r, vy - r, r * 2, r * 2, Fill.radial(vx, vy, r, Col.alpha(vc, a), Col.withA(vc, 0)))
+            if (t != T.VOID) g.setAdditive(false)
+        }
     }
 
     private val objImg = HashMap<String, GImage>()
@@ -1118,37 +1234,100 @@ class Renderer {
     private fun drawObjects(g: Gfx, sim: Sim, time: Float) {
         val lv = sim.level
         val tmp = FloatArray(4)
-        // doors
+        // doors: heavy riveted blast doors running in a recessed steel track
+        if (doorPrev.size != lv.doors.size * 4) doorPrev = FloatArray(lv.doors.size * 4) { -1f }
         lv.doors.forEachIndexed { i, d ->
             val c = chColor(d.ch)
-            // frame
-            g.fillRect(d.x, d.y, d.w, d.h, Fill.solid(Col.alpha(c, 0.08f)))
-            if (!sim.doorRect(i, tmp)) return@forEachIndexed
+            val vertical = d.w <= d.h
+            // the track: a dark recess with bolted edges, visible when the door is open
+            g.fillRect(d.x, d.y, d.w, d.h, Fill.solid(Col.argb(110, 8, 10, 14)))
+            if (vertical) { g.fillRect(d.x + d.w * 0.42f, d.y, d.w * 0.16f, d.h, Fill.solid(Col.argb(160, 4, 5, 8))) }
+            else g.fillRect(d.x, d.y + d.h * 0.42f, d.w, d.h * 0.16f, Fill.solid(Col.argb(160, 4, 5, 8)))
+            val open = !sim.doorRect(i, tmp)
+            if (open) { doorPrev[i * 4] = -1f; return@forEachIndexed }
             val (x, y, w, h) = tmp
+            // dust and sparks where the moving edge scrapes the track
+            val pi = i * 4
+            if (doorPrev[pi] >= 0f && (abs(doorPrev[pi + 2] - w) > 0.003f || abs(doorPrev[pi + 3] - h) > 0.003f)) {
+                if (vertical) { particles.dust(x + w / 2, y + h, 1, 0.8f); if (particles.rnd() < 0.3f) particles.add(x + particles.rnd() * w, y + h, (particles.rnd() - 0.5f) * 3f, -1.5f - particles.rnd() * 2f, 0.35f, 0.025f, Col.rgb(0xFFC060), 12f) }
+                else { particles.dust(x + w, y + h, 1, 0.6f); if (particles.rnd() < 0.3f) particles.add(x + w, y + particles.rnd() * h, 1.5f, -1f - particles.rnd() * 2f, 0.35f, 0.025f, Col.rgb(0xFFC060), 12f) }
+            }
+            doorPrev[pi] = x; doorPrev[pi + 1] = y; doorPrev[pi + 2] = w; doorPrev[pi + 3] = h
             g.save(); g.clipRect(x, y, w, h)
+            // brushed steel body with grime collecting low down
+            g.fillRect(x, y, w, h, Fill.linear(x, y, Col.rgb(0x6A7280), x + w, y, Col.rgb(0x3C424C)))
             var ty2 = d.y
-            while (ty2 < d.y + d.h) { var tx3 = d.x; while (tx3 < d.x + d.w) { g.drawImage(objTex(g, "steel"), tx3, ty2, 1f, 1f); tx3 += 1f }; ty2 += 1f }
-            g.restore()
-            g.fillRect(x, y, w, h, Fill.linear(x, y, Col.argb(60, 255, 255, 255), x + w, y, Col.argb(120, 0, 0, 0)))
-            // stripes
-            g.save(); g.clipRect(x, y, w, h)
-            var sx = d.x - 2f
-            while (sx < d.x + d.w + 2f) {
-                xs[0] = sx; ys[0] = d.y + d.h; xs[1] = sx + 0.25f; ys[1] = d.y + d.h; xs[2] = sx + 0.25f + d.h; ys[2] = d.y; xs[3] = sx + d.h; ys[3] = d.y
-                if (d.w <= d.h) { g.fillRect(x, sx + d.h, w, 0.12f, Fill.solid(Col.alpha(Col.BLACK, 0.25f))); sx += 0.5f; continue }
-                g.fillPoly(xs, ys, 4, Fill.solid(Col.alpha(Col.BLACK, 0.2f))); sx += 0.6f
-            }
-            g.restore()
-            if (d.w <= d.h) {
-                g.fillRect(x + w * 0.35f, y, w * 0.3f, h, Fill.solid(Col.alpha(c, 0.55f)))
-                g.fillRect(x + w * 0.42f, y, w * 0.16f, h, Fill.solid(Col.alpha(Col.WHITE, 0.45f)))
-                g.fillRect(x - 0.03f, y + h - 0.15f, w + 0.06f, 0.15f, Fill.solid(Col.rgb(0x2A2C36)))
+            while (ty2 < d.y + d.h) { var tx3 = d.x; while (tx3 < d.x + d.w) { g.drawImage(objTex(g, "plate"), tx3, ty2, 1f, 1f, 0.55f); tx3 += 1f }; ty2 += 1f }
+            g.fillRect(x, y + h * 0.6f, w, h * 0.4f, Fill.linear(x, y + h * 0.6f, Col.argb(0, 40, 30, 20), x, y + h, Col.argb(110, 40, 30, 20)))
+            // reinforcing ribs and panel seams
+            if (vertical) {
+                for (rb in 0..1) {
+                    val rx = d.x + d.w * (0.18f + rb * 0.64f) - 0.05f
+                    g.fillRect(rx, d.y, 0.1f, d.h, Fill.linear(rx, d.y, Col.rgb(0x8A929E), rx + 0.1f, d.y, Col.rgb(0x30343C)))
+                }
+                var sy2 = d.y + 0.5f
+                while (sy2 < d.y + d.h) { g.line(d.x, sy2, d.x + d.w, sy2, 0.025f, Col.argb(160, 16, 18, 22)); g.line(d.x, sy2 + 0.02f, d.x + d.w, sy2 + 0.02f, 0.012f, Col.argb(70, 255, 255, 255)); sy2 += 1f }
             } else {
-                g.fillRect(x, y + h * 0.35f, w, h * 0.3f, Fill.solid(Col.alpha(c, 0.55f)))
-                g.fillRect(x, y - 0.02f, 0.15f, h + 0.04f, Fill.solid(Col.rgb(0x2A2C36)))
+                for (rb in 0..1) {
+                    val ry = d.y + d.h * (0.18f + rb * 0.64f) - 0.05f
+                    g.fillRect(d.x, ry, d.w, 0.1f, Fill.linear(d.x, ry, Col.rgb(0x8A929E), d.x, ry + 0.1f, Col.rgb(0x30343C)))
+                }
+                var sx2 = d.x + 0.5f
+                while (sx2 < d.x + d.w) { g.line(sx2, d.y, sx2, d.y + d.h, 0.025f, Col.argb(160, 16, 18, 22)); sx2 += 1f }
             }
-            g.strokeRoundRect(x, y, w, h, 0.05f, 0.04f, Col.alpha(Col.BLACK, 0.5f))
-            if (d.need > 1) g.text("×${d.need}", x + w / 2, y + 0.45f, 0.36f, Col.WHITE, 1, true)
+            // rivets along the edges
+            val rv = 0.25f
+            var q = 0f
+            while (q < (if (vertical) d.h else d.w) - 0.05f) {
+                for (e2 in 0..1) {
+                    val (rx0, ry0) = if (vertical) (d.x + (if (e2 == 0) 0.08f else d.w - 0.08f)) to (d.y + 0.12f + q) else (d.x + 0.12f + q) to (d.y + (if (e2 == 0) 0.08f else d.h - 0.08f))
+                    g.fillOval(rx0 - 0.03f, ry0 - 0.03f, 0.06f, 0.06f, Fill.radial(rx0 - 0.01f, ry0 - 0.01f, 0.035f, Col.rgb(0xD8DEE8), Col.rgb(0x3A3E46)))
+                }
+                q += rv
+            }
+            // worn hazard stripes on the leading edge
+            val hz = 0.2f
+            if (vertical) {
+                val hy = d.y + d.h - hz
+                var hx = d.x - 0.3f
+                while (hx < d.x + d.w) {
+                    xs[0] = hx; ys[0] = hy + hz; xs[1] = hx + 0.12f; ys[1] = hy + hz; xs[2] = hx + 0.12f + hz; ys[2] = hy; xs[3] = hx + hz; ys[3] = hy
+                    g.fillPoly(xs, ys, 4, Fill.solid(Col.argb(200, 230, 170, 30))); hx += 0.24f
+                }
+                g.fillRect(d.x, hy, d.w, hz, Fill.solid(Col.argb(60, 20, 16, 10)))
+            } else {
+                val hx = d.x + d.w - hz
+                var hy = d.y - 0.3f
+                while (hy < d.y + d.h) {
+                    xs[0] = hx; ys[0] = hy; xs[1] = hx + hz; ys[1] = hy + hz; xs[2] = hx + hz; ys[2] = hy + hz + 0.12f; xs[3] = hx; ys[3] = hy + 0.12f
+                    g.fillPoly(xs, ys, 4, Fill.solid(Col.argb(200, 230, 170, 30))); hy += 0.24f
+                }
+            }
+            // scratches
+            for (sc in 0 until 6) {
+                val s0x = d.x + hash(i, sc, 501) * d.w; val s0y = d.y + hash(i, sc, 502) * d.h
+                g.line(s0x, s0y, s0x + 0.15f * hash(i, sc, 503), s0y + 0.05f, 0.008f, Col.argb(90, 230, 235, 245))
+            }
+            g.restore()
+            // status light strip in the door's channel colour
+            g.setAdditive(true)
+            if (vertical) {
+                val lx = x + w / 2
+                g.fillRect(lx - 0.035f, y + 0.1f, 0.07f, h - 0.3f, Fill.solid(Col.alpha(c, 0.9f)))
+                g.fillRect(lx - 0.2f, y + 0.1f, 0.4f, h - 0.3f, Fill.linear(lx - 0.2f, y, Col.withA(c, 0), lx, y, Col.alpha(c, 0.3f)))
+                g.fillRect(lx, y + 0.1f, 0.2f, h - 0.3f, Fill.linear(lx, y, Col.alpha(c, 0.3f), lx + 0.2f, y, Col.withA(c, 0)))
+            } else {
+                val ly = y + h / 2
+                g.fillRect(x + 0.1f, ly - 0.035f, w - 0.3f, 0.07f, Fill.solid(Col.alpha(c, 0.9f)))
+            }
+            g.setAdditive(false)
+            // bevelled outline: light top-left, dark bottom-right
+            g.line(x, y, x + w, y, 0.03f, Col.argb(120, 255, 255, 255)); g.line(x, y, x, y + h, 0.03f, Col.argb(90, 255, 255, 255))
+            g.line(x, y + h, x + w, y + h, 0.04f, Col.argb(170, 0, 0, 0)); g.line(x + w, y, x + w, y + h, 0.04f, Col.argb(150, 0, 0, 0))
+            if (d.need > 1) {
+                g.fillRoundRect(x + w / 2 - 0.25f, y + 0.18f, 0.5f, 0.36f, 0.06f, Fill.solid(Col.rgb(0x1A1C22)))
+                g.text("×${d.need}", x + w / 2, y + 0.45f, 0.3f, Col.lighten(c, 0.4f), 1, true)
+            }
         }
         // platforms
         lv.platforms.forEachIndexed { i, p ->
@@ -1377,32 +1556,79 @@ class Renderer {
         }
     }
 
+    private var doorPrev = FloatArray(0)
+    private val armX = FloatArray(8); private val armY = FloatArray(8)
+
     private fun drawExitsGlow(g: Gfx, sim: Sim, time: Float) {
         for (p in 0..1) {
             val e = sim.level.exits[p]
             val col = if (p == ION) Pal.ION else Pal.SPORE
             val inside = sim.inExit(p)
-            val k = if (inside) 1f else 0.35f + 0.1f * sin(time * 2f + p)
+            val k = if (inside) 1f else 0.45f + 0.1f * sin(time * 2f + p)
+            val cx = e.x + 0.5f; val cy = e.y + 1.15f
+            val rx = 0.46f; val ry = 0.82f
+            val dir = if (p == ION) 1f else -1f
+            // light spilling onto the floor and the stones
             g.setAdditive(true)
-            g.fillOval(e.x - 0.6f, e.y - 0.5f, 2.2f, 3f, Fill.radial(e.x + 0.5f, e.y + 1f, 1.4f, Col.alpha(col, 0.45f * k), Col.withA(col, 0)))
+            g.fillOval(e.x - 0.8f, e.y - 0.4f, 2.6f, 3f, Fill.radial(cx, cy, 1.5f, Col.alpha(col, 0.35f * k), Col.withA(col, 0)))
+            g.fillOval(cx - 1f, e.y + 1.88f, 2f, 0.24f, Fill.radial(cx, e.y + 2f, 1f, Col.alpha(col, 0.5f * k), Col.withA(col, 0)))
             g.setAdditive(false)
-            // swirling portal inside the arch
-            g.save(); g.clipRect(e.x + 0.06f, e.y + 0.03f, 0.88f, 1.96f)
-            g.fillRoundRect(e.x + 0.05f, e.y + 0.02f, 0.9f, 1.98f, 0.45f, Fill.radial(e.x + 0.5f, e.y + 1.1f, 1.1f, Col.alpha(Col.lighten(col, 0.2f), 0.35f * k + 0.1f), Col.alpha(Col.darken(col, 0.85f), 0.2f)))
+            // the opening: a deep, dark well rimmed with light
+            g.fillRoundRect(e.x + 0.02f, e.y + 0.05f, 0.96f, 1.95f, 0.48f, Fill.radial(cx, cy, 1f, Col.darken(col, 0.92f), Col.darken(col, 0.6f)))
             g.setAdditive(true)
-            for (r in 0 until 4) {
-                val ph = time * (1.2f + 0.3f * r) * (if (p == ION) 1f else -1f) + r
-                val rw = 0.18f + r * 0.08f; val rh = 0.5f + r * 0.18f
-                val cy = e.y + 1.05f + sin(ph) * 0.1f
-                g.strokeOval(e.x + 0.5f - rw + cos(ph) * 0.05f, cy - rh, rw * 2, rh * 2, 0.04f, Col.alpha(Col.lighten(col, 0.4f), (0.25f + 0.15f * r / 3f) * (0.5f + k)))
+            // three spiral arms turning in, at two speeds for depth
+            for (layer in 0..1) for (arm in 0 until 3) {
+                val rot = time * (if (layer == 0) 1.1f else 0.6f) * dir + arm * 2.094f + layer * 1f
+                // each arm in three continuous strokes: bright and thick near the core, thin and faint outside
+                for (part in 0 until 3) {
+                    val n = 8
+                    for (q in 0 until n) {
+                        val t = (part + q / (n - 1f)) / 3f
+                        val r = 0.08f + t * 0.92f
+                        val a = rot + dir * t * 3.4f
+                        armX[q] = cx + cos(a) * rx * r; armY[q] = cy + sin(a) * ry * r
+                    }
+                    val t = (part + 0.5f) / 3f
+                    g.strokePoly(armX, armY, n, false, (0.07f - t * 0.045f) * (1f - layer * 0.4f),
+                        Col.alpha(Col.lighten(col, 0.35f + 0.3f * (1f - t)), (0.34f * (1f - t * 0.7f)) * (0.5f + k) * (1f - layer * 0.45f)))
+                }
+            }
+            // motes drawn into the vortex
+            for (q in 0 until 14) {
+                val ph = ((time * 0.4f + hash(q, p, 40)) % 1f)
+                val r = 1f - ph
+                val a = hash(q, p, 41) * 6.28f + dir * ph * 5f
+                val mx = cx + cos(a) * rx * r * 1.05f; val my = cy + sin(a) * ry * r * 1.05f
+                val ma = sin(ph * PI.toFloat()) * (0.6f + 0.4f * k)
+                g.fillOval(mx - 0.025f, my - 0.025f, 0.05f, 0.05f, Fill.radial(mx, my, 0.025f, Col.argb((255 * ma).toInt(), 255, 255, 255), Col.withA(col, 0)))
+            }
+            // the bright core, breathing
+            val core = 0.16f + 0.04f * sin(time * 3f + p)
+            g.fillOval(cx - core * 2f, cy - core * 3f, core * 4f, core * 6f, Fill.radial(cx, cy, core * 3f, Col.alpha(Col.lighten(col, 0.7f), 0.55f * (0.4f + k)), Col.withA(col, 0)))
+            // rim: where the portal meets the stone
+            g.strokeRoundRect(e.x + 0.03f, e.y + 0.06f, 0.94f, 1.93f, 0.47f, 0.09f, Col.alpha(col, 0.35f * (0.5f + k)))
+            g.strokeRoundRect(e.x + 0.05f, e.y + 0.08f, 0.9f, 1.89f, 0.45f, 0.025f, Col.alpha(Col.lighten(col, 0.6f), 0.7f * (0.5f + k)))
+            // runes carved into the keystone and pillars glow in a slow wave
+            for (rn in 0 until 5) {
+                val (gx, gy) = when (rn) { 0 -> cx to e.y - 0.25f; 1 -> e.x - 0.15f to e.y + 0.85f; 2 -> e.x + 1.15f to e.y + 0.85f; 3 -> e.x - 0.15f to e.y + 1.35f; else -> e.x + 1.15f to e.y + 1.35f }
+                val ga = (0.35f + 0.65f * (0.5f + 0.5f * sin(time * 2.2f - rn * 0.9f))) * (0.4f + 0.6f * k)
+                val gc = Col.alpha(Col.lighten(col, 0.5f), ga)
+                val sz = if (rn == 0) 0.11f else 0.07f
+                when ((rn + p) % 3) {
+                    0 -> { g.line(gx, gy - sz, gx, gy + sz, 0.025f, gc); g.line(gx - sz * 0.7f, gy - sz * 0.3f, gx + sz * 0.7f, gy + sz * 0.3f, 0.022f, gc) }
+                    1 -> { g.line(gx - sz * 0.6f, gy + sz, gx, gy - sz, 0.022f, gc); g.line(gx, gy - sz, gx + sz * 0.6f, gy + sz, 0.022f, gc); g.line(gx - sz * 0.3f, gy + 0.1f * sz, gx + sz * 0.3f, gy + 0.1f * sz, 0.02f, gc) }
+                    else -> { g.strokeOval(gx - sz * 0.6f, gy - sz * 0.6f, sz * 1.2f, sz * 1.2f, 0.022f, gc); g.line(gx, gy - sz, gx, gy + sz, 0.02f, gc) }
+                }
+                g.fillOval(gx - sz * 2f, gy - sz * 2f, sz * 4f, sz * 4f, Fill.radial(gx, gy, sz * 2f, Col.alpha(col, ga * 0.4f), Col.withA(col, 0)))
             }
             g.setAdditive(false)
-            g.restore()
-            if (p == ION) bolt(g, e.x + 0.5f, e.y + 0.6f, 0.3f, Col.alpha(Col.lighten(col, 0.5f), 0.6f + 0.4f * k))
-            else leaf(g, e.x + 0.5f, e.y + 0.6f, 0.28f, Col.alpha(Col.lighten(col, 0.5f), 0.6f + 0.4f * k))
+            if (p == ION) bolt(g, cx, e.y - 0.25f, 0.13f, Col.alpha(Col.lighten(col, 0.6f), 0.5f + 0.5f * k))
+            else leaf(g, cx, e.y - 0.25f, 0.12f, Col.alpha(Col.lighten(col, 0.6f), 0.5f + 0.5f * k))
             if (inside && sim.exitT > 0) {
                 val f = (sim.exitT / 40f).coerceIn(0f, 1f)
-                g.fillRoundRect(e.x + 0.1f, e.y + 1.9f - f * 1.8f, 0.8f, f * 1.8f, 0.3f, Fill.solid(Col.alpha(col, 0.35f)))
+                g.setAdditive(true)
+                g.fillRoundRect(e.x + 0.06f, e.y + 1.95f - f * 1.85f, 0.88f, f * 1.85f, 0.42f, Fill.linear(cx, e.y + 2f, Col.alpha(col, 0.45f), cx, e.y + 1.95f - f * 1.85f, Col.alpha(Col.lighten(col, 0.6f), 0.15f)))
+                g.setAdditive(false)
             }
         }
     }
@@ -1410,20 +1636,32 @@ class Renderer {
     private fun drawGems(g: Gfx, sim: Sim, time: Float) {
         sim.level.gems.forEachIndexed { i, o ->
             if ((sim.gems shr i) and 1L != 0L) return@forEachIndexed
-            val c = if (o.element == ION) Pal.ION else Pal.SPORE
-            val cx = o.x + 0.5f; val cy = o.y + 0.5f + 0.06f * sin(time * 2.5f + i)
-            val sw = 0.26f * (0.35f + 0.65f * abs(cos(time * 1.6f + i)))
+            val c = if (o.element == ION) Col.rgb(0x3FA8FF) else Col.rgb(0x2FD26A)
+            val cx = o.x + 0.5f; val cy = o.y + 0.5f + 0.06f * sin(time * 2.2f + i)
+            // light the stone throws around itself
             g.setAdditive(true)
-            g.fillOval(cx - 0.55f, cy - 0.55f, 1.1f, 1.1f, Fill.radial(cx, cy, 0.55f, Col.alpha(c, 0.5f), Col.withA(c, 0)))
+            g.fillOval(cx - 0.6f, cy - 0.6f, 1.2f, 1.2f, Fill.radial(cx, cy, 0.6f, Col.alpha(c, 0.32f), Col.withA(c, 0)))
             g.setAdditive(false)
-            xs[0] = cx; ys[0] = cy - 0.32f; xs[1] = cx + sw; ys[1] = cy - 0.08f; xs[2] = cx; ys[2] = cy + 0.32f; xs[3] = cx - sw; ys[3] = cy - 0.08f
-            g.fillPoly(xs, ys, 4, Fill.linear(cx - sw, cy - 0.3f, Col.lighten(c, 0.6f), cx + sw, cy + 0.3f, Col.darken(c, 0.35f)))
-            g.strokePoly(xs, ys, 4, true, 0.035f, Col.lighten(c, 0.7f))
-            if (((time * 2 + i) % 3f) < 0.15f) {
-                val s = 0.2f
-                g.line(cx + 0.12f - s, cy - 0.15f, cx + 0.12f + s, cy - 0.15f, 0.03f, Col.WHITE)
-                g.line(cx + 0.12f, cy - 0.15f - s, cx + 0.12f, cy - 0.15f + s, 0.03f, Col.WHITE)
+            // a faint coloured caustic on the floor below
+            if (isSolidish(sim.level.tile(o.x.toInt(), o.y.toInt() + 1))) g.fillOval(cx - 0.3f, o.y + 0.9f, 0.6f, 0.12f, Fill.radial(cx, o.y + 0.96f, 0.3f, Col.alpha(c, 0.25f), Col.withA(c, 0)))
+            val frames = GemArt.frames(g, c)
+            val f = ((time * 0.55f + i * 0.37f) * GemArt.FRAMES).toInt().mod(GemArt.FRAMES)
+            val sz = 0.82f
+            g.drawImage(frames[f], cx - sz / 2, cy - sz * 0.47f, sz, sz)
+            // star glints flaring on the facets now and then
+            g.setAdditive(true)
+            for (k in 0 until 2) {
+                val bucket = (time * 1.7f + k * 0.5f + i).toInt()
+                val ph = (time * 1.7f + k * 0.5f + i) % 1f
+                if (hash(bucket, i, 70 + k) < 0.55f) continue
+                val gx = cx + (hash(bucket, i, 71) - 0.5f) * 0.3f; val gy = cy - 0.1f + (hash(bucket, i, 72) - 0.5f) * 0.22f
+                val a = sin(ph * PI.toFloat()).let { it * it }
+                val r = 0.22f * a
+                g.line(gx - r, gy, gx + r, gy, 0.018f, Col.argb((230 * a).toInt(), 255, 255, 255))
+                g.line(gx, gy - r * 0.8f, gx, gy + r * 0.8f, 0.016f, Col.argb((230 * a).toInt(), 255, 255, 255))
+                g.fillOval(gx - 0.05f, gy - 0.05f, 0.1f, 0.1f, Fill.radial(gx, gy, 0.05f, Col.argb((255 * a).toInt(), 255, 255, 255), Col.argb(0, 255, 255, 255)))
             }
+            g.setAdditive(false)
         }
     }
 
@@ -1696,7 +1934,12 @@ class Renderer {
             Ev.JUMP -> particles.dust(x, y, 7, 1.2f)
             Ev.LAND -> { particles.dust(x, y, 6, 1.8f, -1f); particles.dust(x, y, 6, 1.8f, 1f); if (who in 0..1) vis[who].squash = 0.3f }
             Ev.DIE -> { particles.burst(x, y, 70, 9f, 1.1f, 0.12f, if (who < 0) Pal.LASER else c, 6f); particles.burst(x, y, 30, 4f, 1.4f, 0.2f, Col.WHITE, 0f) }
-            Ev.GEM -> particles.burst(x, y, 30, 5f, 0.7f, 0.08f, c, 0f)
+            Ev.GEM -> {
+                // the stone bursts into light: a flash, glittering shards and sparkles drifting up
+                particles.burst(x, y, 6, 0.3f, 0.25f, 0.45f, Col.alpha(Col.WHITE, 0.8f), 0f)
+                particles.burst(x, y, 34, 5.5f, 0.8f, 0.05f, c, 6f)
+                repeat(18) { particles.add(x + (particles.rnd() - 0.5f) * 0.6f, y + (particles.rnd() - 0.5f) * 0.4f, (particles.rnd() - 0.5f) * 0.6f, -0.6f - particles.rnd(), 1.2f + particles.rnd() * 0.6f, 0.03f, Col.lighten(c, 0.6f), -0.4f) }
+            }
             Ev.SPRING -> particles.burst(x, y - 0.4f, 14, 4f, 0.4f, 0.06f, Col.rgb(0xFF8A5D), 0f)
             Ev.TELEPORT -> particles.burst(x, y, 30, 4f, 0.6f, 0.08f, c, -2f)
             Ev.KEY, Ev.UNLOCK -> particles.burst(x, y, 30, 5f, 0.7f, 0.08f, Pal.GOLD, 0f)
