@@ -51,12 +51,14 @@ object Sfx {
     const val SAVE = 28
     const val RESPAWN = 29
     const val CHAIN = 30
-    const val COUNT = 31
+    const val SHIELD = 31
+    const val COIN = 32
+    const val COUNT = 33
 
     fun isLoop(id: Int) = id == LASER_HUM || id == FAN || id == DRONE
 
     /** Bumped whenever the synthesis changes so cached WAVs are regenerated. */
-    const val VERSION = 5
+    const val VERSION = 6
     const val RATE = 44100
 
     fun forEvent(ev: Int): Int = when (ev) {
@@ -64,7 +66,7 @@ object Sfx {
         Ev.PLATE -> PLATE; Ev.SPRING -> SPRING; Ev.TELEPORT -> TELEPORT; Ev.KEY -> KEY
         Ev.UNLOCK -> UNLOCK; Ev.CRUMBLE -> CRUMBLE; Ev.WIN -> WIN; Ev.BUTTON -> BUTTON; Ev.DOOR -> DOOR
         Ev.BEEP -> BEEP; Ev.BOOM -> BOOM
-        Ev.SAVE -> SAVE; Ev.RESPAWN -> RESPAWN; Ev.CHAIN -> CHAIN
+        Ev.SAVE -> SAVE; Ev.RESPAWN -> RESPAWN; Ev.CHAIN -> CHAIN; Ev.SHIELD -> SHIELD
         Ev.TRAP -> LEVER; Ev.CRACK -> CRUMBLE; Ev.SHATTER -> CRUMBLE
         else -> -1
     }
@@ -422,6 +424,16 @@ object Sfx {
             }
             mode(it, 0f, 180f, 0.15f, 0.5f); burst(it, 0f, 0.05f, LP, 600f, 0.8f, 60f, 0.5f, 59)
         }.let { finish(it, 0.5f, 0.2f, 0.6f) }
+        SHIELD -> buf(1.2f).also {
+            // a crystal shell shattering: bright glassy partials and a burst of shards
+            for ((i, f) in floatArrayOf(2637f, 3520f, 4186f, 5274f).withIndex()) mode(it, i * 0.012f, f, 0.5f, 0.25f)
+            val r = Random(60)
+            for (k in 0 until 30) { val t = 0.25f * r.nextFloat(); mode(it, t, 3000f + 6000f * r.nextFloat(), 0.08f, 0.08f) }
+            burst(it, 0f, 0.15f, HP, 3000f, 0.7f, 20f, 0.4f, 61)
+            mode(it, 0f, 300f, 0.3f, 0.3f)
+        }.let { finish(it, 0.55f, 0.3f, 0.8f) }
+        COIN -> buf(0.8f).also { mode(it, 0f, 1975f, 0.5f, 0.4f); mode(it, 0.06f, 2637f, 0.6f, 0.35f); mode(it, 0.06f, 2637f * 2.76f, 0.2f, 0.08f) }
+            .let { finish(it, 0.4f, 0.25f, 0.6f) }
         DRIP -> buf(1.2f).also {
             // a water drop hitting a puddle: a tiny tick and a rising "plink" in a big cave
             burst(it, 0f, 0.004f, HP, 3000f, 0.7f, 800f, 0.3f, 56)

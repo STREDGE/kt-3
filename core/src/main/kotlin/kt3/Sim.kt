@@ -61,9 +61,10 @@ object Ev {
     const val TRAP = 20      // spikes shot out of a floor grate
     const val CRACK = 21     // a stalactite broke loose
     const val SHATTER = 22   // ... and smashed into the floor
+    const val SHIELD = 23    // a shield took a fatal blow
 
     /** Events that only the authoritative simulation reports. */
-    fun authoritative(t: Int) = t == DIE || t == GEM || t == WIN || t == KEY || t == UNLOCK || t == TELEPORT || t == SAVE || t == RESPAWN
+    fun authoritative(t: Int) = t == DIE || t == GEM || t == WIN || t == KEY || t == UNLOCK || t == TELEPORT || t == SAVE || t == RESPAWN || t == SHIELD
 }
 
 object Cause {
@@ -94,7 +95,20 @@ object Diff {
     fun timeLimit(d: Int, par: Int) = 0 // no time limit on any difficulty
 }
 
-class Sim(val level: Level, val diff: Int = Diff.HARD) {
+/** What each player bought in the shop for this level. */
+class Perks {
+    val shield = IntArray(2)          // hits absorbed
+    val jump = BooleanArray(2)        // springier legs
+    val run = BooleanArray(2)         // lighter step
+    var chain = 0                     // extra chain links (tiles)
+    fun write(o: java.io.DataOutput) { for (p in 0..1) { o.writeByte(shield[p]); o.writeBoolean(jump[p]); o.writeBoolean(run[p]) }; o.writeByte(chain) }
+    fun read(i: java.io.DataInput) { for (p in 0..1) { shield[p] = i.readByte().toInt(); jump[p] = i.readBoolean(); run[p] = i.readBoolean() }; chain = i.readByte().toInt() }
+    fun copyFrom(o: Perks) { o.shield.copyInto(shield); o.jump.copyInto(jump); o.run.copyInto(run); chain = o.chain }
+    fun clear() { shield.fill(0); jump.fill(false); run.fill(false); chain = 0 }
+    fun any() = shield.any { it > 0 } || jump.any { it } || run.any { it } || chain > 0
+}
+
+class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks()) {
     val timeLimitTicks = Diff.timeLimit(diff, level.par) * 60
     val dark get() = level.dark || diff == Diff.NIGHTMARE
 
@@ -182,6 +196,11 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
     val mineT = IntArray(level.mines.size) // 0 idle, >0 fuse ticks left, -1 exploded
     /** Checkpoint flags touched so far (bit per flag). */
     var cpFlags = 0L
+    /** Shields left and the brief grace after one breaks. */
+    val shieldLeft = IntArray(2)
+    val invuln = IntArray(2)
+    /** The chain's length with any shop upgrade. */
+    val chainLen get() = level.tether + perks.chain
     /** Pop-up traps: 0 waiting, >0 ticks since triggered. */
     val trapT = IntArray(level.traps.size)
     /** Stalactites: 0 hanging, >0 shaking, -1 falling, < -1 broken (counts up back to 0). */
@@ -217,6 +236,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
         buttonT.fill(0); recvHit.fill(false); laserLen.fill(0f); keyState.fill(-1); locksOpen = 0; crumbleT.fill(0); plateDown.fill(false); mineT.fill(0)
         cpFlags = 0L; checkpoint = null; cpWant = false; chainTaut = false
         trapT.fill(0); fallState.fill(0); fallV.fill(0f); level.fallers.forEachIndexed { i, f -> fallY[i] = f.y }
+        perks.shield.copyInto(shieldLeft); invuln.fill(0)
         events.clear()
     }
 
@@ -243,6 +263,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
         for (v in plateDown) o.writeBoolean(v)
         for (v in mineT) o.writeShort(v)
         o.writeLong(cpFlags)
+        for (p in 0..1) { o.writeByte(shieldLeft[p]); o.writeShort(invuln[p]) }
         for (v in trapT) o.writeShort(v)
         for (k in fallState.indices) { o.writeShort(fallState[k]); o.writeFloat(fallY[k]); o.writeFloat(fallV[k]) }
         o.flush()
@@ -270,6 +291,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
         for (k in plateDown.indices) plateDown[k] = i.readBoolean()
         for (k in mineT.indices) mineT[k] = i.readShort().toInt()
         cpFlags = i.readLong()
+        for (p in 0..1) { shieldLeft[p] = i.readByte().toInt(); invuln[p] = i.readShort().toInt() }
         for (k in trapT.indices) trapT[k] = i.readShort().toInt()
         for (k in fallState.indices) { fallState[k] = i.readShort().toInt(); fallY[k] = i.readFloat(); fallV[k] = i.readFloat() }
     }
@@ -516,7 +538,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
     private fun chain() {
         val ax = px[0] + Phys.PW / 2; val ay = py[0] + Phys.PH / 2
         val bx2 = px[1] + Phys.PW / 2; val by2 = py[1] + Phys.PH / 2
-        val len = level.tether
+        val len = chainLen
         // the chain runs straight, or bends over one rock edge like a rope over a pulley
         var cx = bx2; var cy = by2
         val bent = !clearLine(ax, ay, bx2, by2) && findCorner(ax, ay, bx2, by2, cornerTmp)
@@ -714,7 +736,8 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
         if (dir != 0) pface[p] = dir
 
         // horizontal
-        val target = dir * Phys.RUN
+        if (invuln[p] > 0) invuln[p]--
+        val target = dir * Phys.RUN * (if (perks.run[p]) 1.12f else 1f)
         val onIce = grounded && groundTile(pground[p]) == T.ICE
         val acc = (if (onIce) Phys.ACC_GROUND * 0.09f else if (grounded) Phys.ACC_GROUND else Phys.ACC_AIR) * Phys.DT
         pvx[p] = if (pvx[p] < target) min(target, pvx[p] + acc) else max(target, pvx[p] - acc)
@@ -723,7 +746,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
         if (grounded) pcoyote[p] = Diff.coyote(diff) else if (pcoyote[p] > 0) pcoyote[p]--
         if (jump && !pprevJump[p]) pbuf[p] = Diff.buffer(diff) else if (pbuf[p] > 0) pbuf[p]--
         if (pbuf[p] > 0 && pcoyote[p] > 0) {
-            pvy[p] = -Phys.JUMP_V
+            pvy[p] = -Phys.JUMP_V * (if (perks.jump[p]) 1.1f else 1f)
             pbuf[p] = 0; pcoyote[p] = 0
             pground[p] = 0
             emit(Ev.JUMP, px[p] + Phys.PW / 2, py[p] + Phys.PH, p)
@@ -1022,6 +1045,21 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
 
     private fun kill(p: Int, c: Int) {
         if (!authority || phase != PLAY) return
+        if (p in 0..1) {
+            if (invuln[p] > 0) return
+            if (shieldLeft[p] > 0) {
+                // the shield takes the blow: a bounce, a moment of grace, and out of the danger
+                shieldLeft[p]--; invuln[p] = 90
+                emit(Ev.SHIELD, px[p] + Phys.PW / 2, py[p] + Phys.PH / 2, p)
+                when {
+                    py[p] > Level.H - 0.5f -> { px[p] = px[1 - p]; py[p] = py[1 - p] - Phys.PH - 0.05f }
+                    c == Cause.POOL || c == Cause.VOID -> { py[p] -= 0.7f; pvy[p] = -12f }
+                    else -> { pvy[p] = -9f; pvx[p] = -pvx[p] * 0.6f }
+                }
+                pground[p] = 0
+                return
+            }
+        }
         phase = DEAD; phaseT = 0; deadWho = p; cause = c
         if (p >= 0) emit(Ev.DIE, px[p] + Phys.PW / 2, py[p] + Phys.PH / 2, p)
         else emit(Ev.DIE, (px[0] + px[1]) / 2 + Phys.PW / 2, (py[0] + py[1]) / 2, -1)
@@ -1165,7 +1203,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
     fun tetherTension(): Float {
         if (level.tether <= 0f) return 0f
         val dx = (px[0] - px[1]); val dy = (py[0] - py[1])
-        return (sqrt(dx * dx + dy * dy) / level.tether).coerceIn(0f, 1f)
+        return (sqrt(dx * dx + dy * dy) / chainLen).coerceIn(0f, 1f)
     }
 
     fun gemCount(): Int = java.lang.Long.bitCount(gems)

@@ -101,4 +101,20 @@ class TrapsTest {
         repeat(70) { sim.step(In.RIGHT, 0) }
         assertTrue(sim.py[0] < 10f, "Ion was thrown up to the hidden pad: y=${sim.py[0]}")
     }
+
+    @Test
+    fun shieldTakesOneBlow() {
+        val l = room(rows("################################", mapOf(15 to "#.PQ...^^^^...............A.B..#")))
+        val perks = Perks().also { it.shield[0] = 1 }
+        val sim = Sim(l, Diff.HARD, perks)
+        var died = false
+        repeat(50) { sim.step(In.RIGHT, 0); if (sim.phase == Sim.DEAD) died = true }
+        assertTrue(!died, "the shield saved Ion from the spikes")
+        assertEquals(0, sim.shieldLeft[0])
+        // standing on the spikes once the grace is over is fatal: no second shield
+        var died2 = false
+        repeat(100) { sim.step(0, 0) }    // the shield bounced Ion back off the spikes; wait out the grace
+        repeat(150) { if (!died2) { sim.step(In.RIGHT, 0); if (sim.phase == Sim.DEAD) died2 = true } }
+        assertTrue(died2, "without a shield the next spikes are fatal")
+    }
 }

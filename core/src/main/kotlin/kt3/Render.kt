@@ -1779,9 +1779,19 @@ class Renderer {
         }
     }
 
+    /** Gems already collected on an earlier run (shown as faint ghosts: they no longer pay). */
+    var ghostGems = 0L
+
     private fun drawGems(g: Gfx, sim: Sim, time: Float) {
         sim.level.gems.forEachIndexed { i, o ->
             if ((sim.gems shr i) and 1L != 0L) return@forEachIndexed
+            if ((ghostGems shr i) and 1L != 0L) {
+                val c = if (o.element == ION) Col.rgb(0x3FA8FF) else Col.rgb(0x2FD26A)
+                val cx = o.x + 0.5f; val cy = o.y + 0.5f + 0.06f * sin(time * 2.2f + i)
+                val f = ((time * 0.55f + i * 0.37f) * GemArt.FRAMES).toInt().mod(GemArt.FRAMES)
+                g.drawImage(GemArt.frames(g, c)[f], cx - 0.33f, cy - 0.31f, 0.66f, 0.66f, 0.28f)
+                return@forEachIndexed
+            }
             val c = if (o.element == ION) Col.rgb(0x3FA8FF) else Col.rgb(0x2FD26A)
             val cx = o.x + 0.5f; val cy = o.y + 0.5f + 0.06f * sin(time * 2.2f + i)
             // light the stone throws around itself
@@ -1834,7 +1844,7 @@ class Renderer {
     private fun drawChain(g: Gfx, sim: Sim, time: Float) {
         val ax = ipx(sim, 0) + Phys.PW / 2; val ay = ipy(sim, 0) + Phys.PH * 0.5f
         val bx = ipx(sim, 1) + Phys.PW / 2; val by = ipy(sim, 1) + Phys.PH * 0.5f
-        val len = sim.level.tether
+        val len = sim.chainLen
         val cx = sim.chainCorner[0]; val cy = sim.chainCorner[1]
         if (!cx.isNaN()) {
             val l1 = sqrt((cx - ax) * (cx - ax) + (cy - ay) * (cy - ay)); val l2 = sqrt((bx - cx) * (bx - cx) + (by - cy) * (by - cy))
@@ -1846,31 +1856,38 @@ class Renderer {
         for ((sx0, sy0) in arrayOf(ax to ay, bx to by)) g.fillOval(sx0 - 0.05f, sy0 - 0.05f, 0.1f, 0.1f, Fill.radial(sx0 - 0.02f, sy0 - 0.02f, 0.06f, Col.rgb(0xD8DEE8), Col.rgb(0x3A3E46)))
     }
 
+    private val linkImg = arrayOfNulls<GImage>(2)
+    private val chainPx = FloatArray(84); private val chainPy = FloatArray(84)
+
     private fun chainSeg(g: Gfx, ax: Float, ay: Float, bx: Float, by: Float, len: Float, time: Float, first: Int) {
         val dx = bx - ax; val dy = by - ay
         val d = sqrt(dx * dx + dy * dy).coerceAtLeast(0.01f)
         val sag = sqrt(max(0f, len * len - d * d)) * 0.5f
-        val n = (len / 0.14f).toInt().coerceIn(2, 80)
-        var px0 = ax; var py0 = ay
-        for (i in 1..n) {
+        val n = (len / 0.2f).toInt().coerceIn(2, 80)
+        for (i in 0..n) {
             val t = i / n.toFloat()
             // slack chain lies on the ground instead of sinking through it
-            val x = ax + dx * t; val y = min(ay + dy * t + sag * 4f * t * (1f - t) + sin(time * 2f + t * 6f) * 0.015f * (sag / len), max(ay, by) + Phys.PH * 0.47f)
-            val mx = (px0 + x) / 2; val my = (py0 + y) / 2
-            val ang = kotlin.math.atan2(y - py0, x - px0)
-            g.save(); g.translate(mx, my); g.rotate(ang)
-            val ll = sqrt((x - px0) * (x - px0) + (y - py0) * (y - py0)) * 0.75f + 0.04f
-            if ((i + first) % 2 == 0) {
-                // a link seen face-on: an open steel ring
-                g.strokeOval(-ll, -0.045f, ll * 2, 0.09f, 0.026f, Col.rgb(0x3A3E46))
-                g.strokeOval(-ll, -0.045f, ll * 2, 0.09f, 0.012f, Col.rgb(0xB8C0CC))
-                g.line(-ll * 0.6f, -0.04f, ll * 0.2f, -0.042f, 0.008f, Col.argb(200, 255, 255, 255))
-            } else {
-                // a link seen edge-on: a thick bar
-                g.fillRoundRect(-ll, -0.016f, ll * 2, 0.032f, 0.016f, Fill.linear(0f, -0.016f, Col.rgb(0xC8D0DA), 0f, 0.016f, Col.rgb(0x2A2E36)))
-            }
+            chainPx[i] = ax + dx * t
+            chainPy[i] = min(ay + dy * t + sag * 4f * t * (1f - t) + sin(time * 2f + t * 6f) * 0.015f * (sag / len), max(ay, by) + Phys.PH * 0.47f)
+        }
+        // a soft shadow under the chain
+        for (i in 0 until n) g.line(chainPx[i] + 0.03f, chainPy[i] + 0.05f, chainPx[i + 1] + 0.03f, chainPy[i + 1] + 0.05f, 0.06f, Col.argb(60, 0, 0, 0))
+        // edge-on links first, the open rings over them: each ring threads its neighbours
+        for (pass in 0..1) for (i in 1..n) {
+            if (((i + first) % 2 == 0) != (pass == 1)) continue
+            val x0 = chainPx[i - 1]; val y0 = chainPy[i - 1]; val x1 = chainPx[i]; val y1 = chainPy[i]
+            val mx = (x0 + x1) / 2; val my = (y0 + y1) / 2
+            val ang = kotlin.math.atan2(y1 - y0, x1 - x0)
+            val seg = sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0))
+            val face = (i + first) % 2 == 0
+            val k = if (face) 0 else 1
+            val b = CharArt.chainLink(face)
+            val img = linkImg[k] ?: g.imageFromPixels(b.w, b.h, b.px).also { linkImg[k] = it }
+            // each link reaches a little into its neighbours, so they interlock
+            val scl = (seg / 0.2f).coerceIn(0.7f, 1.3f)
+            g.save(); g.translate(mx, my); g.rotate(ang); g.scale(scl, 1f)
+            g.drawImage(img, b.left, b.top, b.w / b.ppt.toFloat(), b.h / b.ppt.toFloat())
             g.restore()
-            px0 = x; py0 = y
         }
     }
 
@@ -1932,6 +1949,15 @@ class Renderer {
             val sqx = if (rig.creature) 1f + v.squash - stretch * 0.6f else 1f - stretch * 0.6f
             val sqy = if (rig.creature) 1f - v.squash + stretch else 1f + stretch
             drawCharacter(g, p, v.rx + Phys.PW / 2, v.ry + Phys.PH, sqx, sqy, sim.pface[p], sim.pvx[p], v.walk, time, p, pose = v.pose, faceF = v.faceAnim)
+            // a shield shimmers around its owner; after it breaks, a short flicker of grace
+            if (sim.shieldLeft[p] > 0 || sim.invuln[p] > 0) {
+                val cx = v.rx + Phys.PW / 2; val cy = v.ry + Phys.PH * 0.5f
+                val k = if (sim.invuln[p] > 0) (if ((sim.invuln[p] / 5) % 2 == 0) 0.8f else 0.2f) else 0.35f + 0.1f * sin(time * 3f)
+                g.setAdditive(true)
+                g.fillOval(cx - 0.62f, cy - 0.68f, 1.24f, 1.36f, Fill.radial(cx, cy, 0.68f, Col.argb(0, 150, 220, 255), Col.argb((90 * k).toInt(), 150, 220, 255)))
+                g.strokeOval(cx - 0.6f, cy - 0.66f, 1.2f, 1.32f, 0.025f, Col.argb((200 * k).toInt(), 200, 240, 255))
+                g.setAdditive(false)
+            }
             if (sim.ppush[p]) {
                 if (particles.rnd() < 0.3f) particles.add(v.rx + Phys.PW / 2 - sim.pface[p] * 0.3f, v.ry + Phys.PH, -sim.pface[p] * 0.5f, -0.4f, 0.4f, 0.05f, Col.alpha(Col.WHITE, 0.5f))
             }
@@ -2204,6 +2230,7 @@ class Renderer {
             Ev.JUMP -> particles.dust(x, y, 7, 1.2f)
             Ev.LAND -> { particles.dust(x, y, 6, 1.8f, -1f); particles.dust(x, y, 6, 1.8f, 1f); if (who in 0..1) vis[who].squash = 0.3f }
             Ev.DIE -> { particles.burst(x, y, 70, 9f, 1.1f, 0.12f, if (who < 0) Pal.LASER else c, 6f); particles.burst(x, y, 30, 4f, 1.4f, 0.2f, Col.WHITE, 0f) }
+            Ev.SHIELD -> { particles.burst(x, y, 40, 5f, 0.6f, 0.05f, Col.rgb(0xBFE8FF), 4f); particles.burst(x, y, 8, 0.4f, 0.35f, 0.4f, Col.alpha(Col.WHITE, 0.7f), 0f) }
             Ev.TRAP -> particles.burst(x, y, 6, 2f, 0.3f, 0.04f, Col.rgb(0xFFE0B0), 6f)
             Ev.CRACK -> particles.dust(x, y, 4, 0.3f)
             Ev.SHATTER -> { particles.burst(x, y, 24, 4f, 0.7f, 0.06f, Col.rgb(0x9A98A6), 14f); particles.dust(x, y, 10, 1.6f); shake = max(shake, 0.4f) }

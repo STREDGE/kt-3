@@ -439,6 +439,41 @@ object CharArt {
         s.rough = 0.1f; s.spec = 1f
     }
 
+    // ================================================================== chain links
+    private val linkCache = HashMap<Boolean, Baked>()
+
+    /** One forged steel link, face-on (an open oval ring) or edge-on (a thick bar), shaded like the characters. */
+    fun chainLink(face: Boolean): Baked = synchronized(linkCache) {
+        linkCache.getOrPut(face) {
+            val steel = Mat { s, x, y, u, v, w ->
+                s.set(0x8E96A2); s.mix(0xD8DEE8, w * 0.25f)
+                s.mul(0.88f + 0.2f * fbm(x * 90f, y * 90f, 171))
+                // pitting, rust in the crevices and a worn bright band where links rub
+                val rust = fbm(x * 40f + 3f, y * 40f, 172)
+                if (rust > 0.7f) { val k = sm(0.7f, 0.8f, rust); s.mix(0x7A4424, k * 0.7f); s.metal = 0.9f - k * 0.7f; s.rough = 0.3f + k * 0.5f } else { s.metal = 0.9f; s.rough = 0.26f }
+                s.bump = 0.0004f * fbm(x * 200f, y * 200f, 173)
+                s.spec = 1f
+            }
+            val r = 0.03f
+            val prims = ArrayList<Prim>()
+            if (face) {
+                val hx = 0.055f; val hy = 0.05f
+                prims += cap(-hx, -hy, hx, -hy, r, r, 0f, steel)
+                prims += cap(-hx, hy, hx, hy, r, r, 0f, steel)
+                for (side in arrayOf(-1f, 1f)) {
+                    val n = 6
+                    for (k in 0 until n) {
+                        val a0 = (-PI / 2 + PI * k / n).toFloat(); val a1 = (-PI / 2 + PI * (k + 1) / n).toFloat()
+                        prims += cap(side * (hx + cos(a0) * hy), sin(a0) * hy, side * (hx + cos(a1) * hy), sin(a1) * hy, r, r, 0f, steel)
+                    }
+                }
+            } else {
+                prims += cap(-0.105f, 0f, 0.105f, 0f, r * 1.05f, r * 1.05f, 0f, steel)
+            }
+            bake(prims, 640, 0xB8C8E0)
+        }
+    }
+
     // ================================================================== the original creatures (cute, plush, squishable)
 
     // anchors: topper x, y; near arm x, y; far arm x; near foot x; far foot x; body lift

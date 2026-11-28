@@ -65,18 +65,29 @@ class Session(val mode: Int, val conn: Connection?, var hostRole: Int = ION, var
     fun requestRole(role: Int) { send(msg(Proto.ROLE) { writeByte(role) }) }
     fun sendSkin(role: Int, skin: Int) { skins[role] = skin; send(msg(Proto.SKIN) { writeByte(role); writeByte(skin) }) }
 
+    /** Shop purchases for the next level (both players). */
+    val perks = Perks()
+    /** Client: the host sent us to the shop before this level (-1 none). */
+    var shopRequested = -1
+    /** Host: the client has finished shopping. */
+    var remoteReady = false
+
     fun startLevel(index: Int) {
         levelIndex = index
-        sim = Sim(Levels.all[index], diff).also { it.authority = mode != CLIENT }
+        sim = Sim(Levels.all[index], diff, Perks().also { it.copyFrom(perks) }).also { it.authority = mode != CLIENT }
         clientQueue.clear(); clientBits = 0; ackSeq = 0; seq = 0; pendingSnap = null; hostBits = 0
         deaths = 0
-        if (mode == HOST) send(msg(Proto.START) { writeInt(index); writeByte(hostRole); writeByte(diff); writeByte(skins[0]); writeByte(skins[1]) })
+        if (mode == HOST) send(msg(Proto.START) { writeInt(index); writeByte(hostRole); writeByte(diff); writeByte(skins[0]); writeByte(skins[1]); perks.write(this) })
+        perks.clear(); remoteReady = false
     }
+
+    fun sendShop(index: Int) { remoteReady = false; send(msg(Proto.SHOP) { writeInt(index) }) }
+    fun sendPerks(role: Int, mine: Perks) { send(msg(Proto.PERKS) { writeByte(role); writeByte(mine.shield[role]); writeBoolean(mine.jump[role]); writeBoolean(mine.run[role]); writeByte(mine.chain) }) }
 
     fun restartLevel() {
         when (mode) {
             CLIENT -> send(msg(Proto.RESTART))
-            else -> { sim?.reset(); if (mode == HOST) send(msg(Proto.START) { writeInt(levelIndex); writeByte(hostRole); writeByte(diff); writeByte(skins[0]); writeByte(skins[1]) }) }
+            else -> { sim?.reset(); if (mode == HOST) send(msg(Proto.START) { writeInt(levelIndex); writeByte(hostRole); writeByte(diff); writeByte(skins[0]); writeByte(skins[1]); (sim?.perks ?: Perks()).write(this) }) }
         }
     }
 
@@ -101,6 +112,7 @@ class Session(val mode: Int, val conn: Connection?, var hostRole: Int = ION, var
                 Proto.SKIN -> { val role = r.readByte().toInt(); val sk = r.readByte().toInt(); if (role in 0..1) skins[role] = sk.coerceIn(0, Skins.COUNT - 1); lobbyChanged = true }
                 Proto.START -> {
                     val idx = r.readInt(); hostRole = r.readByte().toInt(); diff = r.readByte().toInt(); skins[0] = r.readByte().toInt(); skins[1] = r.readByte().toInt()
+                    perks.read(r)
                     if (mode == CLIENT) { startRequested = idx }
                 }
                 Proto.INPUT -> if (mode == HOST) {
@@ -124,6 +136,13 @@ class Session(val mode: Int, val conn: Connection?, var hostRole: Int = ION, var
                 Proto.MARK -> marks.add(floatArrayOf(r.readFloat(), r.readFloat(), r.readByte().toFloat()))
                 Proto.RESTART -> if (mode == HOST) restartLevel()
                 Proto.TO_LOBBY -> toLobby = true
+                Proto.SHOP -> if (mode == CLIENT) shopRequested = r.readInt()
+                Proto.PERKS -> if (mode == HOST) {
+                    val role = r.readByte().toInt().coerceIn(0, 1)
+                    perks.shield[role] = r.readByte().toInt(); perks.jump[role] = r.readBoolean(); perks.run[role] = r.readBoolean()
+                    perks.chain = maxOf(perks.chain, r.readByte().toInt())
+                    remoteReady = true
+                }
                 Proto.PROGRESS -> remoteProgress = r.readInt()
                 Proto.BYE -> { disconnectReason = "Напарник вышел из игры"; c.close() }
             }

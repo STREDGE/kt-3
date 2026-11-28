@@ -76,5 +76,10 @@ class UiShotsTest {
         shot(app, "game_tether", frames = 240)
         app.back()
         shot(app, "pause", frames = 2)
+        // the shop before a chained level, with some gems in both purses
+        p.prefs["wallet0"] = "7"; p.prefs["wallet1"] = "4"
+        app.wallet[0] = 7; app.wallet[1] = 4
+        val o = App::class.java.getDeclaredMethod("openShop", Int::class.java); o.isAccessible = true; o.invoke(app, 31)
+        shot(app, "shop", frames = 3)
     }
 }

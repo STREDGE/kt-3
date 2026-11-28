@@ -28,7 +28,7 @@ private class Hit(val x: Float, val y: Float, val w: Float, val h: Float, val ac
 
 /** The whole game UI: menus, network screens, lobby, level select and gameplay. */
 class App(val platform: Platform) {
-    enum class Screen { MAIN, NETWORK, HOSTING, CONNECTING, LOBBY, LEVELS, GAME, SETTINGS, CHARS, CONTROLS }
+    enum class Screen { MAIN, NETWORK, HOSTING, CONNECTING, LOBBY, LEVELS, GAME, SETTINGS, CHARS, CONTROLS, SHOP }
 
     var screen = Screen.MAIN
     private var time = 0f
@@ -68,6 +68,19 @@ class App(val platform: Platform) {
     var unlocked2 = ((platform.prefGet("unlocked2") ?: "30").toIntOrNull() ?: 30).coerceIn(30, 59)
     val stars = IntArray(60) { (platform.prefGet("stars$it") ?: "0").toIntOrNull() ?: 0 }
     val bestTime = IntArray(60) { (platform.prefGet("time$it") ?: "0").toIntOrNull() ?: 0 }
+    // ------------------------------------------------------------------ gems as currency
+    /** Each character's own purse: Ion keeps the blue gems, Spore the green ones. */
+    val wallet = IntArray(2) { (platform.prefGet("wallet$it") ?: "0").toIntOrNull() ?: 0 }
+    private fun gemOwned(level: Int, i: Int) = platform.prefGet("gem${level}_$i") == "1"
+    private var lastGems = 0L
+    private val earned = IntArray(2)
+    private fun addToWallet(who: Int, n: Int) { wallet[who] = (wallet[who] + n).coerceAtLeast(0); platform.prefPut("wallet$who", "${wallet[who]}") }
+
+    /** The shop before the next level. */
+    private var shopNext = -1
+    private val shopPerks = Perks()
+    private val shopReady = BooleanArray(2)
+
     /** Level select page: 0 = chapter 1, 1 = chapter 2. */
     private var chapter = 0
 
@@ -261,6 +274,23 @@ class App(val platform: Platform) {
         loopTarget[2] = best
     }
 
+    /** Newly picked gems pay into their owner's purse — but only the first time ever. */
+    private fun payForGems(s: Session, sim: Sim) {
+        val fresh = sim.gems and lastGems.inv()
+        lastGems = sim.gems
+        if (fresh == 0L) return
+        sim.level.gems.forEachIndexed { i, o ->
+            if ((fresh shr i) and 1L == 0L) return@forEachIndexed
+            if (gemOwned(sim.level.index, i)) return@forEachIndexed
+            platform.prefPut("gem${sim.level.index}_$i", "1")
+            val who = o.element.coerceIn(0, 1)
+            if (s.mode == Session.LOCAL || who == s.localIdx) {
+                addToWallet(who, 1); earned[who]++
+                sfx(Sfx.COIN, 0.7f)
+            }
+        }
+    }
+
     private fun dripSounds() {
         val sim = session?.sim ?: return
         val fl = renderer.flora ?: return
@@ -319,6 +349,9 @@ class App(val platform: Platform) {
             val idx = s.startRequested; s.startRequested = -1
             beginLevel(idx)
         }
+        if (s.mode == Session.CLIENT && s.shopRequested >= 0) { openShop(s.shopRequested); s.shopRequested = -1 }
+        // host: both have shopped — off we go
+        if (s.mode == Session.HOST && screen == Screen.SHOP && shopReady[s.localIdx] && s.remoteReady) startFromShop()
         if (s.toLobby) { s.toLobby = false; if (s.mode == Session.CLIENT) { screen = Screen.LOBBY; s.sim = null } }
         for (m in s.marks) { renderer.pings.add(Ping(m[0], m[1], m[2].toInt())); sfx(Sfx.PING, 0.7f) }
         s.marks.clear()
@@ -347,6 +380,7 @@ class App(val platform: Platform) {
         }
         ambientSounds(s, sim)
         environmentSounds(sim)
+        payForGems(s, sim)
         if (sim.phase == Sim.DEAD && lastPhase != Sim.DEAD) deathFlash = 1f
         if (sim.phase == Sim.WIN && lastPhase != Sim.WIN) onWin(sim)
         lastPhase = sim.phase
@@ -763,6 +797,7 @@ class App(val platform: Platform) {
             Screen.NETWORK, Screen.SETTINGS -> screen = Screen.MAIN
             Screen.CHARS -> screen = Screen.LEVELS
             Screen.CONTROLS -> { saveControls(); screen = Screen.SETTINGS }
+            Screen.SHOP -> {}
             Screen.HOSTING, Screen.CONNECTING -> leaveSession()
             Screen.LOBBY -> leaveSession()
             Screen.LEVELS -> screen = if (session?.mode == Session.LOCAL) Screen.MAIN else Screen.LOBBY
@@ -857,6 +892,10 @@ class App(val platform: Platform) {
     private fun beginLevel(idx: Int) {
         val s = session ?: return
         s.startLevel(idx)
+        lastGems = 0L; earned.fill(0)
+        var ghosts = 0L
+        Levels.all[idx].gems.indices.forEach { i -> if (gemOwned(idx, i)) ghosts = ghosts or (1L shl i) }
+        renderer.ghostGems = ghosts
         renderer.resetVisuals()
         lobbyLevel = idx
         hintT = 8f
@@ -926,6 +965,7 @@ class App(val platform: Platform) {
             Screen.SETTINGS -> drawSettings(g)
             Screen.CHARS -> drawChars(g)
             Screen.CONTROLS -> drawControlsEditor(g)
+            Screen.SHOP -> drawShop(g)
         }
         if (showFps) {
             val st = platform.graphicsStatus()
@@ -1266,22 +1306,25 @@ class App(val platform: Platform) {
         val h = g.height; val w = g.width
         val s = session
         title(g, "Выбор уровня", h * 0.075f, h * 0.055f)
-        // chapter tabs
-        val tw = h * 0.62f; val th0 = h * 0.06f
-        for (ch in 0..1) {
-            val tx = w / 2 + (ch - 1) * (tw + h * 0.02f) + h * 0.01f
+        // chapter tabs; the third one is still being written
+        val tw = h * 0.5f; val th0 = h * 0.06f
+        for (ch in 0..2) {
+            val tx = w / 2 + (ch - 1.5f) * (tw + h * 0.02f) + h * 0.01f
             val sel = chapter == ch
-            button(g, tx, h * 0.095f, tw, th0, if (ch == 0) "Глава 1 · Связь" else "Глава 2 · Скованные", if (sel) Col.rgb(if (ch == 0) 0x3A6AD8 else 0x8A5AD8) else Col.rgb(0x2A3050), small = true) {
-                chapter = ch; platform.prefPut("chapter", "$ch")
+            val label = when (ch) { 0 -> "Глава 1 · Связь"; 1 -> "Глава 2 · Скованные"; else -> "Глава 3 · Тьма" }
+            val col = if (ch == 2) Col.rgb(0x22242E) else if (sel) Col.rgb(if (ch == 0) 0x3A6AD8 else 0x8A5AD8) else Col.rgb(0x2A3050)
+            button(g, tx, h * 0.095f, tw, th0, label, col, small = true) {
+                if (ch == 2) toastMsg("Глава 3 «Тьма» — продолжение следует…") else { chapter = ch; platform.prefPut("chapter", "$ch") }
             }
+            if (ch == 2) g.text("продолжение следует", tx + tw / 2, h * 0.095f + th0 + h * 0.022f, h * 0.02f, Col.argb(170, 200, 200, 230), 1)
         }
         val cols = 6; val rows = 5
-        val gw = min(w * 0.8f, h * 1.0f)
+        val gw = min(w * 0.8f, h * 0.96f)
         val cell = gw / cols
         val gh = cell * rows * 0.78f
-        val gx = w / 2 - gw / 2; val gy = h * 0.18f
+        val gx = w / 2 - gw / 2; val gy = h * 0.2f
         val maxU = maxUnlocked()
-        val worlds = arrayOf("Пещеры", "Кузня", "Лаборатория", "Сад", "Тьма")
+        val worlds = arrayOf("Пещеры", "Кузня", "Лаборатория", "Сад", "Обсидиан")
         for (k in 0 until 30) {
             val i = chapter * 30 + k
             val cx = gx + (k % cols) * cell; val cy = gy + (k / cols) * cell * 0.78f
@@ -1324,6 +1367,113 @@ class App(val platform: Platform) {
         button(g, w / 2 - h * 0.78f, gy + gh + bh * 0.4f, h * 0.5f, bh, "Назад", Col.rgb(0x505A80)) {
             screen = if (session?.mode == Session.LOCAL) { session = null; Screen.MAIN } else Screen.LOBBY
         }
+    }
+
+    // ------------------------------------------------------------------ shop
+    private class Item(val name: String, val about: String, val cost: Int)
+    private val items = arrayOf(
+        Item("Щит", "Спасёт от одной гибели", 3),
+        Item("Пружинные лапки", "Прыжок выше на 10%", 2),
+        Item("Лёгкий шаг", "Бег быстрее на 12%", 2),
+        Item("Длинная цепь", "+1 звено цепи для обоих", 4),
+    )
+
+    private fun owned(who: Int, k: Int) = when (k) { 0 -> shopPerks.shield[who]; 1 -> if (shopPerks.jump[who]) 1 else 0; 2 -> if (shopPerks.run[who]) 1 else 0; else -> if (shopPerks.chain > 0) 1 else 0 }
+    private fun maxOf(k: Int) = if (k == 0) 2 else 1
+
+    private fun openShop(next: Int) {
+        shopNext = next; shopPerks.clear(); shopReady.fill(false)
+        session?.perks?.clear()
+        screen = Screen.SHOP
+    }
+
+    private fun buy(who: Int, k: Int) {
+        val it = items[k]
+        if (owned(who, k) >= maxOf(k) || wallet[who] < it.cost) return
+        addToWallet(who, -it.cost)
+        when (k) { 0 -> shopPerks.shield[who]++; 1 -> shopPerks.jump[who] = true; 2 -> shopPerks.run[who] = true; else -> shopPerks.chain = 1 }
+        sfx(Sfx.COIN, 0.6f, 0.8f)
+    }
+
+    private fun refund(who: Int, k: Int) {
+        if (owned(who, k) <= 0) return
+        if (k == 3 && shopChainBuyer != who) return
+        addToWallet(who, items[k].cost)
+        when (k) { 0 -> shopPerks.shield[who]--; 1 -> shopPerks.jump[who] = false; 2 -> shopPerks.run[who] = false; else -> shopPerks.chain = 0 }
+    }
+    private var shopChainBuyer = -1
+
+    private fun shopDone(who: Int) {
+        val s = session ?: return
+        shopReady[who] = true
+        val mine = if (s.mode == Session.LOCAL) listOf(0, 1) else listOf(s.localIdx)
+        for (p in mine) { s.perks.shield[p] = shopPerks.shield[p]; s.perks.jump[p] = shopPerks.jump[p]; s.perks.run[p] = shopPerks.run[p] }
+        s.perks.chain = maxOf(s.perks.chain, shopPerks.chain)
+        when (s.mode) {
+            Session.LOCAL -> if (shopReady[0] && shopReady[1]) startFromShop()
+            Session.CLIENT -> s.sendPerks(s.localIdx, shopPerks)
+            else -> if (s.remoteReady) startFromShop()
+        }
+    }
+
+    private fun startFromShop() {
+        val n = shopNext
+        if (n < 0) return
+        shopNext = -1
+        beginLevel(n)
+    }
+
+    private fun gemIcon(g: Gfx, cx: Float, cy: Float, r: Float, who: Int) {
+        val c = if (who == ION) Col.rgb(0x3FA8FF) else Col.rgb(0x2FD26A)
+        val xs = floatArrayOf(cx - r, cx - r * 0.5f, cx + r * 0.5f, cx + r, cx)
+        val ys = floatArrayOf(cy - r * 0.2f, cy - r * 0.75f, cy - r * 0.75f, cy - r * 0.2f, cy + r)
+        g.fillPoly(xs, ys, 5, Fill.linear(cx - r, cy - r, Col.lighten(c, 0.5f), cx + r, cy + r, Col.darken(c, 0.3f)))
+        g.strokePoly(xs, ys, 5, true, r * 0.12f, Col.lighten(c, 0.6f))
+    }
+
+    private fun drawShop(g: Gfx) {
+        menuBackground(g)
+        val h = g.height; val w = g.width
+        val s = session ?: run { screen = Screen.MAIN; return }
+        title(g, "Лавка перед уровнем ${shopNext % 30 + 1}", h * 0.09f, h * 0.055f)
+        g.text("Алмазы с новых уровней — валюта. Покупки действуют на следующий уровень.", w / 2, h * 0.15f, h * 0.026f, Col.argb(200, 220, 230, 255), 1)
+        val sides = if (s.mode == Session.LOCAL) listOf(0, 1) else listOf(s.localIdx)
+        val pw = min(w * 0.44f, h * 0.95f); val ph = h * 0.7f
+        val chained = shopNext >= 0 && Levels.all[shopNext].rope
+        for ((n, who) in sides.withIndex()) {
+            val px = if (sides.size == 1) w / 2 - pw / 2 else w / 2 + (n - 1) * (pw + h * 0.04f) + h * 0.02f
+            val py = h * 0.2f
+            val c = if (who == ION) Pal.ION else Pal.SPORE
+            g.fillRoundRect(px, py, pw, ph, pw * 0.05f, Fill.linear(px, py, Col.alpha(Col.darken(c, 0.6f), 0.9f), px, py + ph, Col.argb(225, 10, 12, 24)))
+            g.strokeRoundRect(px, py, pw, ph, pw * 0.05f, 2.5f, Col.alpha(c, 0.8f))
+            g.save(); g.translate(px + pw * 0.14f, py + ph * 0.2f); g.scale(ph * 0.17f, ph * 0.17f)
+            menuRenderer.drawCharacter(g, who, 0f, 0f, 1f, 1f, 1, 0f, 0f, time, who, mySkin[who])
+            g.restore()
+            g.text(Skins.name(who, mySkin[who]), px + pw * 0.28f, py + ph * 0.09f, ph * 0.05f, c, 0, true)
+            gemIcon(g, px + pw * 0.3f, py + ph * 0.155f, ph * 0.025f, who)
+            g.text("${wallet[who]}", px + pw * 0.35f, py + ph * 0.17f, ph * 0.045f, Col.WHITE, 0, true)
+            val rh = ph * 0.13f
+            for (k in items.indices) {
+                val it = items[k]
+                val ry = py + ph * 0.27f + k * rh * 1.08f
+                val have = owned(who, k)
+                val usable = k != 3 || chained
+                val afford = wallet[who] >= it.cost && have < maxOf(k) && usable && !shopReady[who]
+                val bg = if (have > 0) Col.argb(170, 60, 140, 90) else Col.argb(150, 20, 24, 40)
+                g.fillRoundRect(px + pw * 0.05f, ry, pw * 0.9f, rh, rh * 0.2f, Fill.solid(bg))
+                g.text(it.name + (if (have > 1) " ×$have" else ""), px + pw * 0.09f, ry + rh * 0.42f, rh * 0.3f, if (usable) Col.WHITE else Col.argb(120, 255, 255, 255), 0, true)
+                g.text(if (usable) it.about else "только на уровнях с цепью", px + pw * 0.09f, ry + rh * 0.78f, rh * 0.22f, Col.argb(190, 210, 220, 240), 0)
+                gemIcon(g, px + pw * 0.71f, ry + rh * 0.46f, rh * 0.15f, who)
+                g.text("${it.cost}", px + pw * 0.75f, ry + rh * 0.58f, rh * 0.32f, if (afford || have > 0) Col.WHITE else Col.argb(110, 255, 255, 255), 0, true)
+                if (!shopReady[who]) hit(px + pw * 0.05f, ry, pw * 0.9f, rh) {
+                    if (afford) { buy(who, k); if (k == 3) shopChainBuyer = who } else if (have > 0) refund(who, k)
+                }
+            }
+            val bh = h * 0.075f
+            val label = if (shopReady[who]) "Готов!" else "В путь"
+            button(g, px + pw * 0.2f, py + ph - bh * 1.25f, pw * 0.6f, bh, label, if (shopReady[who]) Col.rgb(0x3A4A5A) else Col.rgb(0x2F9E5B), enabled = !shopReady[who]) { shopDone(who) }
+        }
+        if (s.mode != Session.LOCAL && shopReady[s.localIdx]) g.text("Ждём напарника…", w / 2, h * 0.96f, h * 0.03f, Col.WHITE, 1, true)
     }
 
     private fun charCard(g: Gfx, x: Float, y: Float, cw: Float, ch: Float, who: Int, skin: Int, player: String, highlight: Boolean,
@@ -1506,6 +1656,13 @@ class App(val platform: Platform) {
         g.text(if (clean) "Без единой смерти!" else "Звезда за прохождение без смертей", w / 2, py + h * 0.28f, fs, if (clean) Col.rgb(0x8BEA8B) else Col.WHITE, 1)
         g.text("Кристаллы ${sim.gemCount()} из ${lv.gems.size}", w / 2, py + h * 0.33f, fs, if (allGems) Col.rgb(0x8BEA8B) else Col.WHITE, 1)
         g.text("Попыток: ${s.deaths + 1}", w / 2, py + h * 0.38f, fs, Col.WHITE, 1)
+        // what went into the purses
+        for (who in 0..1) {
+            if (s.mode != Session.LOCAL && who != s.localIdx) continue
+            val gx = w / 2 + (if (s.mode == Session.LOCAL) (who - 0.5f) * pw * 0.45f else 0f)
+            gemIcon(g, gx - h * 0.09f, py + h * 0.445f, h * 0.022f, who)
+            g.text("${Skins.name(who, mySkin[who])}: ${wallet[who]}" + (if (earned[who] > 0) "  (+${earned[who]})" else ""), gx - h * 0.06f, py + h * 0.455f, fs * 0.9f, Col.WHITE, 0)
+        }
         val bh = h * 0.08f; val bw = pw * 0.28f
         val by = py + ph - bh * 1.35f
         if (s.mode == Session.CLIENT) {
@@ -1516,7 +1673,7 @@ class App(val platform: Platform) {
             button(g, w / 2 - bw / 2, by, bw, bh, "Ещё раз", Col.rgb(0x6A4BC4)) { beginLevel(lv.index) }
             button(g, w / 2 + bw * 0.55f, by, bw, bh, if (last) "Финал!" else "Дальше", Col.rgb(0x2F9E5B)) {
                 if (last) { screen = if (s.mode == Session.LOCAL) Screen.LEVELS else Screen.LOBBY; if (s.mode == Session.HOST) s.send(msg(Proto.TO_LOBBY)) }
-                else beginLevel(lv.index + 1)
+                else { if (s.mode == Session.HOST) s.sendShop(lv.index + 1); openShop(lv.index + 1) }
             }
             if (last) g.text(if (lv.index < 30) "Глава 1 пройдена! Дальше — Глава 2: «Скованные»." else "Вы прошли обе главы. Цепь не разорвать!", w / 2, py + h * 0.44f, fs, Pal.GOLD, 1, true)
         }
