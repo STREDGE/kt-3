@@ -149,6 +149,14 @@ class Renderer {
     val particles = Particles()
     val pings = ArrayList<Ping>()
     var shake = 0f
+    /** Interpolation factor between the previous and current simulation step (0..1). */
+    var alpha = 1f
+    private fun lerpSnap(a: Float, b: Float) = if (abs(b - a) > 2f) b else a + (b - a) * alpha
+    fun ipx(sim: Sim, p: Int) = lerpSnap(sim.prevPx[p], sim.px[p])
+    fun ipy(sim: Sim, p: Int) = lerpSnap(sim.prevPy[p], sim.py[p])
+    private fun iplatX(sim: Sim, i: Int): Float { val p = sim.level.platforms[i]; return p.x + p.dx * lerpSnap(sim.prevPlatT[i], sim.platT[i]) }
+    private fun iplatY(sim: Sim, i: Int): Float { val p = sim.level.platforms[i]; return p.y + p.dy * lerpSnap(sim.prevPlatT[i], sim.platT[i]) }
+    private fun dt(sim: Sim) = sim.tick - 1 + alpha
     private var shakeT = 0f
     /** Selected look for each team (index into [Skins]). */
     val skins = IntArray(2)
@@ -660,7 +668,7 @@ class Renderer {
             }
         }
         lv.mines.forEachIndexed { i, m -> if (sim.mineT[i] >= 0) light(m.x + 0.5f, m.y + 0.7f, if (sim.mineT[i] > 0) 2.2f else 0.9f) }
-        if (sim.dronesActive) lv.drones.indices.forEach { light(sim.droneX(it), sim.droneY(it), 1.8f) }
+        if (sim.dronesActive) lv.drones.indices.forEach { light(sim.droneX(it, dt(sim)), sim.droneY(it, dt(sim)), 1.8f) }
         for (t in lv.teleports) light(t.x + 0.5f, t.y + 0.6f, 1.6f)
         lv.fans.forEachIndexed { i, f -> if (sim.active(f)) light(f.x + 0.5f, f.y + 0.5f, 1.4f) }
         lv.receivers.forEachIndexed { i, o -> if (sim.recvHit[i]) light(o.x + 0.5f, o.y + 0.5f, 2f) }
@@ -857,6 +865,43 @@ class Renderer {
             if (!T.isPool(lv.tile(cx - 1, cy))) g.fillRect(x - 0.04f, y + 0.3f, 0.08f, 0.7f, Fill.solid(Col.rgb(0x2A2A36)))
             if (!T.isPool(lv.tile(cx + 1, cy))) g.fillRect(x + 0.96f, y + 0.3f, 0.08f, 0.7f, Fill.solid(Col.rgb(0x2A2A36)))
         }
+        // mirror reflections of nearby characters in each pool
+        for (cy in 0 until Level.H) {
+            var cx = 0
+            while (cx < Level.W) {
+                val t = lv.tiles[cy * Level.W + cx]
+                if (!T.isPool(t)) { cx++; continue }
+                var ex = cx
+                while (ex + 1 < Level.W && T.isPool(lv.tiles[cy * Level.W + ex + 1])) ex++
+                val x0 = cx.toFloat(); val x1 = ex + 1f
+                val sy = cy + Phys.POOL_TOP - 0.02f
+                for (p in 0..1) {
+                    if (sim.phase == Sim.DEAD && sim.deadWho == p) continue
+                    val v = vis[p]
+                    if (v.rx.isNaN()) continue
+                    val fx = v.rx + Phys.PW / 2; val feet = v.ry + Phys.PH
+                    val hgt = sy - feet
+                    if (fx < x0 - 0.4f || fx > x1 + 0.4f || hgt < -0.3f || hgt > 3.5f) continue
+                    g.save()
+                    g.clipRect(x0, sy, x1 - x0, cy + 0.95f - sy)
+                    g.translate(0f, 2 * sy); g.scale(1f, -1f)
+                    drawCharacter(g, p, fx, feet, 1f, 1f, sim.pface[p], 0f, 0f, time, p)
+                    g.restore()
+                }
+                val (_, mid, deep) = when (t) {
+                    T.PLASMA -> Triple(Pal.PLASMA_TOP, Pal.PLASMA, Pal.PLASMA_DEEP)
+                    T.GOO -> Triple(Pal.GOO_TOP, Pal.GOO, Pal.GOO_DEEP)
+                    else -> Triple(Pal.VOID_TOP, Pal.VOID, Pal.VOID_DEEP)
+                }
+                // liquid over the reflection, plus a glinting surface line
+                g.fillRect(x0, sy, x1 - x0, cy + 0.95f - sy, Fill.linear(x0, sy, Col.alpha(mid, 0.45f), x0, cy + 0.95f, Col.alpha(deep, 0.85f)))
+                g.setAdditive(true)
+                val gx = x0 + ((time * 0.6f + cy * 0.37f) % 1f) * (x1 - x0)
+                g.line(gx - 0.25f, sy + 0.04f, gx + 0.25f, sy + 0.04f, 0.04f, Col.argb(160, 255, 255, 255))
+                g.setAdditive(false)
+                cx = ex + 1
+            }
+        }
     }
 
     private fun chColor(ch: Int) = if (ch < 0) Col.WHITE else Pal.CHANNEL[ch % Pal.CHANNEL.size]
@@ -894,7 +939,7 @@ class Renderer {
         }
         // platforms
         lv.platforms.forEachIndexed { i, p ->
-            val x = sim.platX(i); val y = sim.platY(i)
+            val x = iplatX(sim, i); val y = iplatY(sim, i)
             val c = chColor(p.ch)
             // path hint
             if (p.ch >= 0 || true) {
@@ -911,7 +956,7 @@ class Renderer {
         }
         // boxes
         lv.boxes.forEachIndexed { i, b ->
-            val x = sim.bx[i]; val y = sim.by[i]
+            val x = lerpSnap(sim.prevBx[i], sim.bx[i]); val y = lerpSnap(sim.prevBy[i], sim.by[i])
             if (b.heavy) {
                 g.fillRoundRect(x, y, b.w, b.h, 0.08f, Fill.linear(x, y, Col.rgb(0x6A7088), x, y + b.h, Col.rgb(0x2E3242)))
                 g.strokeRoundRect(x + 0.06f, y + 0.06f, b.w - 0.12f, b.h - 0.12f, 0.06f, 0.06f, Col.rgb(0x22252F))
@@ -1077,7 +1122,7 @@ class Renderer {
         sim.level.drones.forEachIndexed { i, d ->
             // patrol route
             g.line(d.x, d.y, d.x + d.dx, d.y + d.dy, 0.05f, Col.argb(45, 255, 80, 80))
-            val cx = sim.droneX(i); val cy = sim.droneY(i)
+            val cx = sim.droneX(i, dt(sim)); val cy = sim.droneY(i, dt(sim))
             val r = Sim.DRONE_R
             g.setAdditive(true)
             g.fillOval(cx - 0.9f, cy - 0.9f, 1.8f, 1.8f, Fill.radial(cx, cy, 0.9f, Col.argb(110, 255, 60, 60), Col.argb(0, 255, 60, 60)))
@@ -1158,7 +1203,7 @@ class Renderer {
         sim.level.keys.forEachIndexed { i, o ->
             val st = sim.keyState[i]
             if (st == -2) return@forEachIndexed
-            val (cx, cy) = if (st >= 0) (sim.px[st] + Phys.PW / 2) to (sim.py[st] - 0.35f + 0.05f * sin(time * 4)) else (o.x + 0.5f) to (o.y + 0.5f + 0.08f * sin(time * 2))
+            val (cx, cy) = if (st >= 0) (ipx(sim, st) + Phys.PW / 2) to (ipy(sim, st) - 0.35f + 0.05f * sin(time * 4)) else (o.x + 0.5f) to (o.y + 0.5f + 0.08f * sin(time * 2))
             g.setAdditive(true)
             g.fillOval(cx - 0.5f, cy - 0.5f, 1f, 1f, Fill.radial(cx, cy, 0.5f, Col.alpha(Pal.GOLD, 0.45f), Col.withA(Pal.GOLD, 0)))
             g.setAdditive(false)
@@ -1172,8 +1217,8 @@ class Renderer {
     private fun drawTether(g: Gfx, sim: Sim, time: Float) {
         if (sim.level.tether <= 0f) return
         if (sim.phase == Sim.DEAD && sim.cause == Cause.TETHER) return
-        val ax = sim.px[0] + Phys.PW / 2; val ay = sim.py[0] + Phys.PH * 0.5f
-        val bx = sim.px[1] + Phys.PW / 2; val by = sim.py[1] + Phys.PH * 0.5f
+        val ax = ipx(sim, 0) + Phys.PW / 2; val ay = ipy(sim, 0) + Phys.PH * 0.5f
+        val bx = ipx(sim, 1) + Phys.PW / 2; val by = ipy(sim, 1) + Phys.PH * 0.5f
         val k = sim.tetherTension()
         val sag = (1f - k) * 1.2f
         val c = if (k > 0.8f) Col.mix(Col.rgb(0xFFE070), Pal.LASER, (k - 0.8f) / 0.2f) else Col.mix(Pal.ION_GLOW, Pal.SPORE_GLOW, 0.5f)
@@ -1195,10 +1240,8 @@ class Renderer {
             val v = vis[p]
             val dead = sim.phase == Sim.DEAD && sim.deadWho == p
             if (dead) continue
-            // gentle visual smoothing to hide network corrections
-            val tx = sim.px[p]; val ty = sim.py[p]
-            if (v.rx.isNaN() || abs(v.rx - tx) > 1.5f || abs(v.ry - ty) > 1.5f) { v.rx = tx; v.ry = ty }
-            else { v.rx += (tx - v.rx) * 0.5f; v.ry += (ty - v.ry) * 0.5f }
+            // generated in-between frame: interpolate between simulation steps
+            v.rx = ipx(sim, p); v.ry = ipy(sim, p)
             val grounded = sim.pground[p] != 0
             if (grounded && !v.lastGround) v.squash = 0.28f
             v.lastGround = grounded

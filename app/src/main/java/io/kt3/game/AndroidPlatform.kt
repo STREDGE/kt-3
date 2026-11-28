@@ -197,6 +197,11 @@ class AndroidPlatform(private val activity: Activity, private val post: (() -> U
 
     override fun exit() { activity.runOnUiThread { activity.finish() } }
 
+    @Volatile var graphicsQuality = 0
+    @Volatile var status = ""
+    override fun setGraphics(quality: Int) { graphicsQuality = quality }
+    override fun graphicsStatus(): String = status
+
     override val tailscale: Tailscale = AndroidTailscale(activity)
 }
 

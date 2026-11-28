@@ -90,15 +90,15 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
     val dark get() = level.dark || diff == Diff.NIGHTMARE
 
     /** Drone centre at the current tick (deterministic: depends only on tick). */
-    fun droneX(i: Int): Float = level.drones[i].let { it.x + it.dx * dronePos(i) }
-    fun droneY(i: Int): Float = level.drones[i].let { it.y + it.dy * dronePos(i) }
-    fun dronePos(i: Int): Float {
+    fun droneX(i: Int, t: Float = tick.toFloat()): Float = level.drones[i].let { it.x + it.dx * dronePos(i, t) }
+    fun droneY(i: Int, t: Float = tick.toFloat()): Float = level.drones[i].let { it.y + it.dy * dronePos(i, t) }
+    fun dronePos(i: Int, t: Float = tick.toFloat()): Float {
         val d = level.drones[i]
         val len = sqrt(d.dx * d.dx + d.dy * d.dy)
         if (len <= 0f) return 0f
         val sp = d.speed * Diff.droneSpeed(diff)
         if (sp <= 0f) return 0f
-        val u = (tick * sp / 60f / len + d.phase) % 2f
+        val u = (t * sp / 60f / len + d.phase) % 2f
         return if (u < 1f) u else 2f - u
     }
     val dronesActive get() = diff != Diff.NORMAL
@@ -161,6 +161,15 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
     var locksOpen = 0L
     val crumbleT = IntArray(level.crumbles.size) // 0 intact, >0 shaking ticks, <0 broken ticks remaining
     val plateDown = BooleanArray(level.plates.size)
+
+    // previous-step positions, used only by the renderer to interpolate
+    // extra frames between 60 Hz simulation steps (frame generation)
+    val prevPx = FloatArray(2); val prevPy = FloatArray(2)
+    val prevBx = FloatArray(level.boxes.size); val prevBy = FloatArray(level.boxes.size)
+    val prevPlatT = FloatArray(level.platforms.size)
+    fun capturePrev() {
+        px.copyInto(prevPx); py.copyInto(prevPy); bx.copyInto(prevBx); by.copyInto(prevBy); platT.copyInto(prevPlatT)
+    }
     val mineT = IntArray(level.mines.size) // 0 idle, >0 fuse ticks left, -1 exploded
 
     // ------------------------------------------------------------ derived/static

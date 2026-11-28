@@ -138,6 +138,7 @@ class Session(val mode: Int, val conn: Connection?, var hostRole: Int = ION, var
     /** Advances the game one fixed step. localBits: this device's input (LOCAL: Ion's), local2: Spore's in LOCAL mode. */
     fun tick(localBits: Int, local2: Int = 0) {
         val s = sim ?: return
+        s.capturePrev()
         events.clear()
         events.addAll(netEvents); netEvents.clear()
         when (mode) {

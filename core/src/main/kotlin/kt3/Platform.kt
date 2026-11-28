@@ -42,5 +42,9 @@ interface Platform {
     fun deviceName(): String
     fun toast(text: String)
     fun exit()
+    /** 0 = Ultra (GPU post-processing + adaptive resolution), 1 = High (plain). */
+    fun setGraphics(quality: Int) {}
+    /** Short description of the active graphics pipeline, for the FPS overlay. */
+    fun graphicsStatus(): String = ""
     val tailscale: Tailscale?
 }

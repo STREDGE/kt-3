@@ -27,9 +27,11 @@ class MainActivity : Activity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         view = GameView(this)
         platform = AndroidPlatform(this) { r -> view.post(r) }
+        view.platform = platform
         view.app = App(platform)
         setContentView(view)
         immersive()
+        preferHighRefreshRate()
     }
 
     @Suppress("DEPRECATION")
@@ -45,6 +47,20 @@ class MainActivity : Activity() {
                 or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                 or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN)
         }
+    }
+
+    /** Ask for the display's fastest mode (90/120/144 Hz) at the current resolution. */
+    @Suppress("DEPRECATION")
+    private fun preferHighRefreshRate() {
+        try {
+            val d = if (Build.VERSION.SDK_INT >= 30) display else windowManager.defaultDisplay
+            d ?: return
+            val cur = d.mode
+            val best = d.supportedModes.filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }
+                .maxByOrNull { it.refreshRate } ?: return
+            window.attributes = window.attributes.apply { preferredDisplayModeId = best.modeId }
+            view.refreshHz = best.refreshRate
+        } catch (_: Exception) {}
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -106,6 +122,11 @@ class MainActivity : Activity() {
 /** Surface with its own render thread. All App calls happen on that thread. */
 class GameView(ctx: Context) : SurfaceView(ctx), SurfaceHolder.Callback {
     @Volatile var app: App? = null
+    @Volatile var platform: AndroidPlatform? = null
+    @Volatile var refreshHz = 60f
+    private var post: Any? = null
+    private var postBroken = false
+    private var clock = 0f
     private val queue = ConcurrentLinkedQueue<() -> Unit>()
     @Volatile private var running = false
     private var thread: Thread? = null
@@ -120,6 +141,9 @@ class GameView(ctx: Context) : SurfaceView(ctx), SurfaceHolder.Callback {
     fun post(r: () -> Unit) { queue.add(r) }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            try { holder.surface.setFrameRate(refreshHz, android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT) } catch (_: Exception) {}
+        }
         running = true
         thread = Thread({ loop() }, "kt3-render").apply { start() }
     }
@@ -145,7 +169,26 @@ class GameView(ctx: Context) : SurfaceView(ctx), SurfaceHolder.Callback {
                 if (c == null) { Thread.sleep(16); continue }
                 val g = gfx?.also { it.canvas = c; it.width = c.width.toFloat(); it.height = c.height.toFloat() }
                     ?: CanvasGfx(c, c.width.toFloat(), c.height.toFloat()).also { gfx = it }
-                app?.frame(g, dt)
+                clock += dt
+                val a = app
+                val pl = platform
+                val ultra = pl?.graphicsQuality == 0 && Build.VERSION.SDK_INT >= 31 && !postBroken && c.isHardwareAccelerated
+                if (ultra && a != null) {
+                    val fx = (post as? PostFx) ?: PostFx().also { post = it }
+                    try {
+                        fx.pace(dt * 1000f, 1000f / refreshHz)
+                        fx.frame(c, c.width, c.height, clock, a.tint) { rc -> g.canvas = rc; a.frame(g, dt) }
+                        pl?.status = "${fx.shaderMode} · ${refreshHz.toInt()} Гц · рендер ${(fx.scale * 100).toInt()}%"
+                    } catch (e: Throwable) {
+                        android.util.Log.e("kt3", "post-processing disabled", e)
+                        postBroken = true
+                        g.canvas = c
+                        a.frame(g, 0f)
+                    }
+                } else {
+                    a?.frame(g, dt)
+                    pl?.status = "${refreshHz.toInt()} Гц" + if (postBroken) " · постобработка недоступна" else ""
+                }
             } catch (e: Exception) {
                 android.util.Log.e("kt3", "frame", e)
             } finally {

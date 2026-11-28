@@ -51,6 +51,12 @@ class App(val platform: Platform) {
     var musicOn = platform.prefGet("music") != "0"
     var vibrateOn = platform.prefGet("vibrate") != "0"
     var controlScale = (platform.prefGet("ctrl") ?: "1.0").toFloatOrNull() ?: 1f
+    var gfxQuality = (platform.prefGet("gfx") ?: "0").toIntOrNull()?.coerceIn(0, 1) ?: 0
+    var showFps = platform.prefGet("fps") == "1"
+    private var fpsEma = 60f
+    /** Accent colour of the current world, used by the GPU colour grade. */
+    var tint = Pal.THEMES[0].top
+        private set
     var difficulty = (platform.prefGet("diff") ?: "1").toIntOrNull()?.coerceIn(0, 2) ?: Diff.HARD
     /** Preferred look for each team on this device. */
     val mySkin = IntArray(2) { (platform.prefGet("skin$it") ?: "0").toIntOrNull()?.coerceIn(0, Skins.COUNT - 1) ?: 0 }
@@ -90,6 +96,7 @@ class App(val platform: Platform) {
 
     init {
         platform.music(musicOn)
+        platform.setGraphics(gfxQuality)
         lobbyLevel = unlocked.coerceIn(0, 29)
     }
 
@@ -115,11 +122,13 @@ class App(val platform: Platform) {
     // ================================================================== update
     fun frame(g: Gfx, dt: Float) {
         val d = dt.coerceIn(0f, 0.1f)
+        if (dt > 0f) fpsEma = fpsEma * 0.95f + (1f / dt.coerceAtLeast(0.001f)) * 0.05f
         time += d
         acc += d
         var steps = 0
         while (acc >= Phys.DT && steps < 5) { fixedTick(g); acc -= Phys.DT; steps++ }
         if (steps == 5) acc = 0f
+        renderer.alpha = if (paused && session?.mode == Session.LOCAL) 1f else (acc / Phys.DT).coerceIn(0f, 1f)
         handleTaps()
         render(g, d)
     }
@@ -457,6 +466,11 @@ class App(val platform: Platform) {
             Screen.SETTINGS -> drawSettings(g)
             Screen.CHARS -> drawChars(g)
         }
+        if (showFps) {
+            val st = platform.graphicsStatus()
+            val txt = "FPS ${fpsEma.toInt()}" + if (st.isNotEmpty()) " · $st" else ""
+            g.text(txt, g.width - 8f, g.height - 10f, g.height * 0.026f, Col.argb(220, 140, 255, 140), 2, true)
+        }
         if (messageT > 0f) {
             messageT -= dt
             val s = g.height * 0.04f
@@ -511,19 +525,24 @@ class App(val platform: Platform) {
         val h = g.height; val w = g.width
         title(g, "Настройки", h * 0.13f, h * 0.08f)
         val pw = min(w * 0.6f, h * 1.3f); val px = w / 2 - pw / 2
-        panel(g, px, h * 0.18f, pw, h * 0.72f)
-        val bh = h * 0.085f
-        var y = h * 0.22f
+        panel(g, px, h * 0.17f, pw, h * 0.71f)
+        val bh = h * 0.066f
+        var y = h * 0.195f
         val lx = px + pw * 0.05f
         fun row(label: String, value: String, action: () -> Unit) {
             g.text(label, lx, y + bh * 0.64f, bh * 0.38f, Col.WHITE, 0, false)
             button(g, px + pw * 0.55f, y, pw * 0.4f, bh, value, Col.rgb(0x34407A), small = true, action = action)
-            y += bh * 1.22f
+            y += bh * 1.24f
         }
         row("Имя игрока", playerName) { platform.textInput("Ваше имя", playerName, "Имя") { v -> if (!v.isNullOrBlank()) { playerName = v.trim().take(16); platform.prefPut("name", playerName) } } }
         row("Звуки", if (soundOn) "Вкл" else "Выкл") { soundOn = !soundOn; platform.prefPut("sound", if (soundOn) "1" else "0") }
         row("Музыка", if (musicOn) "Вкл" else "Выкл") { musicOn = !musicOn; platform.prefPut("music", if (musicOn) "1" else "0"); platform.music(musicOn) }
         row("Вибрация", if (vibrateOn) "Вкл" else "Выкл") { vibrateOn = !vibrateOn; platform.prefPut("vibrate", if (vibrateOn) "1" else "0") }
+        row("Графика", if (gfxQuality == 0) "Ультра" else "Высокая") {
+            gfxQuality = 1 - gfxQuality; platform.prefPut("gfx", "$gfxQuality"); platform.setGraphics(gfxQuality)
+            toastMsg(if (gfxQuality == 0) "Ультра: свечение, кино-цвет, апскейл и генерация кадров" else "Высокая: без постобработки — для слабых телефонов")
+        }
+        row("FPS на экране", if (showFps) "Вкл" else "Выкл") { showFps = !showFps; platform.prefPut("fps", if (showFps) "1" else "0") }
         row("Размер кнопок", "${(controlScale * 100).toInt()}%") {
             controlScale = when { controlScale < 0.95f -> 1f; controlScale < 1.15f -> 1.25f; else -> 0.85f }
             platform.prefPut("ctrl", "$controlScale")
@@ -533,7 +552,7 @@ class App(val platform: Platform) {
             for (i in 0 until 30) { stars[i] = 0; bestTime[i] = 0; platform.prefPut("stars$i", "0"); platform.prefPut("time$i", "0") }
             toastMsg("Прогресс сброшен")
         }
-        button(g, w / 2 - pw * 0.2f, h * 0.9f - bh * 0.6f, pw * 0.4f, bh, "Назад", Col.rgb(0x505A80)) { screen = Screen.MAIN }
+        button(g, w / 2 - pw * 0.2f, h * 0.9f, pw * 0.4f, h * 0.075f, "Назад", Col.rgb(0x505A80)) { screen = Screen.MAIN }
     }
 
     private fun drawNetwork(g: Gfx) {
@@ -899,6 +918,7 @@ class App(val platform: Platform) {
         val sim = s.sim ?: run { screen = Screen.LOBBY; return }
         val lv = sim.level
         val th = Pal.THEMES[lv.world.coerceIn(0, 4)]
+        tint = th.top
         val topBar = g.height * 0.075f
         renderer.skins[0] = s.skins[0]; renderer.skins[1] = s.skins[1]
         renderer.layout(g, topBar)
