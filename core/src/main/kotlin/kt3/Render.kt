@@ -72,6 +72,8 @@ class PlayerVis {
     var walk = 0f
     var rx = Float.NaN
     var ry = Float.NaN
+    val tx = FloatArray(8); val ty = FloatArray(8)
+    var tn = 0
 }
 
 class Particles {
@@ -170,53 +172,194 @@ class Renderer {
     }
 
     // ------------------------------------------------------------------ background
+    /** Where the players are (0..1 of the level), used for parallax. */
+    private var focusX = 0.5f
+    private var focusY = 0.5f
+
     fun drawBackground(g: Gfx, theme: Theme, world: Int, time: Float) {
         val key = "${g.width.toInt()}x${g.height.toInt()}:$world"
+        val m = 0.06f
         if (bgImg == null || bgKey != key) {
-            val img = g.createImage(g.width.toInt().coerceAtLeast(1), g.height.toInt().coerceAtLeast(1))
+            val iw = (g.width * (1 + m)).toInt().coerceAtLeast(1); val ih = (g.height * (1 + m)).toInt().coerceAtLeast(1)
+            val img = g.createImage(iw, ih)
             paintBackground(g.imageGfx(img), theme, world)
             bgImg = img; bgKey = key
         }
-        g.drawImage(bgImg!!, 0f, 0f, g.width, g.height)
-        // drifting motes
+        val img = bgImg!!
+        // gentle parallax: the far backdrop drifts against the players' movement
+        val px = -g.width * m / 2 + (0.5f - focusX) * g.width * m * 0.8f
+        val py = -g.height * m / 2 + (0.5f - focusY) * g.height * m * 0.8f
+        g.drawImage(img, px, py, g.width * (1 + m), g.height * (1 + m))
+        val w = g.width; val h = g.height
+        // light shafts from above
         g.setAdditive(true)
-        for (i in 0 until 40) {
+        for (i in 0 until 5) {
+            val cx = w * (0.1f + 0.2f * i + 0.05f * hash(i, 31, world)) + (0.5f - focusX) * w * 0.03f
+            val a = 0.05f + 0.035f * sin(time * (0.25f + 0.07f * i) + i * 1.7f)
+            val tw = w * (0.03f + 0.03f * hash(i, 32, world)); val bw = tw * 3.5f
+            val slant = w * 0.12f
+            xs[0] = cx - tw; ys[0] = 0f; xs[1] = cx + tw; ys[1] = 0f
+            xs[2] = cx + slant + bw; ys[2] = h; xs[3] = cx + slant - bw; ys[3] = h
+            g.fillPoly(xs, ys, 4, Fill.linear(cx, 0f, Col.alpha(theme.topLight, a), cx, h, Col.withA(theme.topLight, 0)))
+        }
+        // drifting motes
+        for (i in 0 until 46) {
             val sp = 0.2f + hash(i, 7) * 0.6f
-            val x = ((hash(i, 1) * g.width + time * 12f * sp) % (g.width + 20f)) - 10f
-            val y = ((hash(i, 2) * g.height - time * 18f * sp) % g.height + g.height) % g.height
-            val r = (1.2f + hash(i, 3) * 2.5f) * g.height / 720f
-            val a = 0.25f + 0.25f * sin(time * (0.7f + sp) + i)
-            g.fillOval(x - r * 3, y - r * 3, r * 6, r * 6, Fill.radial(x, y, r * 3, Col.alpha(theme.dust, a * 0.5f), Col.withA(theme.dust, 0)))
+            val x = ((hash(i, 1) * w + time * 12f * sp) % (w + 20f)) - 10f
+            val y = ((hash(i, 2) * h - time * 18f * sp) % h + h) % h
+            val r = (1.2f + hash(i, 3) * 2.5f) * h / 720f
+            val al = 0.25f + 0.25f * sin(time * (0.7f + sp) + i)
+            g.fillOval(x - r * 3, y - r * 3, r * 6, r * 6, Fill.radial(x, y, r * 3, Col.alpha(theme.dust, al * 0.5f), Col.withA(theme.dust, 0)))
         }
         g.setAdditive(false)
+        // low fog
+        val fy = h * 0.72f
+        g.fillRect(0f, fy, w, h - fy, Fill.linear(0f, fy, Col.withA(theme.bgBottom, 0), 0f, h, Col.alpha(Col.lighten(theme.bgBottom, 0.12f), 0.55f)))
     }
 
     private fun paintBackground(g: Gfx, th: Theme, world: Int) {
         val w = g.width; val h = g.height
         g.fillRect(0f, 0f, w, h, Fill.linear(0f, 0f, th.bgTop, 0f, h, th.bgBottom))
-        // far silhouettes (stalactites / pillars)
-        for (layer in 0..1) {
-            val c = if (layer == 0) th.far else th.near
-            val n = 14 + layer * 6
-            for (i in 0 until n) {
-                val cx = hash(i, layer, world) * w
-                val bw = w * (0.03f + hash(i, layer + 5, world) * 0.05f) * (1 + layer * 0.3f)
-                val top = hash(i, layer + 9, world) < 0.5f
-                val len = h * (0.12f + hash(i, layer + 11, world) * (0.25f + layer * 0.1f))
-                xs[0] = cx - bw; xs[1] = cx + bw; xs[2] = cx + bw * 0.15f; xs[3] = cx - bw * 0.2f
-                if (top) { ys[0] = 0f; ys[1] = 0f; ys[2] = len; ys[3] = len * 0.92f }
-                else { ys[0] = h; ys[1] = h; ys[2] = h - len; ys[3] = h - len * 0.9f }
-                g.fillPoly(xs, ys, 4, Fill.solid(Col.alpha(c, 0.75f)))
+        // horizon glow
+        g.fillRect(0f, h * 0.35f, w, h * 0.5f, Fill.linear(0f, h * 0.35f, Col.withA(th.top, 0), 0f, h * 0.6f, Col.alpha(th.top, 0.07f)))
+        g.fillRect(0f, h * 0.6f, w, h * 0.4f, Fill.linear(0f, h * 0.6f, Col.alpha(th.top, 0.07f), 0f, h, Col.withA(th.top, 0)))
+        // three depth layers; farther layers are lighter (atmospheric perspective)
+        for (layer in 0..2) {
+            val c = Col.mix(Col.lighten(th.far, 0.10f), th.near, layer / 2f)
+            val alpha = 0.55f + layer * 0.15f
+            when (world) {
+                0 -> caveLayer(g, w, h, layer, world, c, alpha, th)
+                1 -> forgeLayer(g, w, h, layer, world, c, alpha, th)
+                2 -> labLayer(g, w, h, layer, world, c, alpha, th)
+                3 -> gardenLayer(g, w, h, layer, world, c, alpha, th)
+                else -> darkLayer(g, w, h, layer, world, c, alpha, th)
             }
         }
         // soft light pools
-        for (i in 0 until 5) {
+        for (i in 0 until 6) {
             val cx = hash(i, 21, world) * w; val cy = hash(i, 22, world) * h; val r = h * (0.25f + hash(i, 23, world) * 0.3f)
-            g.fillOval(cx - r, cy - r, r * 2, r * 2, Fill.radial(cx, cy, r, Col.alpha(th.top, 0.10f), Col.withA(th.top, 0)))
+            g.fillOval(cx - r, cy - r, r * 2, r * 2, Fill.radial(cx, cy, r, Col.alpha(th.top, 0.09f), Col.withA(th.top, 0)))
         }
         // vignette
-        val r = max(w, h) * 0.75f
-        g.fillRect(0f, 0f, w, h, Fill.radial(w / 2, h / 2, r, Col.withA(0, 0), Col.withA(0, 170)))
+        val r = max(w, h) * 0.72f
+        g.fillRect(0f, 0f, w, h, Fill.radial(w / 2, h / 2, r, Col.withA(0, 0), Col.withA(0, 185)))
+    }
+
+    private fun spike(g: Gfx, cx: Float, base: Float, bw: Float, len: Float, down: Boolean, c: Int) {
+        xs[0] = cx - bw; ys[0] = base
+        xs[1] = cx - bw * 0.35f; ys[1] = base + (if (down) len * 0.55f else -len * 0.55f)
+        xs[2] = cx + bw * 0.05f; ys[2] = base + (if (down) len else -len)
+        xs[3] = cx + bw * 0.4f; ys[3] = base + (if (down) len * 0.5f else -len * 0.5f)
+        xs[4] = cx + bw; ys[4] = base
+        g.fillPoly(xs, ys, 5, Fill.solid(c))
+    }
+
+    private fun caveLayer(g: Gfx, w: Float, h: Float, layer: Int, world: Int, c: Int, a: Float, th: Theme) {
+        val n = 10 + layer * 6
+        for (i in 0 until n) {
+            val cx = hash(i, layer, world) * w
+            val bw = w * (0.02f + hash(i, layer + 5, world) * 0.04f) * (1 + layer * 0.4f)
+            val len = h * (0.1f + hash(i, layer + 11, world) * (0.22f + layer * 0.08f))
+            spike(g, cx, if (hash(i, layer + 9, world) < 0.55f) 0f else h, bw, len, hash(i, layer + 9, world) < 0.55f, Col.alpha(c, a))
+        }
+        if (layer == 1) for (i in 0 until 5) {
+            // giant glowing crystals
+            val cx = hash(i, 40, world) * w; val by = h * (0.75f + 0.25f * hash(i, 41, world))
+            for (k in 0 until 3) {
+                val kx = cx + (k - 1) * w * 0.018f; val len = h * (0.12f + 0.12f * hash(i, 42 + k, world)); val bw = w * 0.012f
+                xs[0] = kx - bw; ys[0] = by; xs[1] = kx - bw * 0.6f; ys[1] = by - len * 0.85f; xs[2] = kx + bw * 0.1f; ys[2] = by - len
+                xs[3] = kx + bw; ys[3] = by - len * 0.8f; xs[4] = kx + bw; ys[4] = by
+                g.fillPoly(xs, ys, 5, Fill.linear(kx, by - len, Col.alpha(Pal.ION_GLOW, 0.55f), kx, by, Col.alpha(Pal.ION_DARK, 0.25f)))
+            }
+            g.fillOval(cx - h * 0.2f, by - h * 0.3f, h * 0.4f, h * 0.4f, Fill.radial(cx, by - h * 0.1f, h * 0.2f, Col.alpha(Pal.ION_GLOW, 0.14f), Col.withA(Pal.ION_GLOW, 0)))
+        }
+    }
+
+    private fun forgeLayer(g: Gfx, w: Float, h: Float, layer: Int, world: Int, c: Int, a: Float, th: Theme) {
+        val col = Col.alpha(c, a)
+        if (layer == 0) {
+            // smokestacks and a lava glow on the horizon
+            for (i in 0 until 7) { val x = hash(i, 50, world) * w; val sw = w * 0.025f; val top = h * (0.25f + 0.3f * hash(i, 51, world)); g.fillRect(x, top, sw, h - top, Fill.solid(col)) }
+            g.fillRect(0f, h * 0.8f, w, h * 0.2f, Fill.linear(0f, h * 0.8f, Col.argb(0, 255, 120, 40), 0f, h, Col.argb(90, 255, 110, 30)))
+        }
+        if (layer == 1) for (i in 0 until 6) {
+            // big gears
+            val cx = hash(i, 52, world) * w; val cy = hash(i, 53, world) * h; val r = h * (0.08f + 0.1f * hash(i, 54, world))
+            val teeth = 10
+            for (k in 0 until teeth * 2) {
+                val an = k * PI.toFloat() / teeth
+                val rr = if (k % 2 == 0) r * 1.18f else r
+                xs[k] = cx + cos(an) * rr; ys[k] = cy + sin(an) * rr
+            }
+            g.fillPoly(xs, ys, teeth * 2, Fill.solid(col))
+            g.fillOval(cx - r * 0.35f, cy - r * 0.35f, r * 0.7f, r * 0.7f, Fill.solid(Col.alpha(th.bgTop, 0.9f)))
+        }
+        if (layer == 2) for (i in 0 until 9) {
+            // hanging chains
+            val x = hash(i, 55, world) * w; val len = h * (0.1f + 0.3f * hash(i, 56, world))
+            var y = 0f
+            while (y < len) { g.strokeOval(x - w * 0.004f, y, w * 0.008f, h * 0.025f, 2f, col); y += h * 0.02f }
+            g.fillRect(x - w * 0.008f, len, w * 0.016f, h * 0.03f, Fill.solid(col))
+        }
+    }
+
+    private fun labLayer(g: Gfx, w: Float, h: Float, layer: Int, world: Int, c: Int, a: Float, th: Theme) {
+        val col = Col.alpha(c, a)
+        if (layer == 0) {
+            // glowing window grid
+            val cw = w / 16f; val ch = h / 9f
+            for (i in 0 until 16) for (j in 0 until 9) {
+                if (hash(i, j, 60) < 0.72f) continue
+                g.fillRect(i * cw + cw * 0.15f, j * ch + ch * 0.2f, cw * 0.7f, ch * 0.5f, Fill.solid(Col.alpha(th.top, 0.05f + 0.08f * hash(i, j, 61))))
+            }
+        }
+        if (layer == 1) for (i in 0 until 7) {
+            // pipes
+            val y = hash(i, 62, world) * h; val t = h * 0.018f
+            g.fillRect(0f, y, w, t, Fill.linear(0f, y, Col.lighten(col, 0.15f), 0f, y + t, col))
+            for (k in 0 until 6) { val jx = hash(i, k + 63, world) * w; g.fillRect(jx, y - t * 0.3f, t * 1.4f, t * 1.6f, Fill.solid(col)) }
+        }
+        if (layer == 2) for (i in 0 until 5) {
+            val x = hash(i, 70, world) * w; val t = w * 0.014f
+            g.fillRect(x, 0f, t, h, Fill.linear(x, 0f, col, x + t, 0f, Col.lighten(col, 0.1f)))
+            g.fillRect(x - t * 0.4f, h * hash(i, 71, world), t * 1.8f, h * 0.05f, Fill.solid(Col.alpha(th.top, 0.25f)))
+        }
+    }
+
+    private fun gardenLayer(g: Gfx, w: Float, h: Float, layer: Int, world: Int, c: Int, a: Float, th: Theme) {
+        val col = Col.alpha(c, a)
+        if (layer <= 1) for (i in 0 until 5 + layer * 3) {
+            // giant mushrooms
+            val x = hash(i, 80 + layer, world) * w; val top = h * (0.35f + 0.4f * hash(i, 82 + layer, world)); val sw = w * 0.012f * (1 + layer)
+            g.fillRect(x - sw / 2, top, sw, h - top, Fill.solid(col))
+            val capW = w * (0.05f + 0.05f * hash(i, 84, world)) * (1 + layer * 0.5f)
+            g.fillOval(x - capW, top - capW * 0.45f, capW * 2, capW * 0.9f, Fill.solid(col))
+            for (k in 0 until 4) {
+                val sx = x - capW * 0.6f + k * capW * 0.4f; val sy = top - capW * 0.15f
+                g.fillOval(sx - capW * 0.06f, sy - capW * 0.06f, capW * 0.12f, capW * 0.12f, Fill.solid(Col.alpha(th.topLight, 0.18f)))
+            }
+        }
+        if (layer == 2) for (i in 0 until 16) {
+            // hanging vines
+            val x = hash(i, 86, world) * w; val len = h * (0.1f + 0.35f * hash(i, 87, world))
+            var y = 0f; var px = x
+            while (y < len) { val nx = x + sin(y / h * 20f + i) * w * 0.01f; g.line(px, y, nx, y + h * 0.03f, 3f, col); px = nx; y += h * 0.03f }
+            g.fillOval(px - w * 0.006f, len - h * 0.006f, w * 0.012f, w * 0.012f, Fill.solid(Col.alpha(th.top, 0.5f)))
+        }
+    }
+
+    private fun darkLayer(g: Gfx, w: Float, h: Float, layer: Int, world: Int, c: Int, a: Float, th: Theme) {
+        if (layer == 0) for (i in 0 until 120) {
+            val x = hash(i, 90, world) * w; val y = hash(i, 91, world) * h * 0.7f; val r = 0.6f + 1.6f * hash(i, 92, world)
+            g.fillOval(x - r, y - r, r * 2, r * 2, Fill.solid(Col.argb((60 + 140 * hash(i, 93, world)).toInt(), 220, 200, 255)))
+        }
+        val n = 7 + layer * 5
+        for (i in 0 until n) {
+            val cx = hash(i, 94 + layer, world) * w; val bw = w * (0.015f + 0.03f * hash(i, 96, world)) * (1 + layer * 0.3f)
+            val len = h * (0.2f + 0.35f * hash(i, 97 + layer, world))
+            spike(g, cx, h, bw, len, false, Col.alpha(c, a))
+            if (layer == 2 && hash(i, 99, world) > 0.5f) g.fillOval(cx - bw, h - len - bw, bw * 2, bw * 2, Fill.radial(cx, h - len, bw, Col.alpha(th.top, 0.3f), Col.withA(th.top, 0)))
+        }
     }
 
     // ------------------------------------------------------------------ static tiles
@@ -249,12 +392,33 @@ class Renderer {
         }
         fun solid(cx: Int, cy: Int) = if (cx < 0 || cy < 0 || cx >= Level.W || cy >= Level.H) true else isSolidish(level.tiles[cy * Level.W + cx])
 
-        // backdrop wall behind the level: subtle bricks
+        val world = level.world
+        // backdrop wall behind the level: large blocks, darker near rock (contact shadow)
         for (cy in 0 until Level.H) for (cx in 0 until Level.W) {
             if (solid(cx, cy)) continue
             val n = hash(cx, cy, 99)
-            g.fillRect(cx.toFloat(), cy.toFloat(), 1f, 1f, Fill.solid(Col.alpha(th.stoneDark, 0.16f + n * 0.08f)))
-            if ((cx + cy) % 2 == 0) g.fillRect(cx + 0.06f, cy + 0.06f, 0.88f, 0.88f, Fill.solid(Col.alpha(th.mortar, 0.05f)))
+            val x = cx.toFloat(); val y = cy.toFloat()
+            g.fillRect(x, y, 1f, 1f, Fill.solid(Col.alpha(th.stoneDark, 0.14f + n * 0.06f)))
+            if (world == 2) {
+                g.strokeRoundRect(x + 0.04f, y + 0.04f, 0.92f, 0.92f, 0.06f, 0.02f, Col.alpha(th.top, 0.07f))
+            } else if ((cx / 2 + cy) % 2 == 0) {
+                g.fillRoundRect(x + 0.05f, y + 0.05f, 0.9f, 0.9f, 0.12f, Fill.solid(Col.alpha(th.mortar, 0.06f)))
+            }
+            if (hash(cx, cy, 98) > 0.86f) g.line(x + 0.2f, y + 0.3f, x + 0.5f, y + 0.6f, 0.025f, Col.alpha(Col.BLACK, 0.18f))
+            var near = 0f
+            if (solid(cx, cy - 1)) near += 0.22f
+            if (solid(cx - 1, cy)) near += 0.12f
+            if (solid(cx + 1, cy)) near += 0.08f
+            if (near > 0f) {
+                if (solid(cx, cy - 1)) g.fillRect(x, y, 1f, 0.6f, Fill.linear(x, y, Col.alpha(Col.BLACK, 0.45f), x, y + 0.6f, Col.withA(0, 0)))
+                if (solid(cx - 1, cy)) g.fillRect(x, y, 0.5f, 1f, Fill.linear(x, y, Col.alpha(Col.BLACK, 0.3f), x + 0.5f, y, Col.withA(0, 0)))
+                if (solid(cx + 1, cy)) g.fillRect(x + 0.6f, y, 0.4f, 1f, Fill.linear(x + 1f, y, Col.alpha(Col.BLACK, 0.2f), x + 0.6f, y, Col.withA(0, 0)))
+            }
+        }
+        // drop shadows of rock onto the backdrop
+        for (cy in 0 until Level.H) for (cx in 0 until Level.W) {
+            if (!solid(cx, cy) || cx == 0 || cx == Level.W - 1 || cy == 0) continue
+            g.fillRoundRect(cx + 0.16f, cy + 0.2f, 1f, 1f, 0.25f, Fill.solid(Col.alpha(Col.BLACK, 0.22f)))
         }
 
         for (cy in 0 until Level.H) for (cx in 0 until Level.W) {
@@ -273,8 +437,32 @@ class Renderer {
             if (!(upE && rE)) g.fillRect(x + h, y, h, h, Fill.linear(x, y, Col.lighten(base, 0.08f), x, y + 1, Col.darken(base, 0.12f)))
             if (!(dnE && lE)) g.fillRect(x, y + h, h, h, Fill.linear(x, y, Col.lighten(base, 0.08f), x, y + 1, Col.darken(base, 0.12f)))
             if (!(dnE && rE)) g.fillRect(x + h, y + h, h, h, Fill.linear(x, y, Col.lighten(base, 0.08f), x, y + 1, Col.darken(base, 0.12f)))
+            // speckles and grain
+            for (k in 0 until 7) {
+                val sx = x + 0.08f + hash(cx, cy, 30 + k) * 0.84f; val sy = y + 0.1f + hash(cx, cy, 40 + k) * 0.8f
+                val light = hash(cx, cy, 50 + k) > 0.5f
+                val sr = 0.025f + 0.03f * hash(cx, cy, 60 + k)
+                g.fillOval(sx - sr, sy - sr * 0.7f, sr * 2, sr * 1.4f, Fill.solid(Col.alpha(if (light) Col.lighten(base, 0.3f) else Col.darken(base, 0.35f), 0.45f)))
+            }
+            if (hash(cx, cy, 70) > 0.8f && d <= 2) {
+                val sx = x + 0.2f + hash(cx, cy, 71) * 0.5f
+                g.line(sx, y + 0.15f, sx + 0.12f, y + 0.45f, 0.03f, Col.alpha(Col.darken(base, 0.55f), 0.8f))
+                g.line(sx + 0.12f, y + 0.45f, sx + 0.05f, y + 0.75f, 0.03f, Col.alpha(Col.darken(base, 0.55f), 0.8f))
+            }
+            if (world == 1 && hash(cx, cy, 72) > 0.9f && d >= 1) {
+                // glowing lava veins in the forge
+                val sx = x + 0.15f + hash(cx, cy, 73) * 0.4f
+                g.line(sx, y + 0.2f, sx + 0.3f, y + 0.55f, 0.06f, Col.argb(220, 255, 140, 40))
+                g.line(sx + 0.3f, y + 0.55f, sx + 0.2f, y + 0.85f, 0.05f, Col.argb(220, 255, 110, 30))
+                g.fillOval(sx - 0.3f, y - 0.1f, 1f, 1.1f, Fill.radial(sx + 0.2f, y + 0.5f, 0.55f, Col.argb(90, 255, 120, 30), Col.argb(0, 255, 120, 30)))
+            }
+            if (world == 2 && d <= 1) {
+                // lab panels with bolts
+                g.strokeRoundRect(x + 0.08f, y + 0.08f, 0.84f, 0.84f, 0.08f, 0.03f, Col.alpha(Col.lighten(base, 0.3f), 0.5f))
+                for ((bx, by) in listOf(0.16f to 0.16f, 0.84f to 0.16f, 0.16f to 0.84f, 0.84f to 0.84f)) g.fillOval(x + bx - 0.035f, y + by - 0.035f, 0.07f, 0.07f, Fill.solid(Col.alpha(Col.lighten(base, 0.45f), 0.7f)))
+            }
             // mortar lines (bricks)
-            if (d <= 2) {
+            if (d <= 2 && world != 2) {
                 val m = Col.alpha(th.mortar, 0.7f)
                 g.line(x + 0.04f, y + 0.5f, x + 0.96f, y + 0.5f, 0.035f, m)
                 val off = if (cy % 2 == 0) 0.3f else 0.7f
@@ -292,6 +480,32 @@ class Renderer {
             if (lE) g.fillRect(x, y, 0.05f, 1f, Fill.solid(Col.alpha(Col.lighten(base, 0.25f), 0.5f)))
             if (rE) g.fillRect(x + 0.95f, y, 0.05f, 1f, Fill.solid(Col.alpha(Col.darken(base, 0.4f), 0.6f)))
             if (dnE) g.fillRect(x, y + 0.9f, 1f, 0.1f, Fill.solid(Col.alpha(Col.darken(base, 0.5f), 0.7f)))
+            val oc = Col.alpha(Col.BLACK, 0.55f)
+            if (upE) g.line(x, y, x + 1f, y, 0.045f, oc)
+            if (dnE) g.line(x, y + 1f, x + 1f, y + 1f, 0.045f, oc)
+            if (lE) g.line(x, y, x, y + 1f, 0.045f, oc)
+            if (rE) g.line(x + 1f, y, x + 1f, y + 1f, 0.045f, oc)
+        }
+        // roots and vines hanging from ceilings (caves, garden), icicle drips (dark)
+        for (cy in 0 until Level.H - 1) for (cx in 1 until Level.W - 1) {
+            if (!solid(cx, cy) || solid(cx, cy + 1)) continue
+            val x = cx.toFloat(); val y = cy + 1f
+            val n = hash(cx, cy, 77)
+            if ((world == 0 || world == 3) && n > 0.55f) {
+                val len = 0.25f + 0.6f * hash(cx, cy, 78)
+                val vx = x + 0.2f + 0.6f * hash(cx, cy, 79)
+                g.line(vx, y, vx + 0.06f, y + len * 0.5f, 0.04f, Col.darken(th.top, 0.25f))
+                g.line(vx + 0.06f, y + len * 0.5f, vx - 0.02f, y + len, 0.035f, Col.darken(th.top, 0.25f))
+                if (world == 3) g.fillOval(vx - 0.07f, y + len - 0.05f, 0.14f, 0.14f, Fill.solid(Col.rgb(if (n > 0.8f) 0xFFB8E8 else 0xFFE070)))
+                else g.fillOval(vx - 0.05f, y + len - 0.04f, 0.1f, 0.1f, Fill.solid(Col.alpha(th.topLight, 0.8f)))
+            } else if (world == 4 && n > 0.6f) {
+                val vx = x + 0.3f + 0.4f * hash(cx, cy, 79)
+                xs[0] = vx - 0.08f; ys[0] = y; xs[1] = vx + 0.08f; ys[1] = y; xs[2] = vx; ys[2] = y + 0.35f + 0.3f * hash(cx, cy, 78)
+                g.fillPoly(xs, ys, 3, Fill.linear(vx, y, Col.alpha(th.top, 0.9f), vx, ys[2], Col.alpha(th.topLight, 0.4f)))
+            } else if (world == 1 && n > 0.85f) {
+                // forge: dripping rust
+                g.line(x + 0.5f, y, x + 0.5f, y + 0.3f, 0.04f, Col.rgb(0x8A4A20))
+            }
         }
         // moss / glow strips on top surfaces
         for (cy in 0 until Level.H) for (cx in 0 until Level.W) {
@@ -300,6 +514,28 @@ class Renderer {
             if (t == T.CONV_L || t == T.CONV_R) continue
             val x = cx.toFloat(); val y = cy.toFloat()
             g.fillRect(x, y - 0.02f, 1f, 0.12f, Fill.linear(x, y, th.topLight, x, y + 0.14f, th.top))
+            val dn = hash(cx, cy, 120)
+            when (world) {
+                0 -> if (dn > 0.82f) for (k in 0 until 3) {
+                    // crystal shards
+                    val kx = x + 0.25f + k * 0.2f; val len = 0.2f + 0.25f * hash(cx, cy, 121 + k)
+                    xs[0] = kx - 0.06f; ys[0] = y; xs[1] = kx + (k - 1) * 0.05f; ys[1] = y - len; xs[2] = kx + 0.06f; ys[2] = y
+                    g.fillPoly(xs, ys, 3, Fill.linear(kx, y - len, Col.rgb(0xCFF8FF), kx, y, Pal.ION))
+                }
+                1 -> { g.fillOval(x + 0.12f, y + 0.18f, 0.08f, 0.08f, Fill.solid(Col.rgb(0x3A2418))); g.fillOval(x + 0.8f, y + 0.18f, 0.08f, 0.08f, Fill.solid(Col.rgb(0x3A2418))) }
+                2 -> g.fillRect(x, y + 0.02f, 1f, 0.04f, Fill.solid(Col.alpha(Col.WHITE, 0.6f)))
+                3 -> if (dn > 0.6f) {
+                    val fx = x + 0.2f + 0.6f * hash(cx, cy, 122)
+                    g.line(fx, y, fx, y - 0.22f, 0.03f, Col.rgb(0x3A8A3A))
+                    val fc = if (dn > 0.8f) Col.rgb(0xFF8AD0) else Col.rgb(0xFFE070)
+                    for (k in 0 until 5) { val an = k * 1.2566f; g.fillOval(fx + cos(an) * 0.06f - 0.045f, y - 0.24f + sin(an) * 0.06f - 0.045f, 0.09f, 0.09f, Fill.solid(fc)) }
+                }
+                else -> if (dn > 0.75f) {
+                    val kx = x + 0.3f + 0.4f * hash(cx, cy, 123); val len = 0.3f + 0.3f * hash(cx, cy, 124)
+                    xs[0] = kx - 0.08f; ys[0] = y; xs[1] = kx + 0.02f; ys[1] = y - len; xs[2] = kx + 0.08f; ys[2] = y
+                    g.fillPoly(xs, ys, 3, Fill.linear(kx, y - len, th.topLight, kx, y, th.top))
+                }
+            }
             for (k in 0 until 4) {
                 val bx = x + 0.1f + k * 0.25f + hash(cx, cy, k) * 0.08f
                 val bh = 0.08f + hash(cx, cy, k + 10) * 0.12f
@@ -363,33 +599,139 @@ class Renderer {
         ensureStatic(g, level)
         g.drawImage(staticImg!!, ox, oy, Level.W * scale, Level.H * scale)
         beginWorld(g)
+        focusX = ((sim.px[0] + sim.px[1]) / 2f / Level.W).coerceIn(0f, 1f)
+        focusY = ((sim.py[0] + sim.py[1]) / 2f / Level.H).coerceIn(0f, 1f)
         drawDynamicTiles(g, sim, time)
         drawObjects(g, sim, time)
         drawExitsGlow(g, sim, time)
         drawGems(g, sim, time)
         drawTether(g, sim, time)
+        drawGroundShadows(g, sim)
+        drawTrails(g, sim)
         drawPlayers(g, sim, time, dtFrame)
         drawKeys(g, sim, time)
         drawPools(g, sim, time)
         val dark = sim.dark && !noDark
         shakeT += dtFrame; shake = (shake - dtFrame * 1.6f).coerceAtLeast(0f)
         drawMines(g, sim, time, false)
-        if (!dark) { drawLasers(g, sim, time); drawDrones(g, sim, time) }
+        drawDrones(g, sim, time)
+        if (dark) drawDarkness(g, sim, local, time) else drawLighting(g, sim, time, th)
+        drawLasers(g, sim, time) // beams glow over the light map
+        drawMines(g, sim, time, true)
+        if (dark) drawDrones(g, sim, time)
         particles.update(dtFrame)
         particles.draw(g)
         ambientParticles(sim, time, th)
-        if (dark) {
-            drawDarkness(g, sim, local, time)
-            drawLasers(g, sim, time) // beams and guards glow through the dark
-            drawDrones(g, sim, time)
-            drawMines(g, sim, time, true)
-        }
         drawPings(g, dtFrame)
+        // cinematic grade: cool top, warm floor glow
+        g.fillRect(0f, 0f, Level.W.toFloat(), 4f, Fill.linear(0f, 0f, Col.argb(70, 0, 0, 10), 0f, 4f, Col.argb(0, 0, 0, 10)))
+        g.fillRect(0f, Level.H - 3f, Level.W.toFloat(), 3f, Fill.linear(0f, Level.H - 3f, Col.withA(th.top, 0), 0f, Level.H.toFloat(), Col.alpha(th.top, 0.08f)))
         endWorld(g)
+    }
+
+    private val lightBuf = FloatArray(3 * 160)
+
+    /** Dims the scene and lets light sources punch soft holes into the gloom. */
+    private fun drawLighting(g: Gfx, sim: Sim, time: Float, th: Theme) {
+        val lv = sim.level
+        var n = 0
+        fun light(x: Float, y: Float, r: Float) { if (n < 160) { lightBuf[n * 3] = x; lightBuf[n * 3 + 1] = y; lightBuf[n * 3 + 2] = r; n++ } }
+        for (p in 0..1) {
+            if (sim.phase == Sim.DEAD && sim.deadWho == p) continue
+            val x = (vis[p].rx.takeIf { !it.isNaN() } ?: sim.px[p]) + Phys.PW / 2
+            val y = (vis[p].ry.takeIf { !it.isNaN() } ?: sim.py[p]) + Phys.PH / 2
+            light(x, y, 4.6f + 0.2f * sin(time * 2f + p))
+        }
+        for (e in lv.exits) light(e.x + 0.5f, e.y + 1f, 2.6f)
+        lv.gems.forEachIndexed { i, o -> if ((sim.gems shr i) and 1L == 0L) light(o.x + 0.5f, o.y + 0.5f, 1.4f) }
+        lv.keys.forEachIndexed { i, o -> if (sim.keyState[i] == -1) light(o.x + 0.5f, o.y + 0.5f, 1.3f) }
+        for (cy in 0 until Level.H) for (cx in 0 until Level.W) {
+            val t = lv.tiles[cy * Level.W + cx]
+            if (T.isPool(t) && (cx % 2 == 0 || !T.isPool(lv.tile(cx + 1, cy)))) light(cx + 0.5f, cy + 0.2f, 1.9f)
+            if (t == T.FIELD_ION || t == T.FIELD_SPORE) if ((cx + cy) % 2 == 0) light(cx + 0.5f, cy + 0.5f, 1.2f)
+        }
+        lv.lasers.forEachIndexed { i, o ->
+            light(o.x + 0.5f, o.y + 0.5f, 1.1f)
+            val len = sim.laserLen[i]
+            if (len > 0f) {
+                val ddx = when (o.dir) { 0 -> 1f; 2 -> -1f; else -> 0f }; val ddy = when (o.dir) { 1 -> 1f; 3 -> -1f; else -> 0f }
+                var d = 1f
+                while (d < len) { light(o.x + 0.5f + ddx * (0.5f + d), o.y + 0.5f + ddy * (0.5f + d), 1.3f); d += 2f }
+            }
+        }
+        lv.mines.forEachIndexed { i, m -> if (sim.mineT[i] >= 0) light(m.x + 0.5f, m.y + 0.7f, if (sim.mineT[i] > 0) 2.2f else 0.9f) }
+        if (sim.dronesActive) lv.drones.indices.forEach { light(sim.droneX(it), sim.droneY(it), 1.8f) }
+        for (t in lv.teleports) light(t.x + 0.5f, t.y + 0.6f, 1.6f)
+        lv.fans.forEachIndexed { i, f -> if (sim.active(f)) light(f.x + 0.5f, f.y + 0.5f, 1.4f) }
+        lv.receivers.forEachIndexed { i, o -> if (sim.recvHit[i]) light(o.x + 0.5f, o.y + 0.5f, 2f) }
+        val amb = when (lv.world) { 1 -> 92; 2 -> 100; else -> 108 }
+        g.darkness(-2f, -2f, Level.W + 4f, Level.H + 4f, Col.argb(amb, 4, 5, 18), lightBuf, n)
+    }
+
+    private fun groundBelow(sim: Sim, x: Float, y: Float): Float {
+        val lv = sim.level
+        val cx = x.toInt().coerceIn(0, Level.W - 1)
+        var cy = y.toInt().coerceAtLeast(0)
+        while (cy < Level.H) {
+            val t = lv.tiles[cy * Level.W + cx]
+            if (cy + 0f >= y - 0.01f) when (t) {
+                T.SOLID, T.CONV_L, T.CONV_R, T.CRUMBLE, T.LOCK, T.ONEWAY -> return cy.toFloat()
+                T.PLASMA, T.GOO, T.VOID -> return cy + Phys.POOL_TOP
+                T.SPRING -> return cy + 0.55f
+            }
+            cy++
+        }
+        return Float.NaN
+    }
+
+    private fun drawGroundShadows(g: Gfx, sim: Sim) {
+        for (p in 0..1) {
+            if (sim.phase == Sim.DEAD && sim.deadWho == p) continue
+            val x = (vis[p].rx.takeIf { !it.isNaN() } ?: sim.px[p]) + Phys.PW / 2
+            val feet = (vis[p].ry.takeIf { !it.isNaN() } ?: sim.py[p]) + Phys.PH
+            val gy = if (sim.pground[p] != 0) feet else groundBelow(sim, x, feet)
+            if (gy.isNaN()) continue
+            val hgt = (gy - feet).coerceAtLeast(0f)
+            if (hgt > 7f) continue
+            val k = 1f - hgt / 7f
+            val sw = 0.95f * (0.5f + 0.5f * k)
+            g.fillOval(x - sw / 2, gy - 0.09f, sw, 0.18f, Fill.radial(x, gy, sw / 2, Col.argb((150 * k).toInt(), 0, 0, 0), Col.argb(0, 0, 0, 0)))
+        }
+    }
+
+    private fun drawTrails(g: Gfx, sim: Sim) {
+        g.setAdditive(true)
+        for (p in 0..1) {
+            val v = vis[p]
+            if (v.rx.isNaN() || (sim.phase == Sim.DEAD && sim.deadWho == p)) { v.tn = 0; continue }
+            for (k in v.tx.size - 1 downTo 1) { v.tx[k] = v.tx[k - 1]; v.ty[k] = v.ty[k - 1] }
+            v.tx[0] = v.rx + Phys.PW / 2; v.ty[0] = v.ry + Phys.PH * 0.55f
+            if (v.tn < v.tx.size) v.tn++
+            val speed = abs(sim.pvx[p]) + abs(sim.pvy[p])
+            if (speed < 5f) continue
+            val c = if (p == ION) Pal.ION_GLOW else Pal.SPORE_GLOW
+            val k0 = ((speed - 5f) / 10f).coerceIn(0f, 1f)
+            for (k in 1 until v.tn) {
+                val f = 1f - k / v.tx.size.toFloat()
+                val r = 0.32f * f
+                g.fillOval(v.tx[k] - r, v.ty[k] - r, r * 2, r * 2, Fill.radial(v.tx[k], v.ty[k], r, Col.alpha(c, 0.35f * f * k0), Col.withA(c, 0)))
+            }
+        }
+        g.setAdditive(false)
     }
 
     private fun ambientParticles(sim: Sim, time: Float, th: Theme) {
         val lv = sim.level
+        if (particles.rnd() < 0.5f) {
+            val x = particles.rnd() * Level.W; val y = particles.rnd() * Level.H
+            if (!isSolidish(lv.tile(x.toInt(), y.toInt()))) when (lv.world) {
+                0 -> particles.add(x, y, (particles.rnd() - 0.5f) * 0.3f, -0.25f, 3f, 0.05f, Col.alpha(Pal.ION_GLOW, 0.6f))
+                1 -> particles.add(x, Level.H - 1f, (particles.rnd() - 0.5f) * 0.8f, -1.5f - particles.rnd() * 2f, 3f, 0.05f, Col.rgb(0xFF9A40))
+                2 -> particles.add(x, y, 0f, 0.8f + particles.rnd(), 1.2f, 0.035f, Col.alpha(Col.rgb(0x7FFFF0), 0.8f))
+                3 -> particles.add(x, y, (particles.rnd() - 0.5f) * 0.8f, (particles.rnd() - 0.5f) * 0.8f, 2.5f, 0.06f, Col.rgb(0xE8FF7A))
+                else -> particles.add(x, y, 0f, -0.15f, 3f, 0.05f, Col.alpha(Col.rgb(0xB89CFF), 0.6f))
+            }
+        }
         // pool bubbles
         if (particles.rnd() < 0.5f) {
             val c = (particles.rnd() * lv.tiles.size).toInt().coerceIn(0, lv.tiles.size - 1)
@@ -771,6 +1113,18 @@ class Renderer {
             g.setAdditive(true)
             g.fillOval(e.x - 0.6f, e.y - 0.5f, 2.2f, 3f, Fill.radial(e.x + 0.5f, e.y + 1f, 1.4f, Col.alpha(col, 0.45f * k), Col.withA(col, 0)))
             g.setAdditive(false)
+            // swirling portal inside the arch
+            g.save(); g.clipRect(e.x + 0.06f, e.y + 0.03f, 0.88f, 1.96f)
+            g.fillRoundRect(e.x + 0.05f, e.y + 0.02f, 0.9f, 1.98f, 0.45f, Fill.radial(e.x + 0.5f, e.y + 1.1f, 1.1f, Col.alpha(Col.lighten(col, 0.2f), 0.35f * k + 0.1f), Col.alpha(Col.darken(col, 0.85f), 0.2f)))
+            g.setAdditive(true)
+            for (r in 0 until 4) {
+                val ph = time * (1.2f + 0.3f * r) * (if (p == ION) 1f else -1f) + r
+                val rw = 0.18f + r * 0.08f; val rh = 0.5f + r * 0.18f
+                val cy = e.y + 1.05f + sin(ph) * 0.1f
+                g.strokeOval(e.x + 0.5f - rw + cos(ph) * 0.05f, cy - rh, rw * 2, rh * 2, 0.04f, Col.alpha(Col.lighten(col, 0.4f), (0.25f + 0.15f * r / 3f) * (0.5f + k)))
+            }
+            g.setAdditive(false)
+            g.restore()
             if (p == ION) bolt(g, e.x + 0.5f, e.y + 0.6f, 0.3f, Col.alpha(Col.lighten(col, 0.5f), 0.6f + 0.4f * k))
             else leaf(g, e.x + 0.5f, e.y + 0.6f, 0.28f, Col.alpha(Col.lighten(col, 0.5f), 0.6f + 0.4f * k))
             if (inside && sim.exitT > 0) {
