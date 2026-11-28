@@ -62,6 +62,13 @@ interface Gfx {
      * lights: x, y, radius triples in current coordinates.
      */
     fun darkness(x: Float, y: Float, w: Float, h: Float, color: Int, lights: FloatArray, n: Int)
+
+    /**
+     * Like [darkness], but a light may carry a shape: its visibility polygon
+     * (x, y interleaved, [shapeN] points) so rock casts real shadows.
+     */
+    fun darkness(x: Float, y: Float, w: Float, h: Float, color: Int, lights: FloatArray, n: Int, shapes: Array<FloatArray?>, shapeN: IntArray) =
+        darkness(x, y, w, h, color, lights, n)
 }
 
 object Col {

@@ -93,9 +93,33 @@ class AwtGfx(private val g: Graphics2D, override val width: Float, override val 
         g.composite = old
     }
 
-    override fun setAdditive(on: Boolean) { /* Java2D has no additive mode; alpha blending is close enough for previews. */ }
+    /** Additive blending like the phone's: colour times alpha added onto what is there. */
+    override fun setAdditive(on: Boolean) { g.composite = if (on) AddComposite else AlphaComposite.SrcOver }
 
-    override fun darkness(x: Float, y: Float, w: Float, h: Float, color: Int, lights: FloatArray, n: Int) {
+    private object AddComposite : java.awt.Composite {
+        override fun createContext(srcCM: java.awt.image.ColorModel, dstCM: java.awt.image.ColorModel, hints: RenderingHints) = object : java.awt.CompositeContext {
+            override fun dispose() {}
+            override fun compose(src: java.awt.image.Raster, dstIn: java.awt.image.Raster, dstOut: java.awt.image.WritableRaster) {
+                val w = minOf(src.width, dstIn.width); val h = minOf(src.height, dstIn.height)
+                var so: Any? = null; var dob: Any? = null
+                for (y in 0 until h) for (x in 0 until w) {
+                    so = src.getDataElements(x + src.minX, y + src.minY, so); val s = srcCM.getRGB(so)
+                    val a = (s ushr 24) and 255
+                    if (a == 0) { dob = dstIn.getDataElements(x + dstIn.minX, y + dstIn.minY, dob); dstOut.setDataElements(x + dstOut.minX, y + dstOut.minY, dob); continue }
+                    dob = dstIn.getDataElements(x + dstIn.minX, y + dstIn.minY, dob); val d = dstCM.getRGB(dob)
+                    fun ch(sh: Int) = minOf(255, ((d shr sh) and 255) + ((s shr sh) and 255) * a / 255)
+                    val da = maxOf((d ushr 24) and 255, a)
+                    val out = (da shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
+                    dstOut.setDataElements(x + dstOut.minX, y + dstOut.minY, dstCM.getDataElements(out, null))
+                }
+            }
+        }
+    }
+
+    override fun darkness(x: Float, y: Float, w: Float, h: Float, color: Int, lights: FloatArray, n: Int) =
+        darkness(x, y, w, h, color, lights, n, arrayOfNulls(0), IntArray(0))
+
+    override fun darkness(x: Float, y: Float, w: Float, h: Float, color: Int, lights: FloatArray, n: Int, shapes: Array<FloatArray?>, shapeN: IntArray) {
         val t = g.transform
         val sx = t.scaleX.toFloat()
         val iw = (w * sx).toInt().coerceAtLeast(1); val ih = (h * sx).toInt().coerceAtLeast(1)
@@ -108,7 +132,13 @@ class AwtGfx(private val g: Graphics2D, override val width: Float, override val 
         for (i in 0 until n) {
             val cx = (lights[i * 3] - x) * sx; val cy = (lights[i * 3 + 1] - y) * sx; val r = lights[i * 3 + 2] * sx
             ig.paint = RadialGradientPaint(Point2D.Float(cx, cy), r, floatArrayOf(0f, 0.55f, 1f), arrayOf(Color(0, 0, 0, 255), Color(0, 0, 0, 200), Color(0, 0, 0, 0)))
-            ig.fill(Ellipse2D.Float(cx - r, cy - r, r * 2, r * 2))
+            val poly = if (i < shapes.size) shapes[i] else null
+            if (poly != null && shapeN[i] >= 3) {
+                val p = Path2D.Float()
+                p.moveTo((poly[0] - x) * sx, (poly[1] - y) * sx)
+                for (q in 1 until shapeN[i]) p.lineTo((poly[q * 2] - x) * sx, (poly[q * 2 + 1] - y) * sx)
+                p.closePath(); ig.fill(p)
+            } else ig.fill(Ellipse2D.Float(cx - r, cy - r, r * 2, r * 2))
         }
         ig.dispose()
         drawImage(AwtImage(img), x, y, w, h)

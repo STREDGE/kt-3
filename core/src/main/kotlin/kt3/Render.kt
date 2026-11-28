@@ -72,6 +72,15 @@ fun hash(x: Int, y: Int, k: Int = 0): Float {
 /** Visual-only per-player state (squash & stretch, blinking). */
 class PlayerVis {
     var squash = 0f
+    /** Lean into acceleration and speed (radians), eased. */
+    var lean = 0f
+    var lastVx = 0f
+    /** Take-off stretch, idle time (for fidgets), time since death, time since (re)appearing. */
+    var launch = 0f
+    var idle = 0f
+    var deadT = -1f
+    var spawnT = 0f
+    var lastLook = 0f
     var lastGround = true
     var walk = 0f
     val pose = FloatArray(CharArt.POSE)
@@ -257,8 +266,9 @@ class Renderer {
     private val viewH get() = (screenH - topBarH) / scale + 4f
 
     fun resetVisuals() {
-        particles.clear(); pings.clear()
-        for (v in vis) { v.squash = 0f; v.rx = Float.NaN; v.ry = Float.NaN }
+        particles.clear(); pings.clear(); flashes.clear()
+        for (v in vis) { v.squash = 0f; v.rx = Float.NaN; v.ry = Float.NaN; v.deadT = -1f; v.spawnT = 0f; v.lean = 0f; v.launch = 0f; v.idle = 0f }
+        pickups.clear(); cpRaise.clear()
     }
 
     // ------------------------------------------------------------------ background
@@ -819,6 +829,7 @@ class Renderer {
         drawGuns(g, sim, time)
         drawExitsGlow(g, sim, time)
         drawGems(g, sim, time)
+        drawPickups(g, dtFrame)
         drawTether(g, sim, time)
         drawGroundShadows(g, sim)
         drawTrails(g, sim)
@@ -847,24 +858,68 @@ class Renderer {
 
     private val lightBuf = FloatArray(3 * 160)
 
-    /** Dims the scene and lets light sources punch soft holes into the gloom. */
+    // ------------------------------------------------------------------ ray-traced light
+    private var shadows: Shadows? = null
+    private val SL_MAX = 16
+    private val slX = FloatArray(SL_MAX); private val slY = FloatArray(SL_MAX); private val slR = FloatArray(SL_MAX)
+    private val slC = IntArray(SL_MAX); private val slA = FloatArray(SL_MAX)
+    private val slPoly = Array<FloatArray?>(160) { null }
+    private val slN = IntArray(160)
+    private var slCount = 0
+    /** Short-lived lights from events: muzzle flashes, explosions, deaths, respawns. */
+    private val flashes = ArrayList<FloatArray>() // x, y, r, color(bits), life, maxLife
+    private var lastLightTime = 0f
+
+    fun flash(x: Float, y: Float, r: Float, color: Int, life: Float) { if (flashes.size < 24) flashes += floatArrayOf(x, y, r, Float.fromBits(color), life, life) }
+
+    /** Dims the scene; every light reaches only what it can see, so rock casts real shadows. */
     private fun drawLighting(g: Gfx, sim: Sim, time: Float, th: Theme) {
         val lv = sim.level
+        val sh = shadows.takeIf { it != null && it.level === lv } ?: Shadows(lv).also { shadows = it }
+        val dtL = (time - lastLightTime).coerceIn(0f, 0.1f); lastLightTime = time
         var n = 0
         val l0 = viewL - 3f; val t0 = viewT - 3f; val l1 = l0 + viewW + 6f; val t1 = t0 + viewH + 6f
-        fun light(x: Float, y: Float, r: Float) { if (n < 160 && x > l0 && x < l1 && y > t0 && y < t1) { lightBuf[n * 3] = x; lightBuf[n * 3 + 1] = y; lightBuf[n * 3 + 2] = r; n++ } }
+        fun inView(x: Float, y: Float, r: Float) = x > l0 - r && x < l1 + r && y > t0 - r && y < t1 + r
+        fun light(x: Float, y: Float, r: Float) { if (n < 160 && x > l0 && x < l1 && y > t0 && y < t1) { lightBuf[n * 3] = x; lightBuf[n * 3 + 1] = y; lightBuf[n * 3 + 2] = r; slPoly[n] = null; n++ } }
+        // shadow-casting lights first: their holes in the darkness are their visibility polygons
+        slCount = 0
+        fun shadowLight(x: Float, y: Float, r: Float, c: Int, a: Float) {
+            if (slCount >= SL_MAX || n >= 160 || !inView(x, y, r)) return
+            val i = slCount++
+            slX[i] = x; slY[i] = y; slR[i] = r; slC[i] = c; slA[i] = a
+            val poly = slPoly[n] ?: FloatArray(2 * 112)
+            slN[n] = sh.polygon(x, y, r, poly, if (r > 4f) 112 else 72)
+            slPoly[n] = poly
+            lightBuf[n * 3] = x; lightBuf[n * 3 + 1] = y; lightBuf[n * 3 + 2] = r; n++
+        }
         for (p in 0..1) {
             if (sim.phase == Sim.DEAD && sim.deadWho == p) continue
             val x = (vis[p].rx.takeIf { !it.isNaN() } ?: sim.px[p]) + Phys.PW / 2
-            val y = (vis[p].ry.takeIf { !it.isNaN() } ?: sim.py[p]) + Phys.PH / 2
-            light(x, y, 4.6f + 0.2f * sin(time * 2f + p))
+            val y = (vis[p].ry.takeIf { !it.isNaN() } ?: sim.py[p]) + Phys.PH * 0.4f
+            shadowLight(x, y, 5.6f + 0.2f * sin(time * 2f + p), if (p == ION) Pal.ION else Pal.SPORE, 0.15f)
         }
-        for (e in lv.exits) light(e.x + 0.5f, e.y + 1f, 2.6f)
+        val it = flashes.iterator()
+        while (it.hasNext()) {
+            val f = it.next(); f[4] -= dtL
+            if (f[4] <= 0f) { it.remove(); continue }
+            val k = f[4] / f[5]
+            shadowLight(f[0], f[1], f[2] * (0.6f + 0.4f * k), f[3].toRawBits(), 0.55f * k * k)
+        }
+        val tt = dt(sim)
+        for (o in lv.firebars) {
+            // the fire moves, so its shadows sweep round the room
+            val a = sim.spinAngle(o, tt); val m = o.range * 0.6f
+            shadowLight(o.x + cos(a) * m, o.y + sin(a) * m, o.range + 2.6f, Col.rgb(0xFF8A30), 0.2f + 0.04f * sin(time * 23f))
+        }
+        lv.rockets.indices.forEach { if (sim.rkLife[it] > 0) shadowLight(sim.rkX[it] - cos(sim.rkA[it]) * 0.4f, sim.rkY[it] - sin(sim.rkA[it]) * 0.4f, 4.2f, Col.rgb(0xFF9A40), 0.3f + 0.08f * sin(time * 40f)) }
+        for (e in lv.exits) shadowLight(e.x + 0.5f, e.y + 1f, 3.6f, if (e.element == ION) Pal.ION else Pal.SPORE, 0.16f)
+        for (o in lv.spinLasers) shadowLight(o.x, o.y, 3f, Pal.LASER, 0.14f)
+        // everything else: soft round light
         lv.gems.forEachIndexed { i, o -> if ((sim.gems shr i) and 1L == 0L) light(o.x + 0.5f, o.y + 0.5f, 1.4f) }
         lv.keys.forEachIndexed { i, o -> if (sim.keyState[i] == -1) light(o.x + 0.5f, o.y + 0.5f, 1.3f) }
         for (cy in vy0..vy1) for (cx in vx0..vx1) {
             val t = lv.tiles[cy * lv.cols + cx]
-            if (T.isPool(t) && (cx % 2 == 0 || !T.isPool(lv.tile(cx + 1, cy)))) light(cx + 0.5f, cy + 0.2f, 1.9f)
+            if (T.isPool(t) && (cx % 2 == 0 || !T.isPool(lv.tile(cx + 1, cy)))) light(cx + 0.5f, cy + 0.2f, 2.1f)
             if (t == T.FIELD_ION || t == T.FIELD_SPORE) if ((cx + cy) % 2 == 0) light(cx + 0.5f, cy + 0.5f, 1.2f)
         }
         lv.lasers.forEachIndexed { i, o ->
@@ -873,18 +928,22 @@ class Renderer {
             if (len > 0f) {
                 val ddx = when (o.dir) { 0 -> 1f; 2 -> -1f; else -> 0f }; val ddy = when (o.dir) { 1 -> 1f; 3 -> -1f; else -> 0f }
                 var d = 1f
-                while (d < len) { light(o.x + 0.5f + ddx * (0.5f + d), o.y + 0.5f + ddy * (0.5f + d), 1.3f); d += 2f }
+                while (d < len) { light(o.x + 0.5f + ddx * (0.5f + d), o.y + 0.5f + ddy * (0.5f + d), 1.4f); d += 2f }
             }
         }
         lv.mines.forEachIndexed { i, m -> if (sim.mineT[i] >= 0) light(m.x + 0.5f, m.y + 0.7f, if (sim.mineT[i] > 0) 2.2f else 0.9f) }
         if (sim.dronesActive) lv.drones.indices.forEach { light(sim.droneX(it, dt(sim)), sim.droneY(it, dt(sim)), 1.8f) }
-        for (t in lv.teleports) light(t.x + 0.5f, t.y + 0.6f, 1.6f)
+        for (t in lv.teleports) if (t.kind != 3) light(t.x + 0.5f, t.y + 0.6f, 1.6f)
         lv.fans.forEachIndexed { i, f -> if (sim.active(f)) light(f.x + 0.5f, f.y + 0.5f, 1.4f) }
         lv.receivers.forEachIndexed { i, o -> if (sim.recvHit[i]) light(o.x + 0.5f, o.y + 0.5f, 2f) }
-        val amb = when (lv.world) { 1 -> 70; 2 -> 78; else -> 82 }
-        g.darkness(viewL, viewT, viewW, viewH, Col.argb(amb, 4, 5, 18), lightBuf, n)
+        for (s in sim.stX.indices) { val c = sim.charge(s, tt); if (c > 0.3f) light(sim.stX[s], sim.stY[s], 0.6f + c) }
+        for (k in sim.sbLife.indices) if (sim.sbLife[k] > 0) light(sim.sbX[k], sim.sbY[k], 1.2f)
+        val amb = when (lv.world) { 1 -> 104; 2 -> 100; else -> 112 }
+        g.darkness(viewL, viewT, viewW, viewH, Col.argb(amb, 4, 5, 16), lightBuf, n, slPoly, slN)
         scatter(g, sim, time)
     }
+
+    private val polyX = FloatArray(112); private val polyY = FloatArray(112)
 
     /** Coloured light that spills onto nearby rock: plasma glows blue, goo green, lasers red… */
     private fun scatter(g: Gfx, sim: Sim, time: Float) {
@@ -898,11 +957,17 @@ class Renderer {
                 glow(cx + 1f, cy + 0.3f, 2.4f, c, 0.16f + 0.03f * sin(time * 2f + cx))
             }
         }
-        for (p in 0..1) {
-            if (sim.phase == Sim.DEAD && sim.deadWho == p) continue
-            glow(ipx(sim, p) + Phys.PW / 2, ipy(sim, p) + Phys.PH / 2, 2.6f, if (p == ION) Pal.ION else Pal.SPORE, 0.13f)
+        // coloured light that only falls where its source can see: walls catch it, rock throws shadows
+        var pi = 0
+        for (i in 0 until slCount) {
+            while (pi < slPoly.size && (slPoly[pi] == null || lightBuf[pi * 3] != slX[i] || lightBuf[pi * 3 + 1] != slY[i])) pi++
+            if (pi >= slPoly.size) break
+            val poly = slPoly[pi]!!; val m = slN[pi]
+            for (q in 0 until m) { polyX[q] = poly[q * 2]; polyY[q] = poly[q * 2 + 1] }
+            val c = slC[i]
+            g.fillPoly(polyX, polyY, m, Fill.radial(slX[i], slY[i], slR[i] * 0.95f, Col.alpha(c, slA[i]), Col.withA(c, 0)))
+            pi++
         }
-        for (e in lv.exits) glow(e.x + 0.5f, e.y + 1f, 2.6f, if (e.element == ION) Pal.ION else Pal.SPORE, 0.12f)
         lv.lasers.forEachIndexed { i, o ->
             val len = sim.laserLen[i]
             if (len <= 0f) return@forEachIndexed
@@ -1327,6 +1392,10 @@ class Renderer {
     }
 
     private val objImg = HashMap<String, GImage>()
+    private var leverAng = FloatArray(0)
+    private var lastObjTime = 0f
+    private var lastCpFlags = 0L
+    private var lastCpLevel: Level? = null
     private fun objTex(g: Gfx, name: String): GImage = objImg.getOrPut(name) { g.imageFromPixels(96, 96, TileBaker.objectPixels(name, 96)) }
 
     private fun chColor(ch: Int) = if (ch < 0) Col.WHITE else Pal.CHANNEL[ch % Pal.CHANNEL.size]
@@ -1335,11 +1404,17 @@ class Renderer {
         val lv = sim.level
         val tmp = FloatArray(4)
         // checkpoint banners: grey until reached, then lit with a lantern
+        val dtO = (time - lastObjTime).coerceIn(0f, 0.1f); lastObjTime = time
         lv.checkpoints.forEachIndexed { i, c ->
             val on = (sim.cpFlags shr i) and 1L != 0L
-            val bx0 = c.x + 0.3f; val top = c.y - 0.95f; val base = c.y + 1f
-            g.fillRect(bx0 - 0.03f, top, 0.06f, base - top, Fill.linear(bx0 - 0.03f, top, Col.rgb(0xA8AEB8), bx0 + 0.03f, top, Col.rgb(0x3A3E46)))
-            g.fillOval(bx0 - 0.15f, base - 0.07f, 0.3f, 0.1f, Fill.solid(Col.rgb(0x2A2C32)))
+            // a freshly reached flag is hoisted up the mast
+            if (on && (lastCpFlags shr i) and 1L == 0L && lastCpLevel === lv) cpRaise[i] = 0f
+            val rz = cpRaise[i]
+            if (rz != null) { val nz = rz + dtO / 0.7f; if (nz >= 1f) cpRaise.remove(i) else cpRaise[i] = nz }
+            val hoist = rz?.let { val e = 1f - (1f - it) * (1f - it) * (1f - it); (1f - e) * 1.4f } ?: 0f
+            val bx0 = c.x + 0.3f; val base = c.y + 1f; val top = c.y - 0.95f + hoist
+            g.fillOval(bx0 - 0.3f, base - 0.06f, 0.6f, 0.12f, Fill.radial(bx0, base, 0.3f, Col.argb(120, 0, 0, 0), Col.argb(0, 0, 0, 0)))
+            PropArt.mast(g).draw(g, bx0, base)
             // the banner ripples in the draft
             val bc = if (on) Col.rgb(0x46D68A) else Col.rgb(0x6A6E78)
             val m = 8
@@ -1351,12 +1426,13 @@ class Renderer {
             g.fillPoly(xs, ys, 2 * m + 2, Fill.linear(bx0, top, Col.lighten(bc, 0.2f), bx0 + 0.6f, top + 0.3f, Col.darken(bc, 0.35f)))
             if (on) {
                 g.setAdditive(true)
-                val lx = bx0; val ly = top - 0.06f
+                val lx = bx0; val ly = c.y - 1.02f
                 g.fillOval(lx - 0.5f, ly - 0.5f, 1f, 1f, Fill.radial(lx, ly, 0.5f, Col.argb(120, 160, 255, 190), Col.argb(0, 160, 255, 190)))
                 g.setAdditive(false)
                 g.fillOval(lx - 0.06f, ly - 0.06f, 0.12f, 0.12f, Fill.radial(lx, ly, 0.06f, Col.WHITE, Col.rgb(0x8AF0B0)))
-            } else g.fillOval(bx0 - 0.05f, top - 0.11f, 0.1f, 0.1f, Fill.solid(Col.rgb(0x5A5E68)))
+            } else g.fillOval(bx0 - 0.04f, c.y - 1.06f, 0.08f, 0.08f, Fill.solid(Col.rgb(0x3A3E46)))
         }
+        lastCpFlags = sim.cpFlags; lastCpLevel = lv
         // doors: heavy riveted blast doors running in a recessed steel track
         if (doorPrev.size != lv.doors.size * 4) doorPrev = FloatArray(lv.doors.size * 4) { -1f }
         lv.doors.forEachIndexed { i, d ->
@@ -1461,56 +1537,32 @@ class Renderer {
                 val x0 = p.x + p.w / 2; val y0 = p.y + p.h / 2
                 g.line(x0, y0, x0 + p.dx, y0 + p.dy, 0.04f, Col.alpha(c, 0.18f))
             }
-            g.fillRoundRect(x + 0.06f, y + 0.12f, p.w, p.h, 0.12f, Fill.solid(Col.alpha(Col.BLACK, 0.3f)))
-            g.save(); g.clipRect(x, y, p.w, p.h)
-            var tx2 = x
-            while (tx2 < x + p.w) { g.drawImage(objTex(g, "plate"), tx2, y, 1f, p.h); tx2 += 1f }
-            g.restore()
-            g.fillRect(x, y, p.w, p.h, Fill.linear(x, y, Col.argb(60, 255, 255, 255), x, y + p.h, Col.argb(110, 0, 0, 0)))
-            g.strokeRoundRect(x, y, p.w, p.h, 0.1f, 0.04f, Col.rgb(0x2A2E3A))
-            g.fillRect(x + 0.1f, y + 0.05f, p.w - 0.2f, 0.04f, Fill.solid(Col.alpha(Col.WHITE, 0.45f)))
-            for (k in 0..p.w.toInt()) g.fillOval(x + k * (p.w - 0.16f) / p.w.coerceAtLeast(1f) + 0.04f, y + p.h - 0.14f, 0.08f, 0.08f, Fill.solid(Col.rgb(0x2A2E3A)))
+            // soft contact shadow below, then the girder itself
+            g.fillRoundRect(x + 0.04f, y + 0.18f, p.w, p.h, 0.15f, Fill.linear(x, y + 0.18f, Col.argb(110, 0, 0, 0), x, y + 0.18f + p.h, Col.argb(0, 0, 0, 0)))
+            PropArt.platform(g, p.w.toInt().coerceAtLeast(1)).draw(g, x, y)
             val active = sim.active(p)
+            g.setAdditive(true)
             for (k in 0 until p.w.toInt()) {
-                val lx = x + k + 0.5f
-                g.fillOval(lx - 0.09f, y + p.h * 0.5f - 0.05f, 0.18f, 0.18f, Fill.solid(if (active) c else Col.darken(c, 0.6f)))
+                val lx = x + k + 0.5f; val ly = y + 0.27f
+                val a = if (active) 0.9f + 0.1f * sin(time * 6f + k) else 0.25f
+                g.fillRoundRect(lx - 0.1f, ly - 0.035f, 0.2f, 0.07f, 0.035f, Fill.solid(Col.alpha(c, a)))
+                if (active) g.fillOval(lx - 0.35f, ly - 0.2f, 0.7f, 0.4f, Fill.radial(lx, ly, 0.35f, Col.alpha(c, 0.35f), Col.withA(c, 0)))
             }
+            g.setAdditive(false)
         }
         // boxes
         lv.boxes.forEachIndexed { i, b ->
             val x = lerpSnap(sim.prevBx[i], sim.bx[i]); val y = lerpSnap(sim.prevBy[i], sim.by[i])
-            g.fillRoundRect(x + 0.08f, y + 0.12f, b.w, b.h, 0.08f, Fill.solid(Col.alpha(Col.BLACK, 0.35f)))
-            if (b.heavy) {
-                g.drawImage(objTex(g, "steel"), x, y, b.w, b.h)
-                g.fillRect(x, y, b.w, b.h, Fill.linear(x, y, Col.argb(40, 255, 255, 255), x, y + b.h, Col.argb(70, 0, 0, 0)))
-                g.strokeRoundRect(x + 0.03f, y + 0.03f, b.w - 0.06f, b.h - 0.06f, 0.06f, 0.07f, Col.rgb(0x22252F))
-                g.strokeRoundRect(x + 0.06f, y + 0.06f, b.w - 0.12f, b.h - 0.12f, 0.06f, 0.06f, Col.rgb(0x22252F))
-                for ((rx, ry) in listOf(0.16f to 0.16f, 0.8f to 0.16f, 0.16f to 0.8f, 0.8f to 0.8f)) g.fillOval(x + rx - 0.05f, y + ry - 0.05f, 0.1f, 0.1f, Fill.solid(Col.rgb(0xB0B8D0)))
-                // two-person icon
-                g.fillOval(x + 0.26f, y + 0.3f, 0.16f, 0.16f, Fill.solid(Pal.ION))
-                g.fillOval(x + 0.56f, y + 0.3f, 0.16f, 0.16f, Fill.solid(Pal.SPORE))
-                g.fillRoundRect(x + 0.22f, y + 0.48f, 0.24f, 0.22f, 0.08f, Fill.solid(Pal.ION))
-                g.fillRoundRect(x + 0.52f, y + 0.48f, 0.24f, 0.22f, 0.08f, Fill.solid(Pal.SPORE))
-            } else {
-                g.drawImage(objTex(g, "wood"), x, y, b.w, b.h)
-                // frame, diagonal brace and steel corner brackets
-                g.strokeRoundRect(x + 0.05f, y + 0.05f, b.w - 0.1f, b.h - 0.1f, 0.04f, 0.09f, Col.rgb(0x4A2C12))
-                g.line(x + 0.14f, y + b.h - 0.14f, x + b.w - 0.14f, y + 0.14f, 0.12f, Col.rgb(0x5A3618))
-                g.line(x + 0.14f, y + b.h - 0.14f, x + b.w - 0.14f, y + 0.14f, 0.04f, Col.alpha(Col.rgb(0xD8A060), 0.6f))
-                for ((cx2, cy2) in listOf(0f to 0f, b.w - 0.2f to 0f, 0f to b.h - 0.2f, b.w - 0.2f to b.h - 0.2f)) {
-                    g.fillRoundRect(x + cx2, y + cy2, 0.2f, 0.2f, 0.04f, Fill.linear(x + cx2, y + cy2, Col.rgb(0xB0B4C0), x + cx2, y + cy2 + 0.2f, Col.rgb(0x50545E)))
-                    g.fillOval(x + cx2 + 0.07f, y + cy2 + 0.07f, 0.06f, 0.06f, Fill.solid(Col.rgb(0x2A2A30)))
-                }
-                g.fillRect(x, y, b.w, b.h, Fill.linear(x, y, Col.argb(35, 255, 230, 200), x, y + b.h, Col.argb(60, 0, 0, 0)))
-            }
+            g.fillOval(x - 0.08f, y + b.h - 0.08f, b.w + 0.16f, 0.2f, Fill.radial(x + b.w / 2, y + b.h, b.w * 0.62f, Col.argb(140, 0, 0, 0), Col.argb(0, 0, 0, 0)))
+            if (b.heavy) PropArt.heavyCrate(g).draw(g, x, y) else PropArt.crate(g).draw(g, x, y)
         }
         // plates
         lv.plates.forEachIndexed { i, o ->
             val c = chColor(o.ch)
             val down = sim.plateDown[i]
-            val h = if (down) 0.06f else 0.14f
-            g.fillRoundRect(o.x + 0.05f, o.y + 0.92f, o.w - 0.1f, 0.08f, 0.03f, Fill.solid(Col.rgb(0x2A2A34)))
-            g.fillRoundRect(o.x + 0.12f, o.y + 1f - 0.06f - h, o.w - 0.24f, h, 0.05f, Fill.linear(o.x, o.y + 0.8f, Col.lighten(c, 0.3f), o.x, o.y + 1f, Col.darken(c, 0.3f)))
+            val wI = o.w.toInt().coerceAtLeast(1)
+            PropArt.platePad(g, wI, c).draw(g, o.x, o.y + if (down) 0.06f else 0f)
+            PropArt.plateBase(g, wI).draw(g, o.x, o.y)
             if (down) { g.setAdditive(true); g.fillOval(o.x - 0.2f, o.y + 0.5f, o.w + 0.4f, 0.8f, Fill.radial(o.x + o.w / 2, o.y + 0.9f, o.w * 0.7f, Col.alpha(c, 0.5f), Col.withA(c, 0))); g.setAdditive(false) }
         }
         // levers
@@ -1518,19 +1570,27 @@ class Renderer {
             val c = chColor(o.ch)
             val cx = o.x + 0.5f; val by = o.y + 1f
             val a = if (sim.leverOn[i]) 0.6f else -0.6f
-            val ex = cx + sin(a) * 0.55f; val ey = by - 0.15f - cos(a) * 0.55f
-            g.line(cx, by - 0.15f, ex, ey, 0.08f, Col.rgb(0xA0A0B0))
-            g.fillOval(ex - 0.12f, ey - 0.12f, 0.24f, 0.24f, Fill.radial(ex - 0.04f, ey - 0.04f, 0.14f, Col.lighten(c, 0.5f), c))
-            g.fillRoundRect(o.x + 0.2f, by - 0.22f, 0.6f, 0.22f, 0.1f, Fill.linear(o.x, by - 0.22f, Col.rgb(0x6A6A7A), o.x, by, Col.rgb(0x2E2E38)))
-            g.fillOval(cx - 0.06f, by - 0.18f, 0.12f, 0.12f, Fill.solid(if (sim.leverOn[i]) c else Col.darken(c, 0.6f)))
+            // the handle swings with a little overshoot when thrown
+            val tgt = if (sim.leverOn[i]) 0.6f else -0.6f
+            if (leverAng.size != lv.levers.size * 2) leverAng = FloatArray(lv.levers.size * 2) { if (it % 2 == 0) (if (lv.levers[it / 2].initial) 0.6f else -0.6f) else 0f }
+            var av = leverAng[i * 2 + 1]; var aa = leverAng[i * 2]
+            av += ((tgt - aa) * 420f - av * 22f) * (1f / 60f); aa += av * (1f / 60f)
+            leverAng[i * 2] = aa; leverAng[i * 2 + 1] = av
+            g.save(); g.translate(cx, by - 0.15f); g.rotate(aa); PropArt.leverHandle(g, c).draw(g, 0f, 0f); g.restore()
+            PropArt.leverBase(g).draw(g, o.x, o.y)
+            g.setAdditive(true)
+            val lc = if (sim.leverOn[i]) c else Col.darken(c, 0.7f)
+            g.fillOval(o.x + 0.72f, by - 0.13f, 0.08f, 0.08f, Fill.solid(lc))
+            if (sim.leverOn[i]) g.fillOval(o.x + 0.56f, by - 0.29f, 0.4f, 0.4f, Fill.radial(o.x + 0.76f, by - 0.09f, 0.2f, Col.alpha(c, 0.5f), Col.withA(c, 0)))
+            g.setAdditive(false)
         }
         // timed buttons
         lv.buttons.forEachIndexed { i, o ->
             val c = chColor(o.ch)
             val on = sim.buttonT[i] > 0
             val cx = o.x + 0.5f; val by = o.y + 1f
-            g.fillRoundRect(o.x + 0.15f, by - 0.12f, 0.7f, 0.12f, 0.04f, Fill.solid(Col.rgb(0x2A2A34)))
-            g.fillOval(cx - 0.25f, by - (if (on) 0.2f else 0.3f), 0.5f, 0.3f, Fill.radial(cx, by - 0.25f, 0.3f, Col.lighten(c, 0.4f), Col.darken(c, 0.3f)))
+            PropArt.buttonCap(g, c).draw(g, o.x, o.y + if (on) 0.07f else 0f)
+            PropArt.buttonBase(g).draw(g, o.x, o.y)
             if (on) {
                 val frac = sim.buttonT[i] / (o.time * 60f)
                 val n = 16
@@ -1543,7 +1603,7 @@ class Renderer {
             val c = chColor(f.ch)
             val on = sim.active(f)
             val x = f.x; val y = f.y + 0.6f
-            g.fillRoundRect(x, y, 1f, 0.4f, 0.08f, Fill.linear(x, y, Col.rgb(0x707888), x, y + 0.4f, Col.rgb(0x30343E)))
+            PropArt.fanHousing(g).draw(g, f.x, f.y)
             val sp = if (on) time * 14f else 0.3f
             for (k in 0 until 3) {
                 val a = sp + k * 2.094f
@@ -1562,19 +1622,14 @@ class Renderer {
         lv.receivers.forEachIndexed { i, o ->
             val c = chColor(o.ch)
             val hit = sim.recvHit[i]
-            g.fillRoundRect(o.x + 0.1f, o.y + 0.1f, 0.8f, 0.8f, 0.12f, Fill.linear(o.x, o.y, Col.rgb(0x5A6070), o.x, o.y + 1, Col.rgb(0x2A2E38)))
             val cx = o.x + 0.5f; val cy = o.y + 0.5f
-            xs[0] = cx; ys[0] = cy - 0.28f; xs[1] = cx + 0.2f; ys[1] = cy; xs[2] = cx; ys[2] = cy + 0.28f; xs[3] = cx - 0.2f; ys[3] = cy
-            g.fillPoly(xs, ys, 4, Fill.solid(if (hit) Col.lighten(c, 0.3f) else Col.darken(c, 0.55f)))
+            PropArt.receiver(g, c, hit).draw(g, o.x, o.y)
             if (hit) { g.setAdditive(true); g.fillOval(cx - 0.8f, cy - 0.8f, 1.6f, 1.6f, Fill.radial(cx, cy, 0.8f, Col.alpha(c, 0.6f), Col.withA(c, 0))); g.setAdditive(false) }
         }
         // laser emitters
         lv.lasers.forEach { o ->
-            g.fillRoundRect(o.x + 0.04f, o.y + 0.04f, 0.92f, 0.92f, 0.14f, Fill.linear(o.x, o.y, Col.rgb(0x6A5060), o.x, o.y + 1, Col.rgb(0x30202A)))
-            val lx = o.x + 0.5f + when (o.dir) { 0 -> 0.32f; 2 -> -0.32f; else -> 0f }
-            val ly = o.y + 0.5f + when (o.dir) { 1 -> 0.32f; 3 -> -0.32f; else -> 0f }
-            g.fillOval(lx - 0.14f, ly - 0.14f, 0.28f, 0.28f, Fill.radial(lx, ly, 0.14f, Col.WHITE, Pal.LASER))
-            if (o.ch >= 0) g.fillOval(o.x + 0.38f, o.y + 0.38f, 0.24f, 0.24f, Fill.solid(chColor(o.ch)))
+            g.save(); g.translate(o.x + 0.5f, o.y + 0.5f); g.rotate(o.dir * 1.5707964f); PropArt.emitter(g).draw(g, -0.5f, -0.5f); g.restore()
+            if (o.ch >= 0) { g.fillOval(o.x + 0.4f, o.y + 0.4f, 0.2f, 0.2f, Fill.radial(o.x + 0.47f, o.y + 0.47f, 0.12f, Col.lighten(chColor(o.ch), 0.4f), chColor(o.ch))) }
             if (o.blinkOn > 0f && sim.diff != Diff.NORMAL) {
                 val w = sim.blinkWarn(o)
                 g.strokeRoundRect(o.x + 0.08f, o.y + 0.08f, 0.84f, 0.84f, 0.12f, 0.06f, Col.alpha(Col.rgb(0xFFD23A), 0.35f + 0.65f * w * (0.5f + 0.5f * sin(time * 40f))))
@@ -1702,6 +1757,10 @@ class Renderer {
     /** A riveted steel mounting plate. */
     private fun mountPlate(g: Gfx, cx: Float, cy: Float, r: Float) {
         g.fillRoundRect(cx - r + 0.04f, cy - r + 0.06f, r * 2, r * 2, 0.12f, Fill.solid(Col.argb(90, 0, 0, 0)))
+        PropArt.gunMount(g).draw(g, cx, cy); return
+    }
+    private fun mountPlateOld(g: Gfx, cx: Float, cy: Float, r: Float) {
+        g.fillRoundRect(cx - r + 0.04f, cy - r + 0.06f, r * 2, r * 2, 0.12f, Fill.solid(Col.argb(90, 0, 0, 0)))
         g.fillRoundRect(cx - r, cy - r, r * 2, r * 2, 0.12f, Fill.linear(cx - r, cy - r, Col.rgb(0x6E747E), cx + r, cy + r, Col.rgb(0x262A32)))
         g.strokeRoundRect(cx - r, cy - r, r * 2, r * 2, 0.12f, 0.02f, Col.argb(120, 220, 230, 240))
         for (k in 0 until 4) {
@@ -1711,7 +1770,8 @@ class Renderer {
     }
 
     /** A gun barrel along +x from the origin (already rotated). */
-    private fun barrel(g: Gfx, len: Float, w: Float) {
+    private fun barrel(g: Gfx, len: Float, w: Float) { PropArt.barrel(g, len, w).draw(g, 0f, 0f) }
+    private fun barrelOld(g: Gfx, len: Float, w: Float) {
         g.fillRoundRect(0f, -w / 2, len, w, w * 0.3f, Fill.linear(0f, -w / 2, Col.rgb(0x9AA0AA), 0f, w / 2, Col.rgb(0x1E2228)))
         g.line(0.05f, -w * 0.25f, len - 0.04f, -w * 0.25f, 0.012f, Col.argb(140, 255, 255, 255))
         g.fillRoundRect(len - 0.1f, -w * 0.62f, 0.1f, w * 1.24f, 0.03f, Fill.linear(len - 0.1f, -w * 0.6f, Col.rgb(0x7A808A), len - 0.1f, w * 0.6f, Col.rgb(0x22262C)))
@@ -1759,7 +1819,7 @@ class Renderer {
             barrel(g, 0.72f, 0.12f)
             g.fillRoundRect(0.1f, -0.11f, 0.26f, 0.06f, 0.02f, Fill.solid(Col.rgb(0x30343C)))   // scope
             g.restore()
-            g.fillOval(cx - 0.3f, cy - 0.3f, 0.6f, 0.6f, Fill.radial(cx - 0.1f, cy - 0.12f, 0.4f, Col.rgb(0x8A909C), Col.rgb(0x1C2026)))
+            g.save(); g.translate(cx, cy); g.rotate(sim.sentA[i]); PropArt.sentryHead(g).draw(g, 0f, 0f); g.restore()
             val eye = if (sim.sentSee[i]) 0.4f + 0.6f * (sim.sentT[i] / per).coerceIn(0f, 1f) else 0.15f
             val ex = cx + cos(sim.sentA[i]) * 0.12f; val ey = cy + sin(sim.sentA[i]) * 0.12f
             g.fillOval(ex - 0.09f, ey - 0.09f, 0.18f, 0.18f, Fill.radial(ex - 0.02f, ey - 0.02f, 0.1f, Col.mix(Col.rgb(0x401010), Col.rgb(0xFF3030), eye), Col.rgb(0x100404)))
@@ -1770,10 +1830,7 @@ class Renderer {
             val cx = o.x + 0.5f; val cy = o.y + 0.5f
             mountPlate(g, cx, cy, 0.44f)
             g.save(); g.translate(cx, cy); g.rotate(dirAngle(o.dir))
-            g.fillRoundRect(-0.2f, -0.24f, 0.78f, 0.48f, 0.1f, Fill.linear(0f, -0.24f, Col.rgb(0x6A7A5A), 0f, 0.24f, Col.rgb(0x22281C)))
-            g.fillRect(0.0f, -0.24f, 0.06f, 0.48f, Fill.solid(Col.rgb(0xD8B030)))
-            g.fillRect(0.12f, -0.24f, 0.06f, 0.48f, Fill.solid(Col.rgb(0x181818)))
-            g.fillOval(0.5f, -0.18f, 0.14f, 0.36f, Fill.solid(Col.rgb(0x0A0A0A)))
+            PropArt.rocketPod(g).draw(g, 0f, 0f)
             if (sim.rkLife[i] <= 0 && sim.rkCool[i] < 40) {
                 // the next rocket sliding into the tube
                 g.fillOval(0.48f, -0.1f, 0.14f, 0.2f, Fill.radial(0.55f, 0f, 0.1f, Col.rgb(0xE04030), Col.rgb(0x601010)))
@@ -1963,14 +2020,12 @@ class Renderer {
                     g.strokeOval(cx - r, by - 0.15f - r, r * 2, r * 2, 0.05f, Col.alpha(Pal.LASER, 0.3f + 0.5f * k))
                     g.fillOval(cx - r, by - 0.15f - r, r * 2, r * 2, Fill.radial(cx, by - 0.15f, r, Col.argb((60 * k).toInt(), 255, 60, 40), Col.argb(0, 255, 60, 40)))
                 }
-                g.fillRoundRect(cx - 0.36f, by - 0.12f, 0.72f, 0.12f, 0.04f, Fill.solid(Col.rgb(0x2A2A30)))
-                g.fillOval(cx - 0.3f, by - 0.32f, 0.6f, 0.4f, Fill.linear(cx, by - 0.32f, Col.rgb(0x6A6A78), cx, by, Col.rgb(0x26262E)))
-                for (k in -1..1) g.line(cx + k * 0.2f, by - 0.2f, cx + k * 0.26f, by - 0.36f, 0.04f, Col.rgb(0x9A9AA8))
+                PropArt.mine(g).draw(g, m.x, m.y)
             }
             g.setAdditive(true)
             val lc = if (lamp) Col.rgb(0xFF3030) else Col.rgb(0x501010)
-            g.fillOval(cx - 0.07f, by - 0.38f, 0.14f, 0.14f, Fill.solid(lc))
-            if (lamp) g.fillOval(cx - 0.45f, by - 0.76f, 0.9f, 0.9f, Fill.radial(cx, by - 0.31f, 0.45f, Col.argb(150, 255, 40, 40), Col.argb(0, 255, 40, 40)))
+            g.fillOval(cx - 0.05f, by - 0.27f, 0.1f, 0.07f, Fill.solid(lc))
+            if (lamp) g.fillOval(cx - 0.45f, by - 0.69f, 0.9f, 0.9f, Fill.radial(cx, by - 0.24f, 0.45f, Col.argb(150, 255, 40, 40), Col.argb(0, 255, 40, 40)))
             g.setAdditive(false)
         }
     }
@@ -1985,25 +2040,24 @@ class Renderer {
             g.setAdditive(true)
             g.fillOval(cx - 0.9f, cy - 0.9f, 1.8f, 1.8f, Fill.radial(cx, cy, 0.9f, Col.argb(110, 255, 60, 60), Col.argb(0, 255, 60, 60)))
             g.setAdditive(false)
-            val n = 10
-            val rot = time * 5f + i
-            for (k in 0 until n) {
-                val a = rot + k * 2f * PI.toFloat() / n
-                val a1 = a - 0.22f; val a2 = a + 0.22f
-                xs[k * 3] = cx + cos(a1) * r * 0.8f; ys[k * 3] = cy + sin(a1) * r * 0.8f
-                xs[k * 3 + 1] = cx + cos(a) * r * 1.45f; ys[k * 3 + 1] = cy + sin(a) * r * 1.45f
-                xs[k * 3 + 2] = cx + cos(a2) * r * 0.8f; ys[k * 3 + 2] = cy + sin(a2) * r * 0.8f
-            }
-            g.fillPoly(xs, ys, n * 3, Fill.solid(Col.rgb(0x5A1020)))
-            g.fillOval(cx - r, cy - r, r * 2, r * 2, Fill.radial(cx - r * 0.3f, cy - r * 0.3f, r * 1.3f, Col.rgb(0xFF6A5A), Col.rgb(0x8A0A1A)))
+            // hovering: a slight bob and tilt into the direction of travel, thruster flames
+            val bob = sin(time * 3.1f + i) * 0.04f
+            val tilt = sin(time * 0.9f + i * 2f) * 0.12f
+            g.setAdditive(true)
+            for (sd in floatArrayOf(-1f, 1f)) { val tx0 = cx + sd * 0.46f; val ty0 = cy + bob + 0.1f; g.fillOval(tx0 - 0.08f, ty0, 0.16f, 0.28f + 0.06f * sin(time * 40f + sd), Fill.radial(tx0, ty0 + 0.05f, 0.18f, Col.argb(200, 255, 170, 90), Col.argb(0, 255, 80, 30))) }
+            g.setAdditive(false)
+            g.save(); g.translate(cx, cy + bob); g.rotate(tilt); PropArt.drone(g).draw(g, 0f, 0f); g.restore()
             // eye tracks the nearest player
             var tx = sim.px[0] + Phys.PW / 2; var ty = sim.py[0] + Phys.PH / 2
             val ox = sim.px[1] + Phys.PW / 2; val oy = sim.py[1] + Phys.PH / 2
             if ((ox - cx) * (ox - cx) + (oy - cy) * (oy - cy) < (tx - cx) * (tx - cx) + (ty - cy) * (ty - cy)) { tx = ox; ty = oy }
             val dl = sqrt((tx - cx) * (tx - cx) + (ty - cy) * (ty - cy)).coerceAtLeast(0.01f)
-            val ex = cx + (tx - cx) / dl * r * 0.3f; val ey = cy + (ty - cy) / dl * r * 0.3f
-            g.fillOval(ex - r * 0.45f, ey - r * 0.38f, r * 0.9f, r * 0.76f, Fill.solid(Col.rgb(0xFFF2C0)))
-            g.fillOval(ex - r * 0.18f + (tx - cx) / dl * r * 0.12f, ey - r * 0.22f, r * 0.36f, r * 0.44f, Fill.solid(Col.rgb(0x200008)))
+            val ex = cx + (tx - cx) / dl * r * 0.22f; val ey = cy + (ty - cy) / dl * r * 0.18f + sin(time * 3.1f + i) * 0.04f
+            g.setAdditive(true)
+            g.fillOval(ex - 0.2f, ey - 0.2f, 0.4f, 0.4f, Fill.radial(ex, ey, 0.2f, Col.argb(220, 255, 70, 50), Col.argb(0, 255, 40, 30)))
+            g.setAdditive(false)
+            g.fillOval(ex - 0.075f, ey - 0.075f, 0.15f, 0.15f, Fill.radial(ex - 0.02f, ey - 0.02f, 0.09f, Col.rgb(0xFFE0C0), Col.rgb(0xE02010)))
+            g.fillOval(ex - 0.03f, ey - 0.04f, 0.03f, 0.025f, Fill.solid(Col.argb(230, 255, 255, 255)))
         }
     }
 
@@ -2138,10 +2192,8 @@ class Renderer {
             g.setAdditive(true)
             g.fillOval(cx - 0.5f, cy - 0.5f, 1f, 1f, Fill.radial(cx, cy, 0.5f, Col.alpha(Pal.GOLD, 0.45f), Col.withA(Pal.GOLD, 0)))
             g.setAdditive(false)
-            g.strokeOval(cx - 0.3f, cy - 0.14f, 0.26f, 0.26f, 0.07f, Pal.GOLD)
-            g.line(cx - 0.04f, cy, cx + 0.3f, cy, 0.08f, Pal.GOLD)
-            g.line(cx + 0.18f, cy, cx + 0.18f, cy + 0.12f, 0.07f, Pal.GOLD)
-            g.line(cx + 0.28f, cy, cx + 0.28f, cy + 0.1f, 0.07f, Pal.GOLD)
+            g.save(); g.translate(cx, cy); g.rotate(-0.25f + 0.12f * sin(time * 1.7f)); PropArt.key(g).draw(g, 0f, 0f); g.restore()
+            if ((time * 0.7f + i) % 1f < 0.12f) { val sx = cx - 0.16f + ((time * 0.7f + i) % 1f) * 4f; g.setAdditive(true); g.fillOval(sx - 0.06f, cy - 0.06f, 0.12f, 0.12f, Fill.radial(sx, cy, 0.06f, Col.argb(220, 255, 250, 220), Col.argb(0, 255, 230, 160))); g.setAdditive(false) }
         }
     }
 
@@ -2222,14 +2274,39 @@ class Renderer {
         for (p in 0..1) {
             val v = vis[p]
             val dead = sim.phase == Sim.DEAD && sim.deadWho == p
-            if (dead) continue
+            if (dead) {
+                // the body pops: flattens and spreads for a moment, then is gone in a puff of motes
+                if (v.deadT < 0f) v.deadT = 0f
+                v.deadT += dt
+                if (v.deadT < 0.28f && !v.rx.isNaN()) {
+                    val k = v.deadT / 0.28f
+                    drawCharacter(g, p, v.rx + Phys.PW / 2, v.ry + Phys.PH, 1f + k * 0.9f, (1f - k).coerceAtLeast(0.05f) * (1f + 0.2f * (1f - k)), sim.pface[p], 0f, v.walk, time, p, pose = v.pose, faceF = v.faceAnim)
+                    if (particles.rnd() < 0.8f) particles.add(v.rx + particles.rnd() * Phys.PW, v.ry + Phys.PH * (0.3f + 0.7f * particles.rnd()), (particles.rnd() - 0.5f) * 1.5f, -1.5f - particles.rnd() * 2f, 0.8f, 0.04f, if (p == ION) Pal.ION_GLOW else Pal.SPORE_GLOW, -1f)
+                }
+                continue
+            }
+            if (v.deadT >= 0f) { v.deadT = -1f; v.spawnT = 0f }
             // generated in-between frame: interpolate between simulation steps
             v.rx = ipx(sim, p); v.ry = ipy(sim, p)
             val grounded = sim.pground[p] != 0
             if (grounded && !v.lastGround) v.squash = 0.28f
+            // take-off: a quick crouch-and-spring stretch on the first frames of a jump
+            if (!grounded && v.lastGround && sim.pvy[p] < -5f) v.launch = 1f
             v.lastGround = grounded
             v.squash *= 0.82f
-            val stretch = if (!grounded) (-sim.pvy[p] / 40f).coerceIn(-0.12f, 0.15f) else 0f
+            v.launch *= 0.8f
+            // lean forward into a run, back when braking; a little sway in the air
+            val acc = (sim.pvx[p] - v.lastVx) / dt.coerceAtLeast(1e-3f); v.lastVx = sim.pvx[p]
+            val leanT = (sim.pvx[p] / Phys.RUN * 0.07f + (acc / 70f).coerceIn(-1f, 1f) * 0.06f).coerceIn(-0.14f, 0.14f) * (if (grounded) 1f else 0.5f)
+            v.lean += (leanT - v.lean) * min(1f, dt * 10f)
+            // idle fidgets: a happy little bounce now and then
+            if (grounded && abs(sim.pvx[p]) < 0.2f) v.idle += dt else v.idle = 0f
+            if (v.idle > 4f && (time + p * 1.7f) % 5f < dt * 1.01f) v.squash = 0.14f
+            // (re)appearing: grow out of a burst of light with an overshoot
+            v.spawnT += dt
+            val sp = (v.spawnT / 0.45f).coerceIn(0f, 1f)
+            val appear = if (sp >= 1f) 1f else 1f + 2.2f * (sp - 1f).let { it * it * it } + 1.2f * (sp - 1f).let { it * it }
+            val stretch = (if (!grounded) (-sim.pvy[p] / 40f).coerceIn(-0.12f, 0.15f) else 0f) + v.launch * 0.16f
             // stride: about two tiles per running cycle
             if (grounded && abs(sim.pvx[p]) > 0.5f) v.walk += dt * abs(sim.pvx[p]) * 2.9f else v.walk *= 0.8f
             // skeletal pose, eased between states so limbs never snap
@@ -2251,9 +2328,18 @@ class Renderer {
             // on a turn the skirt keeps swinging the old way for a moment
             if (!v.faceAnim.isNaN() && target * v.faceAnim < 0f && abs(v.faceAnim) > 0.9f) v.pose[CharArt.P_SWAY] += 0.35f
             v.faceAnim = if (v.faceAnim.isNaN()) target else v.faceAnim + (target - v.faceAnim) * min(1f, dt * 20f)
-            val sqx = if (rig.creature) 1f + v.squash - stretch * 0.6f else 1f - stretch * 0.6f
-            val sqy = if (rig.creature) 1f - v.squash + stretch else 1f + stretch
-            drawCharacter(g, p, v.rx + Phys.PW / 2, v.ry + Phys.PH, sqx, sqy, sim.pface[p], sim.pvx[p], v.walk, time, p, pose = v.pose, faceF = v.faceAnim)
+            val sqx = (if (rig.creature) 1f + v.squash - stretch * 0.6f else 1f - stretch * 0.6f) * appear
+            val sqy = (if (rig.creature) 1f - v.squash + stretch else 1f + stretch) * appear
+            val fx = v.rx + Phys.PW / 2; val fy = v.ry + Phys.PH
+            g.save(); g.translate(fx, fy); g.rotate(v.lean); g.translate(-fx, -fy)
+            drawCharacter(g, p, fx, fy, sqx, sqy, sim.pface[p], sim.pvx[p], v.walk, time, p, pose = v.pose, faceF = v.faceAnim)
+            g.restore()
+            if (sp < 1f) {
+                g.setAdditive(true)
+                val r = 0.3f + sp * 0.9f; val cy = v.ry + Phys.PH * 0.5f
+                g.fillOval(fx - r, cy - r, r * 2, r * 2, Fill.radial(fx, cy, r, Col.argb((220 * (1f - sp)).toInt(), 230, 250, 255), Col.argb(0, 150, 220, 255)))
+                g.setAdditive(false)
+            }
             // a shield shimmers around its owner; after it breaks, a short flicker of grace
             if (sim.shieldLeft[p] > 0 || sim.invuln[p] > 0) {
                 val cx = v.rx + Phys.PW / 2; val cy = v.ry + Phys.PH * 0.5f
@@ -2266,6 +2352,29 @@ class Renderer {
             if (sim.ppush[p]) {
                 if (particles.rnd() < 0.3f) particles.add(v.rx + Phys.PW / 2 - sim.pface[p] * 0.3f, v.ry + Phys.PH, -sim.pface[p] * 0.5f, -0.4f, 0.4f, 0.05f, Col.alpha(Col.WHITE, 0.5f))
             }
+        }
+    }
+
+    /** Collected gems flying up and fading: x, y, colour(bits), age. */
+    private val pickups = ArrayList<FloatArray>()
+    /** Checkpoint banners being hoisted: index -> 0..1. */
+    private val cpRaise = HashMap<Int, Float>()
+
+    private fun drawPickups(g: Gfx, dt: Float) {
+        val it = pickups.iterator()
+        while (it.hasNext()) {
+            val q = it.next(); q[3] += dt
+            val t = q[3] / 0.7f
+            if (t >= 1f) { it.remove(); continue }
+            val e = 1f - (1f - t) * (1f - t)
+            val sz = 0.7f * (1f + 0.6f * e)
+            val fr = GemArt.frames(g, q[2].toRawBits())
+            val img = fr[((t * 40f).toInt()) % fr.size]
+            val x = q[0]; val y = q[1] - 1.4f * e
+            g.drawImage(img, x - sz / 2, y - sz / 2, sz, sz, 1f - t * t)
+            g.setAdditive(true)
+            g.fillOval(x - sz, y - sz, sz * 2, sz * 2, Fill.radial(x, y, sz, Col.alpha(q[2].toRawBits(), 0.5f * (1f - t)), Col.withA(q[2].toRawBits(), 0)))
+            g.setAdditive(false)
         }
     }
 
@@ -2531,6 +2640,20 @@ class Renderer {
     // ------------------------------------------------------------------ events → particles
     fun onEvent(type: Int, x: Float, y: Float, who: Int) {
         val c = when (who) { ION -> Pal.ION_GLOW; SPORE -> Pal.SPORE_GLOW; else -> Col.WHITE }
+        // events light up their surroundings for a moment (with shadows)
+        when (type) {
+            Ev.BOOM -> flash(x, y, 7.5f, Col.rgb(0xFFA040), 0.55f)
+            Ev.SHOOT -> flash(x, y, 2.8f, Col.rgb(0xFFC070), 0.09f)
+            Ev.LAUNCH -> flash(x, y, 3.4f, Col.rgb(0xFFA050), 0.25f)
+            Ev.HIT -> flash(x, y, 1.8f, Col.rgb(0xFFD090), 0.1f)
+            Ev.DIE -> flash(x, y, 5f, if (who < 0) Pal.LASER else c, 0.5f)
+            Ev.RESPAWN -> flash(x, y, 5f, Col.rgb(0xBFF8FF), 0.7f)
+            Ev.SAVE -> flash(x, y, 3.5f, Col.rgb(0x9AF8C0), 0.7f)
+            Ev.SHIELD -> flash(x, y, 3.5f, Col.rgb(0xBFE8FF), 0.35f)
+            Ev.TELEPORT -> flash(x, y, 3.5f, c, 0.35f)
+            Ev.GEM -> { flash(x, y, 2.4f, c, 0.35f); if (pickups.size < 8) pickups += floatArrayOf(x, y, Float.fromBits(if (who == SPORE) Col.rgb(0x2FD26A) else Col.rgb(0x3FA8FF)), 0f) }
+            Ev.SHATTER, Ev.CRUMBLE -> flash(x, y, 2f, Col.rgb(0xC0B8A0), 0.12f)
+        }
         when (type) {
             Ev.JUMP -> particles.dust(x, y, 7, 1.2f)
             Ev.LAND -> { particles.dust(x, y, 6, 1.8f, -1f); particles.dust(x, y, 6, 1.8f, 1f); if (who in 0..1) vis[who].squash = 0.3f }

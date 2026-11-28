@@ -117,7 +117,13 @@ class CanvasGfx(var canvas: Canvas, override var width: Float, override var heig
 
     override fun setAdditive(on: Boolean) { additive = on }
 
-    override fun darkness(x: Float, y: Float, w: Float, h: Float, color: Int, lights: FloatArray, n: Int) {
+    override fun darkness(x: Float, y: Float, w: Float, h: Float, color: Int, lights: FloatArray, n: Int) =
+        darkness(x, y, w, h, color, lights, n, noShapes, noN)
+
+    private val noShapes = arrayOfNulls<FloatArray>(0); private val noN = IntArray(0)
+    private val shapePath = Path()
+
+    override fun darkness(x: Float, y: Float, w: Float, h: Float, color: Int, lights: FloatArray, n: Int, shapes: Array<FloatArray?>, shapeN: IntArray) {
         // render the shadow mask at quarter resolution, then stretch it (soft edges for free)
         canvas.getMatrix(matrix); matrix.getValues(mtx)
         val sx = mtx[0] / 4f
@@ -134,7 +140,15 @@ class CanvasGfx(var canvas: Canvas, override var width: Float, override var heig
         for (i in 0 until n) {
             val cx = (lights[i * 3] - x) * k; val cy = (lights[i * 3 + 1] - y) * k; val r = lights[i * 3 + 2] * k
             darkPaint.shader = RadialGradient(cx, cy, r, intArrayOf(0xFF000000.toInt(), 0xC8000000.toInt(), 0x00000000), floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
-            c.drawCircle(cx, cy, r, darkPaint)
+            val poly = if (i < shapes.size) shapes[i] else null
+            if (poly != null && shapeN[i] >= 3) {
+                // the light only reaches what it can see: rock casts a shadow
+                shapePath.rewind()
+                shapePath.moveTo((poly[0] - x) * k, (poly[1] - y) * k)
+                for (q in 1 until shapeN[i]) shapePath.lineTo((poly[q * 2] - x) * k, (poly[q * 2 + 1] - y) * k)
+                shapePath.close()
+                c.drawPath(shapePath, darkPaint)
+            } else c.drawCircle(cx, cy, r, darkPaint)
         }
         src.set(0, 0, bw, bh); rect.set(x, y, x + w, y + h)
         imgPaint.alpha = 255

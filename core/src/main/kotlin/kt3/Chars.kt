@@ -46,13 +46,13 @@ fun interface Mat { fun eval(s: Surf, x: Float, y: Float, u: Float, v: Float, w:
 class Prim(val ell: Boolean, val ax: Float, val ay: Float, val bx: Float, val by: Float, val r0: Float, val r1: Float,
            val z: Float, val depth: Float, val mat: Mat, val cut: Float, val box: Boolean = false)
 
-private fun cap(ax: Float, ay: Float, bx: Float, by: Float, r0: Float, r1: Float, z: Float, mat: Mat, depth: Float = 1f, cut: Float = 9f) =
+internal fun cap(ax: Float, ay: Float, bx: Float, by: Float, r0: Float, r1: Float, z: Float, mat: Mat, depth: Float = 1f, cut: Float = 9f) =
     Prim(false, ax, ay, bx, by, r0, r1, z, depth, mat, cut)
-private fun ell(cx: Float, cy: Float, rx: Float, ry: Float, z: Float, mat: Mat, rot: Float = 0f, depth: Float = 1f, cut: Float = 9f) =
+internal fun ell(cx: Float, cy: Float, rx: Float, ry: Float, z: Float, mat: Mat, rot: Float = 0f, depth: Float = 1f, cut: Float = 9f) =
     Prim(true, cx, cy, rx, ry, rot, 0f, z, depth, mat, cut)
 
 /** Rounded box with a bevelled (pillow) profile: centre, half sizes, corner radius, bevel width. */
-private fun box(cx: Float, cy: Float, hx: Float, hy: Float, r: Float, bevel: Float, z: Float, mat: Mat, depth: Float = 1f, cut: Float = 9f) =
+internal fun box(cx: Float, cy: Float, hx: Float, hy: Float, r: Float, bevel: Float, z: Float, mat: Mat, depth: Float = 1f, cut: Float = 9f) =
     Prim(false, cx, cy, hx, hy, r, bevel, z, depth, mat, cut, box = true)
 
 /** Additive light drawn over a part at runtime (cores, visors, eyes). */

@@ -238,65 +238,130 @@ object Materials {
                 light(m, alb, if (wall) 5f else 12f, if (world == 4) 0.5f else 0.25f, if (world == 4) 60f else 30f, spec, cavity = if (wall) 3f else 5f)
             }
             "rock1", "wall1" -> {
-                // forge: soot-covered bricks with glowing lava cracks
+                // forge: fired bricks of uneven size, chipped and pitted, burnt dark by the fire,
+                // soot climbing up the wall, white efflorescence in the crumbling mortar, hot cracks
                 val wall = name.startsWith("wall")
                 val base = th(1).stone
-                val rows = 8; val cols = 4
+                val rows = 8
+                val spec = FloatArray(n * n)
                 for (y in 0 until n) for (x in 0 until n) {
                     val u = x / n.toFloat(); val v = y / n.toFloat(); val i = y * n + x
-                    val ry = v * rows; val row = floor(ry).toInt()
-                    val rx = u * cols + (if (row % 2 == 0) 0f else 0.5f); val col = floor(rx).toInt()
-                    val fy = ry - row; val fx = rx - col
-                    val mortar = min(min(fy, 1f - fy) * 0.5f, min(fx, 1f - fx)) * 2f
-                    val brick = ss(0.03f, 0.09f, mortar)
-                    val bid = Noise.value(col.toFloat() * 3.1f, row.toFloat() * 7.3f, 1000, 5)
-                    val f = Noise.fbm(u, v, 8, 5, 9)
-                    val soot = Noise.fbm(u, v, 3, 4, 13)
-                    m.height[i] = brick * 0.7f + f * 0.3f - (1f - brick) * 0.2f
-                    var c = mix(Col.rgb(0x6A3A28), Col.rgb(0x9A5A3A), bid)
-                    c = mix(c, Col.lighten(base, 0.1f), 0.35f)
-                    c = mix(c, Col.darken(c, 0.4f), f)
-                    c = mix(Col.rgb(0x2A221E), c, brick)
-                    c = mix(c, Col.rgb(0x141010), ss(0.45f, 0.8f, soot) * 0.75f)
+                    // warp a little: hand-laid courses are never straight
+                    val wu = u + 0.006f * (Noise.fbm(u, v, 4, 3, 41) - 0.5f)
+                    val wv = v + 0.008f * (Noise.fbm(u, v, 4, 3, 42) - 0.5f)
+                    val ry = wv * rows; val row = floor(ry).toInt(); val fy = ry - row
+                    // per course: an offset and bricks of 3–5 per texture width
+                    val per = 3 + (Noise.value(row * 1.7f, 0.5f, 1000, 43) * 2.99f).toInt()
+                    val rx = wu * per + Noise.value(row * 2.3f, 3.5f, 1000, 44); val col = floor(rx).toInt(); val fx = rx - col
+                    val bid = Noise.value(col * 3.1f + row * 0.37f, row * 7.3f, 1000, 45)
+                    // distance to the joint, roughened so edges look chipped
+                    val chip = (Noise.fbm(u, v, 40, 3, 46) - 0.5f) * 0.09f
+                    val dj = min(min(fy, 1f - fy), min(fx, 1f - fx) * rows.toFloat() / per) + chip
+                    val brick = ss(0.035f, 0.11f, dj)
+                    val bevel = ss(0.035f, 0.22f, dj)
+                    val pores = Noise.fbm(u, v, 64, 2, 47); val f = Noise.fbm(u, v, 12, 4, 48)
+                    Noise.worley(u, v, 40, 49, w)
+                    val pit = (1f - ss(0.02f, 0.07f, w[0])) * ss(0.55f, 0.7f, f)
+                    val soot = ss(0.3f, 0.85f, Noise.fbm(u, v, 3, 4, 13) * 0.7f + (1f - v) * 0.45f)
+                    m.height[i] = brick * (0.45f + 0.25f * bevel) + f * 0.18f + pores * 0.06f - pit * 0.15f - (1f - brick) * 0.25f
+                    // fired clay: reds, oranges, a few over-burnt purple-black ones
+                    var c = when {
+                        bid < 0.12f -> mix(Col.rgb(0x3A2228), Col.rgb(0x5A3438), f)
+                        bid > 0.85f -> mix(Col.rgb(0xA86A42), Col.rgb(0xC08452), f)
+                        else -> mix(Col.rgb(0x6E3424), Col.rgb(0x9A4E32), bid)
+                    }
+                    c = mix(c, Col.lighten(base, 0.05f), 0.18f)
+                    c = mix(c, Col.darken(c, 0.35f), f * 0.6f)
+                    c = mix(c, Col.lighten(c, 0.12f), bevel * (1f - bevel) * 2f)       // worn, lighter arrises
+                    c = mix(c, Col.darken(c, 0.5f), pit)
+                    // mortar: grey, crumbling, salt-white bloom
+                    val salt = ss(0.55f, 0.8f, Noise.fbm(u, v, 10, 3, 50))
+                    val mortar = mix(mix(Col.rgb(0x3A3430), Col.rgb(0x8A8478), salt * 0.6f), Col.rgb(0x1A1614), ss(0.6f, 0.9f, pores))
+                    c = mix(mortar, c, brick)
+                    // soot and scorch
+                    c = mix(c, Col.rgb(0x120E0C), soot * 0.72f)
+                    var sp = 0.1f + 0.35f * soot * brick   // soot-glazed brick shines dully
                     if (!wall) {
                         val lava = Noise.ridged(u, v, 3, 3, 21)
-                        if (lava > 0.93f && brick < 0.9f || lava > 0.97f) {
+                        if (lava > 0.93f && brick < 0.9f || lava > 0.975f) {
                             val k = ss(0.93f, 0.99f, lava)
-                            c = mix(c, Col.rgb(0xFF8A2A), k); m.glow[i] = k
+                            c = mix(c, mix(Col.rgb(0xFF5A10), Col.rgb(0xFFC060), k), k); m.glow[i] = k; sp = 0f
                         }
+                        // heat-tempered brick near the cracks glows faintly orange
+                        if (lava > 0.85f) c = mix(c, Col.rgb(0xC05020), ss(0.85f, 0.93f, lava) * 0.35f)
                     }
-                    if (wall) c = Col.darken(c, 0.4f)
+                    if (wall) c = mix(Col.darken(c, 0.35f), Col.darken(base, 0.45f), 0.2f)
+                    spec[i] = sp
                     alb[i] = c
                 }
-                light(m, alb, if (wall) 4f else 6f)
+                light(m, alb, if (wall) 5f else 9f, 0.4f, 26f, spec, cavity = if (wall) 3f else 5f)
             }
             "rock2", "wall2" -> {
-                // lab: brushed steel panels with seams, rivets and scratches
+                // lab: bevelled steel panels of two sizes, bolts, vent grilles, cable conduit,
+                // indicator lamps, a rare hazard panel, brushing that changes direction per panel,
+                // fingerprints and scratches, oxidised seams
                 val wall = name.startsWith("wall")
+                val spec = FloatArray(n * n)
                 for (y in 0 until n) for (x in 0 until n) {
                     val u = x / n.toFloat(); val v = y / n.toFloat(); val i = y * n + x
-                    val pu = (u * 2f) % 1f; val pv = (v * 2f) % 1f
-                    val seam = min(min(pu, 1f - pu), min(pv, 1f - pv))
-                    val panel = ss(0.006f, 0.02f, seam)
-                    val brushed = Noise.fbm(u * 0.25f + v * 0.0f, v, 64, 3, 31) * 0.5f + Noise.fbm(u, v, 8, 3, 33) * 0.5f
-                    val scratch = Noise.ridged(u * 1f, v * 1f, 8, 2, 35)
-                    // rivets at panel corners
+                    val big = if (wall) 2f else 3f
+                    val pi = floor(u * big).toInt(); val pj = floor(v * big).toInt()
+                    val pu = u * big - pi; val pv = v * big - pj
+                    val pid = Noise.value(pi * 5.3f, pj * 2.9f, 1000, 51)
+                    val seamD = min(min(pu, 1f - pu), min(pv, 1f - pv))
+                    val panel = ss(0.006f, 0.02f, seamD)
+                    val bevel = ss(0.015f, 0.06f, seamD)
+                    // inset border
+                    val inset = 1f - ss(0.085f, 0.095f, seamD) * (1f - ss(0.105f, 0.115f, seamD))
+                    val vertical = pid > 0.5f
+                    val brushed = Noise.fbm(if (vertical) u * 0.08f else u, if (vertical) v else v * 0.08f, 96, 3, 31) * 0.6f + Noise.fbm(u, v, 8, 3, 33) * 0.4f
+                    val scratch = Noise.ridged(u, v, 10, 2, 35)
                     var rivet = 0f
                     for (cy in 0..1) for (cx in 0..1) {
-                        val dx = pu - (0.07f + cx * 0.86f); val dy = pv - (0.07f + cy * 0.86f)
+                        val dx = pu - (0.05f + cx * 0.9f); val dy = pv - (0.05f + cy * 0.9f)
                         val d = sqrt(dx * dx + dy * dy)
-                        if (d < 0.03f) rivet = max(rivet, 1f - d / 0.03f)
+                        if (d < 0.028f) rivet = max(rivet, sqrt(1f - d / 0.028f))
                     }
-                    m.height[i] = panel * 0.5f + brushed * 0.15f + rivet * 0.6f
-                    var c = mix(Col.rgb(0x5A6E78), Col.rgb(0x8AA0AA), brushed)
-                    if (wall) c = Col.darken(c, 0.45f)
-                    c = mix(Col.rgb(0x1E262A), c, panel)
-                    if (scratch > 0.95f) c = Col.lighten(c, 0.25f)
-                    val ox = ss(0.62f, 0.8f, Noise.fbm(u, v, 3, 4, 37))
-                    c = mix(c, Col.rgb(0x3A5A50), ox * 0.35f)
+                    var h = panel * 0.4f + bevel * 0.12f + brushed * 0.08f + rivet * 0.5f - (1f - inset) * 0.04f
+                    var c = mix(Col.rgb(0x52646E), Col.rgb(0x8CA2AC), brushed)
+                    c = mix(c, Col.lighten(c, 0.08f), (pid - 0.5f) * 0.6f)
+                    var sp = 0.6f + 0.4f * brushed
+                    var glow = 0f
+                    // vent grilles on some panels
+                    if (pid in 0.15f..0.3f && pu in 0.2f..0.8f && pv in 0.25f..0.75f) {
+                        val slot = ((pv - 0.25f) * 18f) % 1f
+                        val s0 = ss(0.25f, 0.35f, slot) * (1f - ss(0.65f, 0.75f, slot))
+                        h -= s0 * 0.3f; c = mix(c, Col.rgb(0x0C1012), s0 * 0.9f); sp *= 1f - s0
+                    }
+                    // a cable conduit across the panel
+                    if (pid in 0.6f..0.72f) {
+                        val dc = abs(pv - 0.7f)
+                        if (dc < 0.05f) { val k = sqrt(1f - dc / 0.05f); h += k * 0.35f; c = mix(Col.rgb(0x2A3036), Col.rgb(0x6A747E), k); sp = 0.4f }
+                        if (dc < 0.055f && (pu * 6f) % 1f < 0.06f) { c = Col.rgb(0x9AA4AE); h += 0.1f }
+                    }
+                    // hazard panel
+                    if (pid > 0.93f && !wall) {
+                        val st = ((pu + pv) * 6f) % 1f
+                        c = mix(c, if (st < 0.5f) Col.rgb(0xC89A20) else Col.rgb(0x1E1E22), 0.85f * inset)
+                    }
+                    // indicator lamp
+                    if (pid in 0.4f..0.5f) {
+                        val dx = pu - 0.82f; val dy = pv - 0.18f; val d = sqrt(dx * dx + dy * dy)
+                        if (d < 0.035f) { val k = 1f - d / 0.035f; c = mix(c, if (pid < 0.45f) Col.rgb(0x40FFB0) else Col.rgb(0xFFB040), k); glow = k; h += k * 0.2f }
+                    }
+                    if (wall) c = Col.darken(c, 0.48f)
+                    c = mix(Col.rgb(0x141A1E), c, panel)
+                    c = mix(c, Col.darken(c, 0.25f), 1f - inset)
+                    if (scratch > 0.95f) { c = Col.lighten(c, 0.3f); sp = 1.2f }
+                    // smudges and oxidation along the seams
+                    val smudge = ss(0.62f, 0.8f, Noise.fbm(u, v, 5, 4, 39))
+                    c = mix(c, Col.darken(c, 0.2f), smudge * 0.4f); sp *= 1f - smudge * 0.5f
+                    c = mix(c, Col.rgb(0x3A5A50), ss(0.62f, 0.8f, Noise.fbm(u, v, 3, 4, 37)) * 0.3f * (1f - bevel * 0.7f))
+                    m.height[i] = h; m.glow[i] = glow
+                    spec[i] = sp * (if (wall) 0.5f else 1f)
                     alb[i] = c
                 }
-                light(m, alb, if (wall) 3f else 5f, 0.35f, 40f)
+                light(m, alb, if (wall) 3f else 6f, 0.55f, 48f, spec, cavity = 3f)
             }
             "wood" -> {
                 // crate planks: grain, knots, nails and worn edges
