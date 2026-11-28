@@ -188,6 +188,13 @@ object Skins {
  */
 class Renderer {
     private var staticImg: GImage? = null
+    /** The back wall as its own depth layer (moves with the tilt of the phone). */
+    private var backImg: GImage? = null
+    /** Tilt of the phone (radians, recent change only); drives parallax depth and glints. */
+    var tiltX = 0f; var tiltY = 0f
+    /** Lantern directions (radians, NaN = straight ahead) and whether lanterns are lit. */
+    val aim = floatArrayOf(Float.NaN, Float.NaN)
+    var lanterns = true
     private var staticLevel: Level? = null
     private var staticScale = 0f
     private var bgImg: GImage? = null
@@ -287,8 +294,8 @@ class Renderer {
         }
         val img = bgImg!!
         // gentle parallax: the far backdrop drifts against the players' movement
-        val px = -g.width * m / 2 + (0.5f - focusX) * g.width * m * 0.8f
-        val py = -g.height * m / 2 + (0.5f - focusY) * g.height * m * 0.8f
+        val px = -g.width * m / 2 + ((0.5f - focusX) * 0.8f + tiltX * 1.1f).coerceIn(-1f, 1f) * g.width * m * 0.5f
+        val py = -g.height * m / 2 + ((0.5f - focusY) * 0.8f + tiltY * 1.1f).coerceIn(-1f, 1f) * g.height * m * 0.5f
         g.drawImage(img, px, py, g.width * (1 + m), g.height * (1 + m))
         val w = g.width; val h = g.height
         // light shafts from above
@@ -466,7 +473,7 @@ class Renderer {
     /** Bake the detailed rock layer on a background thread (the app turns this on; tests bake inline). */
     var asyncBake = false
     private var staticFull = false
-    @Volatile private var bakedPx: IntArray? = null
+    @Volatile private var bakedPx: Array<IntArray>? = null
     @Volatile private var bakedFor: Level? = null
     @Volatile private var bakedPpt = 0
     private var bakingFor: Level? = null
@@ -474,13 +481,13 @@ class Renderer {
 
     /** Pixels per tile of the pre-rendered rock: screen resolution, capped on big maps to keep memory sane. */
     private fun staticRes(level: Level): Float =
-        if (!level.big) scale else min(scale, min(sqrt(6_000_000f / (level.cols * level.rows)), 3900f / max(level.cols, level.rows)))
+        if (!level.big) scale else min(scale, min(sqrt(5_000_000f / (level.cols * level.rows)), 3900f / max(level.cols, level.rows)))
 
     private fun ensureStatic(g: Gfx, level: Level) {
         val sres = staticRes(level)
         val ppt = sres.toInt().coerceIn(16, 96)
         if (staticImg != null && staticLevel === level && staticScale == scale && staticFull) return
-        if (!asyncBake) { buildStatic(g, level, TileBaker.bake(level, ppt), ppt); return }
+        if (!asyncBake) { buildStatic(g, level, TileBaker.bakeLayers(level, ppt), ppt); return }
         val px = bakedPx
         if (px != null && bakedFor === level && bakedPpt == ppt) { bakedPx = null; buildStatic(g, level, px, ppt); return }
         if (staticImg == null || staticLevel !== level || staticScale != scale) {
@@ -488,23 +495,24 @@ class Renderer {
             val iw = (level.cols * sres).toInt().coerceAtLeast(1); val ih = (level.rows * sres).toInt().coerceAtLeast(1)
             val img = g.createImage(iw, ih); val ig = g.imageGfx(img)
             ig.save(); ig.scale(sres, sres); paintStatic(ig, level, textured = false); ig.restore()
-            staticImg = img; staticLevel = level; staticScale = scale; staticFull = false
+            staticImg = img; backImg = null; staticLevel = level; staticScale = scale; staticFull = false
         }
         if (bakingFor !== level || bakingPpt != ppt) {
             bakingFor = level; bakingPpt = ppt
             Thread {
-                val out = TileBaker.bake(level, ppt)
+                val out = TileBaker.bakeLayers(level, ppt)
                 bakedPpt = ppt; bakedFor = level; bakedPx = out
             }.apply { isDaemon = true; start() }
         }
     }
 
-    private fun buildStatic(g: Gfx, level: Level, pixels: IntArray, ppt: Int) {
+    private fun buildStatic(g: Gfx, level: Level, layers: Array<IntArray>, ppt: Int) {
         val sres = staticRes(level)
         val iw = (level.cols * sres).toInt().coerceAtLeast(1); val ih = (level.rows * sres).toInt().coerceAtLeast(1)
+        backImg = g.imageFromPixels(level.cols * ppt, level.rows * ppt, layers[0])
         val img = g.createImage(iw, ih)
         val ig = g.imageGfx(img)
-        val baked = g.imageFromPixels(level.cols * ppt, level.rows * ppt, pixels)
+        val baked = g.imageFromPixels(level.cols * ppt, level.rows * ppt, layers[1])
         ig.drawImage(baked, 0f, 0f, iw.toFloat(), ih.toFloat())
         ig.save(); ig.scale(sres, sres)
         paintStatic(ig, level, textured = true)
@@ -805,15 +813,22 @@ class Renderer {
         val th = Pal.THEMES[level.world.coerceIn(0, Pal.THEMES.size - 1)]
         ensureStatic(g, level)
         updateCamera(sim, dtFrame)
+        // depth: the back wall sits behind the rock and slides with the phone's tilt
+        val bk = backImg
+        val pdx = tiltX * 1.4f; val pdy = tiltY * 0.9f
+        if (bk != null && !level.big) g.drawImage(bk, ox + pdx * scale, oy + pdy * scale, Level.W * scale, Level.H * scale)
         if (!level.big) g.drawImage(staticImg!!, ox, oy, Level.W * scale, Level.H * scale)
         beginWorld(g)
-        if (level.big) g.drawImage(staticImg!!, 0f, 0f, level.cols.toFloat(), level.rows.toFloat())
+        if (level.big) {
+            if (bk != null) g.drawImage(bk, pdx, pdy, level.cols.toFloat(), level.rows.toFloat())
+            g.drawImage(staticImg!!, 0f, 0f, level.cols.toFloat(), level.rows.toFloat())
+        }
         focusX = ((sim.px[0] + sim.px[1]) / 2f / level.cols).coerceIn(0f, 1f)
         focusY = ((sim.py[0] + sim.py[1]) / 2f / level.rows).coerceIn(0f, 1f)
         // living layer: light shafts, drips, swaying plants
         val fl = flora.takeIf { it?.level === level } ?: Flora(level).also { flora = it }
         fl.viewL = viewL; fl.viewT = viewT; fl.viewR = viewL + viewW; fl.viewB = viewT + viewH
-        fl.drawBack(g, time, th)
+        g.save(); g.translate(tiltX * 0.45f, tiltY * 0.3f); fl.drawBack(g, time, th); g.restore()
         for (d in fl.landed) {
             if (d[2] > 0f) { ripple(d[0], d[1].toInt(), time, 0.25f); particles.droplets(d[0], d[1], 3, 1.6f, Col.argb(220, 200, 230, 255)) }
             else particles.droplets(d[0], d[1], 4, 1.8f, Col.argb(200, 190, 215, 240))
@@ -840,7 +855,7 @@ class Renderer {
         shakeT += dtFrame; shake = (shake - dtFrame * 1.6f).coerceAtLeast(0f)
         drawMines(g, sim, time, false)
         drawDrones(g, sim, time)
-        if (dark) drawDarkness(g, sim, local, time) else drawLighting(g, sim, time, th)
+        if (dark) drawDarkness(g, sim, local, time) else { drawLighting(g, sim, time, th); drawBeams(g, time) }
         drawLasers(g, sim, time) // beams glow over the light map
         drawGunGlow(g, sim, time)
         drawMines(g, sim, time, true)
@@ -898,6 +913,21 @@ class Renderer {
             val y = (vis[p].ry.takeIf { !it.isNaN() } ?: sim.py[p]) + Phys.PH * 0.4f
             shadowLight(x, y, 5.6f + 0.2f * sin(time * 2f + p), if (p == ION) Pal.ION else Pal.SPORE, 0.15f)
         }
+        // lanterns: a warm cone each, aimed by its owner's phone tilt; rock casts the beam's shadows
+        lanternN = 0
+        if (lanterns) for (p in 0..1) {
+            if (sim.phase == Sim.DEAD && sim.deadWho == p) continue
+            if (n >= 160 || lanternN >= 2) break
+            val x = (vis[p].rx.takeIf { !it.isNaN() } ?: sim.px[p]) + Phys.PW / 2 + sim.pface[p] * 0.18f
+            val y = (vis[p].ry.takeIf { !it.isNaN() } ?: sim.py[p]) + Phys.PH * 0.42f
+            val base = if (sim.pface[p] >= 0) 0f else 3.1415927f
+            val a = if (aim[p].isNaN()) base else aim[p]
+            val poly = slPoly[n] ?: FloatArray(2 * 112)
+            slN[n] = sh.cone(x, y, 8.5f, a, 0.42f, poly, 56)
+            slPoly[n] = poly
+            lightBuf[n * 3] = x; lightBuf[n * 3 + 1] = y; lightBuf[n * 3 + 2] = 8.5f; n++
+            lanternX[lanternN] = x; lanternY[lanternN] = y; lanternA[lanternN] = a; lanternP[lanternN] = n - 1; lanternWho[lanternN] = p; lanternN++
+        }
         val it = flashes.iterator()
         while (it.hasNext()) {
             val f = it.next(); f[4] -= dtL
@@ -944,6 +974,39 @@ class Renderer {
     }
 
     private val polyX = FloatArray(112); private val polyY = FloatArray(112)
+    private var lanternN = 0
+    private val lanternX = FloatArray(2); private val lanternY = FloatArray(2); private val lanternA = FloatArray(2)
+    private val lanternP = IntArray(2); private val lanternWho = IntArray(2)
+
+    /** The lantern beams as light in the air: warm, falling off with distance, dust glittering inside. */
+    private fun drawBeams(g: Gfx, time: Float) {
+        if (lanternN == 0) return
+        g.setAdditive(true)
+        for (i in 0 until lanternN) {
+            val poly = slPoly[lanternP[i]] ?: continue
+            val m = slN[lanternP[i]]
+            for (q in 0 until m) { polyX[q] = poly[q * 2]; polyY[q] = poly[q * 2 + 1] }
+            val x = lanternX[i]; val y = lanternY[i]; val a = lanternA[i]
+            val warm = if (lanternWho[i] == ION) Col.rgb(0xD8ECFF) else Col.rgb(0xEFFFD8)
+            g.fillPoly(polyX, polyY, m, Fill.radial(x, y, 8.5f, Col.alpha(warm, 0.2f), Col.withA(warm, 0)))
+            // a brighter core along the axis
+            val ex = x + cos(a) * 6f; val ey = y + sin(a) * 6f
+            g.fillPoly(polyX, polyY, m, Fill.linear(x, y, Col.alpha(warm, 0.1f), ex, ey, Col.withA(warm, 0)))
+            // motes drifting through the beam
+            for (k in 0 until 14) {
+                val t = ((time * (0.05f + 0.03f * hash(k, i, 7)) + hash(k, i, 8)) % 1f)
+                val d = 0.8f + t * 6f
+                val off = (hash(k, i, 9) - 0.5f) * 0.7f * (d / 6f)
+                val px = x + cos(a + off) * d; val py = y + sin(a + off) * d + 0.1f * sin(time * 0.9f + k)
+                val tw = (0.5f + 0.5f * sin(time * 2.3f + k * 1.9f)) * (1f - t)
+                if (shadows?.clear(x, y, px, py) != false) g.fillOval(px - 0.03f, py - 0.03f, 0.06f, 0.06f, Fill.solid(Col.alpha(warm, 0.55f * tw)))
+            }
+            // the lens
+            g.fillOval(x - 0.22f, y - 0.22f, 0.44f, 0.44f, Fill.radial(x, y, 0.22f, Col.alpha(Col.WHITE, 0.8f), Col.withA(warm, 0)))
+        }
+        g.setAdditive(false)
+    }
+
 
     /** Coloured light that spills onto nearby rock: plasma glows blue, goo green, lasers red… */
     private fun scatter(g: Gfx, sim: Sim, time: Float) {
@@ -2147,7 +2210,7 @@ class Renderer {
             if ((ghostGems shr i) and 1L != 0L) {
                 val c = if (o.element == ION) Col.rgb(0x3FA8FF) else Col.rgb(0x2FD26A)
                 val cx = o.x + 0.5f; val cy = o.y + 0.5f + 0.06f * sin(time * 2.2f + i)
-                val f = ((time * 0.55f + i * 0.37f) * GemArt.FRAMES).toInt().mod(GemArt.FRAMES)
+                val f = ((time * 0.55f + i * 0.37f + tiltX * 1.6f) * GemArt.FRAMES).toInt().mod(GemArt.FRAMES)
                 g.drawImage(GemArt.frames(g, c)[f], cx - 0.33f, cy - 0.31f, 0.66f, 0.66f, 0.28f)
                 return@forEachIndexed
             }
@@ -2160,7 +2223,7 @@ class Renderer {
             // a faint coloured caustic on the floor below
             if (isSolidish(sim.level.tile(o.x.toInt(), o.y.toInt() + 1))) g.fillOval(cx - 0.3f, o.y + 0.9f, 0.6f, 0.12f, Fill.radial(cx, o.y + 0.96f, 0.3f, Col.alpha(c, 0.25f), Col.withA(c, 0)))
             val frames = GemArt.frames(g, c)
-            val f = ((time * 0.55f + i * 0.37f) * GemArt.FRAMES).toInt().mod(GemArt.FRAMES)
+            val f = ((time * 0.55f + i * 0.37f + tiltX * 1.6f) * GemArt.FRAMES).toInt().mod(GemArt.FRAMES)
             val sz = 0.82f
             g.drawImage(frames[f], cx - sz / 2, cy - sz * 0.47f, sz, sz)
             // inner fire: the stone itself seems lit from within

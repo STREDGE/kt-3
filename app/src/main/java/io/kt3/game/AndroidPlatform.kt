@@ -8,6 +8,11 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.view.Surface
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.SoundPool
@@ -206,8 +211,42 @@ class AndroidPlatform(private val activity: Activity, private val post: (() -> U
 
     private fun stopMusic() { player?.pause() }
 
-    fun onPause() { activity.runOnUiThread { player?.pause() } }
-    fun onResume() { if (musicWanted) activity.runOnUiThread { startMusic() } }
+    fun onPause() { activity.runOnUiThread { player?.pause() }; sensors?.unregisterListener(gravityListener) }
+    fun onResume() {
+        if (musicWanted) activity.runOnUiThread { startMusic() }
+        val sm = sensors ?: return
+        val s = sm.getDefaultSensor(Sensor.TYPE_GRAVITY) ?: sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
+        sm.registerListener(gravityListener, s, SensorManager.SENSOR_DELAY_GAME)
+    }
+
+    // ------------------------------------------------------------ tilt (gravity in screen coordinates)
+    private val sensors = activity.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+    @Volatile private var gx = 0f; @Volatile private var gy = 0f; @Volatile private var gz = 9.81f
+    @Volatile private var haveTilt = false
+    private val gravityListener = object : SensorEventListener {
+        override fun onSensorChanged(e: SensorEvent) {
+            // light smoothing: accelerometers jitter, and a fallback accelerometer also sees hand shake
+            val k = if (e.sensor.type == Sensor.TYPE_GRAVITY) 0.5f else 0.15f
+            gx += (e.values[0] - gx) * k; gy += (e.values[1] - gy) * k; gz += (e.values[2] - gz) * k
+            haveTilt = true
+        }
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+    }
+
+    @Suppress("DEPRECATION")
+    override fun tilt(out: FloatArray) {
+        if (!haveTilt) return
+        // device axes → screen axes for the current orientation
+        val rot = activity.windowManager.defaultDisplay.rotation
+        val (sx, sy) = when (rot) {
+            Surface.ROTATION_90 -> gy to -gx
+            Surface.ROTATION_180 -> -gx to -gy
+            Surface.ROTATION_270 -> -gy to gx
+            else -> gx to gy
+        }
+        out[0] = kotlin.math.atan2(-sx, gz)
+        out[1] = kotlin.math.atan2(sy, gz)
+    }
 
     @Suppress("DEPRECATION")
     override fun vibrate(ms: Int) {

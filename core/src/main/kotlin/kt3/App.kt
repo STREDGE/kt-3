@@ -50,6 +50,13 @@ class App(val platform: Platform) {
     var soundOn = platform.prefGet("sound") != "0"
     var musicOn = platform.prefGet("music") != "0"
     var vibrateOn = platform.prefGet("vibrate") != "0"
+    /** The phone as a window: depth layers move with its tilt. */
+    var tilt3d = platform.prefGet("tilt3d") != "0"
+    /** Lanterns: 0 off, 1 straight ahead, 2 aimed by tilting the phone. */
+    var lanternMode = platform.prefGet("lantern")?.toIntOrNull() ?: 2
+    private val tiltRaw = FloatArray(2); private val tiltRest = FloatArray(2); private val aimRest = FloatArray(2)
+    private var tiltInit = false
+    private var tiltSX = 0f; private var tiltSY = 0f
     var controlScale = (platform.prefGet("ctrl") ?: "1.0").toFloatOrNull() ?: 1f
     var gfxQuality = (platform.prefGet("gfx") ?: "0").toIntOrNull()?.coerceIn(0, 1) ?: 0
     var showFps = platform.prefGet("fps") == "1"
@@ -1044,13 +1051,13 @@ class App(val platform: Platform) {
         title(g, "Настройки", h * 0.13f, h * 0.08f)
         val pw = min(w * 0.6f, h * 1.3f); val px = w / 2 - pw / 2
         panel(g, px, h * 0.17f, pw, h * 0.71f)
-        val bh = h * 0.06f
-        var y = h * 0.195f
+        val bh = h * 0.052f
+        var y = h * 0.188f
         val lx = px + pw * 0.05f
         fun row(label: String, value: String, action: () -> Unit) {
-            g.text(label, lx, y + bh * 0.64f, bh * 0.38f, Col.WHITE, 0, false)
+            g.text(label, lx, y + bh * 0.66f, bh * 0.42f, Col.WHITE, 0, false)
             button(g, px + pw * 0.55f, y, pw * 0.4f, bh, value, Col.rgb(0x34407A), small = true, action = action)
-            y += bh * 1.24f
+            y += bh * 1.17f
         }
         row("Имя игрока", playerName) { platform.textInput("Ваше имя", playerName, "Имя") { v -> if (!v.isNullOrBlank()) { playerName = v.trim().take(16); platform.prefPut("name", playerName) } } }
         row("Звуки", if (soundOn) "Вкл" else "Выкл") { soundOn = !soundOn; platform.prefPut("sound", if (soundOn) "1" else "0") }
@@ -1063,6 +1070,14 @@ class App(val platform: Platform) {
         row("Свечение и эффекты", when (glowLevel) { 0 -> "Выкл"; 1 -> "Мягко"; else -> "Обычно" }) {
             glowLevel = (glowLevel + 2) % 3; platform.prefPut("glow", "$glowLevel"); platform.setGlow(glowLevel)
             toastMsg(when (glowLevel) { 0 -> "Без свечения: только чёткость и цвет"; 1 -> "Мягкое свечение — бережнее для глаз"; else -> "Обычное свечение" })
+        }
+        row("3D-окно (наклон телефона)", if (tilt3d) "Вкл" else "Выкл") {
+            tilt3d = !tilt3d; platform.prefPut("tilt3d", if (tilt3d) "1" else "0")
+            toastMsg(if (tilt3d) "Наклоняйте телефон — мир за экраном обретёт глубину" else "Глубина по наклону выключена")
+        }
+        row("Фонари", when (lanternMode) { 0 -> "Выкл"; 1 -> "Прямо"; else -> "По наклону" }) {
+            lanternMode = (lanternMode + 1) % 3; platform.prefPut("lantern", "$lanternMode")
+            toastMsg(when (lanternMode) { 0 -> "Фонари погашены"; 1 -> "Фонарь светит туда, куда вы смотрите"; else -> "Наклоняйте телефон к себе и от себя — луч поднимется или опустится" })
         }
         row("FPS на экране", if (showFps) "Вкл" else "Выкл") { showFps = !showFps; platform.prefPut("fps", if (showFps) "1" else "0") }
         row("Управление", "Настроить…") { editLocal = session?.mode == Session.LOCAL; selectedKey = null; screen = Screen.CONTROLS }
@@ -1563,6 +1578,39 @@ class App(val platform: Platform) {
         g.fillPoly(xs, ys, 10, Fill.solid(c))
     }
 
+    // ================================================================== the phone as a window and a lantern
+    /**
+     * Reads the phone's tilt. Only recent changes count (the resting angle slowly becomes the new
+     * neutral), so however you hold the phone the picture is still, and moving it gives depth.
+     */
+    private fun updateTilt(s: Session, sim: Sim, dt: Float) {
+        tiltRaw[0] = Float.NaN
+        platform.tilt(tiltRaw)
+        val have = !tiltRaw[0].isNaN()
+        if (have && !tiltInit) { tiltRaw.copyInto(tiltRest); tiltRaw.copyInto(aimRest); tiltInit = true }
+        var tx = 0f; var ty = 0f; var pitch = 0f
+        if (have) {
+            val kr = 1f - kotlin.math.exp(-dt / 1.6f); val ka = 1f - kotlin.math.exp(-dt / 6f)
+            for (i in 0..1) { tiltRest[i] += (tiltRaw[i] - tiltRest[i]) * kr; aimRest[i] += (tiltRaw[i] - aimRest[i]) * ka }
+            tx = (tiltRaw[0] - tiltRest[0]).coerceIn(-0.35f, 0.35f); ty = (tiltRaw[1] - tiltRest[1]).coerceIn(-0.35f, 0.35f)
+            pitch = (tiltRaw[1] - aimRest[1]).coerceIn(-0.6f, 0.6f)
+        }
+        if (!tilt3d) { tx = 0f; ty = 0f }
+        val k = min(1f, dt * 12f)
+        // like looking through a window: lean the phone one way and the far layers slide the other
+        tiltSX += (-tx - tiltSX) * k; tiltSY += (-ty - tiltSY) * k
+        renderer.tiltX = tiltSX; renderer.tiltY = tiltSY
+        renderer.lanterns = lanternMode != 0
+        for (p in 0..1) {
+            val mine = s.localIdx < 0 || p == s.localIdx
+            val base = if (sim.pface[p] >= 0) 0f else PI.toFloat()
+            renderer.aim[p] = if (mine) {
+                if (lanternMode == 2 && have) base + (if (sim.pface[p] >= 0) -1f else 1f) * pitch * 1.6f else Float.NaN
+            } else s.remoteAim
+        }
+        if (s.localIdx >= 0 && lanternMode == 2) renderer.aim[s.localIdx].let { if (!it.isNaN()) s.sendAim(it, System.currentTimeMillis()) }
+    }
+
     // ================================================================== game screen
     private fun drawGame(world: Gfx, g: Gfx, dt: Float) {
         val s = session ?: run { screen = Screen.MAIN; return }
@@ -1573,6 +1621,7 @@ class App(val platform: Platform) {
         val topBar = g.height * 0.075f
         renderer.skins[0] = s.skins[0]; renderer.skins[1] = s.skins[1]
         renderer.layout(world, topBar)
+        updateTilt(s, sim, dt)
         renderer.drawBackground(world, th, lv.world, time)
         renderer.drawWorld(world, sim, time, s.localIdx, dt)
 

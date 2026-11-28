@@ -425,9 +425,21 @@ object TileBaker {
     // fake floors are baked exactly like rock: that is the trick
     private fun solidish(t: Int) = t == T.SOLID || t == T.CONV_L || t == T.CONV_R || t == T.FAKE
 
+    /** The rock layer composited over the back wall (one image). */
     fun bake(level: Level, ppt: Int): IntArray {
+        val (back, rock) = bakeLayers(level, ppt)
+        for (i in back.indices) { val r = rock[i]; val a = (r ushr 24) and 255; if (a >= 255) back[i] = r else if (a > 0) back[i] = blend(back[i], r or (0xFF shl 24), a / 255f) }
+        return back
+    }
+
+    /**
+     * Two depth layers: the back wall (opaque-ish, behind) and the rock in front with
+     * anti-aliased alpha edges. Kept apart so the back wall can move with parallax.
+     */
+    fun bakeLayers(level: Level, ppt: Int): Array<IntArray> {
         val W = level.cols * ppt; val H = level.rows * ppt
         val px = IntArray(W * H)
+        val rk = IntArray(W * H)
         val world = level.world.coerceIn(0, 4)
         val th = Pal.THEMES[world]
         val rock = Materials.get("rock$world", TEX)
@@ -514,7 +526,8 @@ object TileBaker {
                 if (rockPx && ed < 9f) cover = min(cover, (ed * ppt + 0.5f).coerceIn(0f, 1f))
                 // ---- back wall (also behind the anti-aliased rim); only computed where it shows
                 var back = 0
-                if (!rockPx || cover < 1f) {
+                // the back wall is also needed just behind rock faces: parallax uncovers a strip of it
+                if (!rockPx || cover < 1f || !isSolid || up || dn || lf || rt) {
                     var c = wall.sample(gx * texScale * 0.6f, gy * texScale * 0.6f)
                     val big = grid(bigW, wx, wy)
                     c = if (big > 0.5f) Col.lighten(c, (big - 0.5f) * 0.2f) else Col.darken(c, (0.5f - big) * 0.3f)
@@ -529,6 +542,7 @@ object TileBaker {
                     back = Col.withA(c, 175)
                 }
                 if (!rockPx || cover <= 0f) { px[gy * W + gx] = back; continue }
+                if (back == 0) px[gy * W + gx] = 0 else px[gy * W + gx] = back
                 // ---- rock face
                 var c = Col.lighten(rock.sample(gx * texScale, gy * texScale), 0.06f)
                 // large-scale variation hides the texture repeat
@@ -550,10 +564,12 @@ object TileBaker {
                 if (edDn < 0.16f) c = Col.darken(c, 0.45f * (1f - edDn / 0.16f))
                 if (ed < 1.4f / ppt) c = Col.darken(c, 0.3f)
                 val a = (255 * cover).toInt()
-                px[gy * W + gx] = if (a >= 255) c else blend(back, c, cover)
+                rk[gy * W + gx] = if (a >= 255) c else Col.withA(c, a)
+                // behind a solid face the back wall is never seen; behind edges it is the wall's own colour
+                if (a >= 255) px[gy * W + gx] = if (back != 0) back else Col.withA(fog, 175)
             }
         } }
-        return px
+        return arrayOf(px, rk)
     }
 
     private fun fieldAt(f: IntArray, fx: Float, fy: Float, outside: Float, cols: Int, rows: Int): Float {
