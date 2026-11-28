@@ -61,6 +61,8 @@ class PostFx {
 
     /** Feed each frame interval; once per second the internal resolution is adjusted. */
     fun pace(frameMs: Float, refreshHz: Float) {
+        // without AGSL there is no sharpening pass, so a lower resolution just looks blurry
+        if (grade == null) { scale = 1f; return }
         winFrames++; winTime += frameMs
         if (winTime < 1000f) return
         val fps = winFrames * 1000f / winTime
@@ -109,8 +111,10 @@ class PostFx {
             b.setFloatUniform("strength", strength)
             RenderEffect.createRuntimeShaderEffect(b, "content")
         } else {
-            // keep only bright parts, scaled by the chosen strength
-            val k = 2.4f * strength; val o = -175f * strength
+            // keep only bright parts (above ~62% / 70%), scaled by the chosen strength;
+            // mirrors the AGSL threshold so Android 12 does not haze everything mid-bright
+            val th = if (glow == 1) 0.7f else 0.62f
+            val k = 2.2f * strength; val o = -th * 255f * k
             val m = ColorMatrix(floatArrayOf(
                 k, 0f, 0f, 0f, o,
                 0f, k, 0f, 0f, o,
@@ -119,7 +123,7 @@ class PostFx {
             ))
             RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(m))
         }
-        val radius = h * (if (glow == 1) 0.016f else 0.022f)
+        val radius = h * (if (b == null) 0.016f else if (glow == 1) 0.016f else 0.022f)
         val bloom = if (strength <= 0f) source else
             RenderEffect.createBlendModeEffect(source, RenderEffect.createBlurEffect(radius, radius, brightPass, Shader.TileMode.CLAMP), BlendMode.SCREEN)
         val g = grade
@@ -133,8 +137,8 @@ class PostFx {
             RenderEffect.createChainEffect(RenderEffect.createRuntimeShaderEffect(g, "content"), bloom)
         } else {
             val soft = glow < 2
-            val cm = ColorMatrix().apply { setSaturation(if (soft) 1.06f else 1.18f) }
-            val ct = if (soft) 1.04f else 1.12f; val co = if (soft) -4f else -12f
+            val cm = ColorMatrix().apply { setSaturation(if (soft) 1.04f else 1.1f) }
+            val ct = if (soft) 1.02f else 1.05f; val co = if (soft) -2f else -5f
             val contrast = ColorMatrix(floatArrayOf(
                 ct, 0f, 0f, 0f, co,
                 0f, ct, 0f, 0f, co,
