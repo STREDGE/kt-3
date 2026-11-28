@@ -655,8 +655,10 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
             if (t == T.SPIKE || t == T.CEIL_SPIKE || t == T.TRAP || t == T.SHOCK || t == T.HSPIKE || t == T.VOID) return "tile $t"
             if ((t == T.PLASMA && p != ION) || (t == T.GOO && p != SPORE)) return "pool"
         }
-        // guns that can see you, homing rockets, armed mines, bullets in the air (guns leave the flags alone)
-        val calm = inSafeZone(p)
+        // nothing strikes inside the calm around a flag
+        if (inSafeZone(p)) return null
+        // guns that can see you, homing rockets, armed mines, bullets in the air
+        val calm = false
         if (!calm) level.sentries.forEach { if (near(it.x + 0.5f, it.y + 0.5f, 20f) && clearShot(it.x + 0.5f, it.y + 0.5f, cx, cy)) return "sentry" }
         if (!calm) level.rockets.forEachIndexed { i, o -> if (rkLife[i] > 0 && near(rkX[i], rkY[i], 14f)) return "rocket"; if (near(o.x + 0.5f, o.y + 0.5f, 17f) && clearShot(o.x + 0.5f, o.y + 0.5f, cx, cy)) return "launcher" }
         level.mines.forEachIndexed { i, m -> if (mineT[i] >= 0 && near(m.x + 0.5f, m.y + 0.5f, 2.2f)) return "mine" }
@@ -1163,6 +1165,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         if (!authority || phase != PLAY) return
         if (p in 0..1) {
             if (invuln[p] > 0) return
+            if (c != Cause.POOL && c != Cause.VOID && c != Cause.TETHER && inSafeZone(p)) return
             if (shieldOn[p] > 0) {
                 // the raised shield takes the blow: a bounce, a moment of grace, and out of the danger
                 invuln[p] = 24
@@ -1232,12 +1235,15 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
     private fun railPos(d: ObjDef, t: Float): Float {
         val len = sqrt(d.dx * d.dx + d.dy * d.dy)
         if (len <= 0f || d.speed <= 0f) return 0f
-        val u = (t * d.speed / 60f / len + d.phase) % 2f
+        val u = (t * d.speed * calm / 60f / len + d.phase) % 2f
         // ease at the rail ends like a real slider
         val s = if (u < 1f) u else 2f - u
         return s * s * (3f - 2f * s)
     }
-    fun pendAngle(i: Int, t: Float = tick.toFloat()): Float = level.pendulums[i].let { it.time * sin((t / 60f / it.speed + it.phase) * 6.2831855f) }
+    fun pendAngle(i: Int, t: Float = tick.toFloat()): Float = level.pendulums[i].let { it.time * sin((t * calm / 60f / it.speed + it.phase) * 6.2831855f) }
+
+    /** On Normal every moving trap runs a little slower and every gun a little less often. */
+    val calm = if (diff == Diff.NORMAL) 0.78f else 1f
     fun pendX(i: Int, t: Float = tick.toFloat()): Float = level.pendulums[i].let { it.x + sin(pendAngle(i, t)) * it.range }
     fun pendY(i: Int, t: Float = tick.toFloat()): Float = level.pendulums[i].let { it.y + cos(pendAngle(i, t)) * it.range }
 
@@ -1330,14 +1336,14 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         level.turrets.forEachIndexed { gi, o ->
             val n = if (o.type == O.SPREAD) o.need.coerceAtLeast(1) else 1
             val base = dirAngle(o.dir)
-            val per = (o.time * 60f).toInt().coerceAtLeast(10)
+            val per = (o.time * 60f / calm).toInt().coerceAtLeast(10)
             for (k in 0 until n) {
                 val a = if (n == 1) base else base - o.range / 2 + o.range * k / (n - 1)
                 val ax = cos(a); val ay = sin(a)
                 // the muzzle sits just outside the gun's rock cell, whatever the angle
                 val off = 0.5f / max(abs(ax), abs(ay)) + 0.06f
                 val mx = o.x + 0.5f + ax * off; val my = o.y + 0.5f + ay * off
-                l += floatArrayOf(mx, my, ax, ay, rayLen(mx, my, ax, ay, 60f), per.toFloat(), (o.phase * per).toInt().toFloat(), o.speed / 60f, gi.toFloat())
+                l += floatArrayOf(mx, my, ax, ay, rayLen(mx, my, ax, ay, 60f), per.toFloat(), (o.phase * per).toInt().toFloat(), o.speed * (0.5f + 0.5f * calm) / 60f, gi.toFloat())
             }
         }
         stX = FloatArray(l.size) { l[it][0] }; stY = FloatArray(l.size) { l[it][1] }
@@ -1362,7 +1368,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
     fun charge(s: Int, t: Float): Float { val per = stPer[s]; val ph = ((t + stPh[s]) % per) / per; return ((ph - 0.6f) / 0.4f).coerceIn(0f, 1f) }
 
     /** Angle of a rotating hazard at time [t] (ticks). */
-    fun spinAngle(o: ObjDef, t: Float = tick.toFloat()): Float = o.phase * 6.2831855f + o.dx * t / 60f
+    fun spinAngle(o: ObjDef, t: Float = tick.toFloat()): Float = o.phase * 6.2831855f + o.dx * calm * t / 60f
     /** Length of a sweeping laser beam. */
     fun beamLen(o: ObjDef, a: Float): Float = 0.45f + rayLen(o.x + cos(a) * 0.45f, o.y + sin(a) * 0.45f, cos(a), sin(a), 40f)
 
@@ -1393,18 +1399,18 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         // aimed guns turn after the nearest visible player and fire once lined up
         level.sentries.forEachIndexed { i, o ->
             val cx = o.x + 0.5f; val cy = o.y + 0.5f
-            val per = (o.time * 60f).toInt()
+            val per = (o.time * 60f / calm).toInt()
             sentT[i] = min(sentT[i] + 1, 30000)
             val p = nearestPlayer(cx, cy, 20f, true)
             sentSee[i] = p >= 0
             if (p >= 0) {
                 val ta = atan2(py[p] + Phys.PH / 2 - cy, px[p] + Phys.PW / 2 - cx)
-                val diff = wrapAngle(ta - sentA[i]); val stp = 2.2f / 60f
+                val diff = wrapAngle(ta - sentA[i]); val stp = 2.2f * calm / 60f
                 sentA[i] = wrapAngle(sentA[i] + diff.coerceIn(-stp, stp))
                 if (sentT[i] >= per && abs(diff) < 0.1f) {
                     for (k in i * SB until i * SB + SB) if (sbLife[k] <= 0) {
                         val ax = cos(sentA[i]); val ay = sin(sentA[i])
-                        sbX[k] = cx + ax * 0.6f; sbY[k] = cy + ay * 0.6f; sbVX[k] = ax * o.speed / 60f; sbVY[k] = ay * o.speed / 60f; sbLife[k] = 240
+                        sbX[k] = cx + ax * 0.6f; sbY[k] = cy + ay * 0.6f; sbVX[k] = ax * o.speed * (0.5f + 0.5f * calm) / 60f; sbVY[k] = ay * o.speed * (0.5f + 0.5f * calm) / 60f; sbLife[k] = 240
                         sentT[i] = 0
                         emit(Ev.SHOOT, sbX[k], sbY[k], 2)
                         break
@@ -1419,13 +1425,13 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         }
         // homing rockets: slow, stubborn, and they turn wide — lead them into the rock
         level.rockets.forEachIndexed { i, o ->
-            val spd = o.speed / 60f
+            val spd = o.speed * (0.5f + 0.5f * calm) / 60f
             if (rkLife[i] > 0) {
                 rkLife[i]--
                 val p = nearestPlayer(rkX[i], rkY[i], 60f, false)
                 if (p >= 0) {
                     val ta = atan2(py[p] + Phys.PH / 2 - rkY[i], px[p] + Phys.PW / 2 - rkX[i])
-                    val stp = 1.7f / 60f
+                    val stp = 1.7f * calm / 60f
                     rkA[i] = wrapAngle(rkA[i] + wrapAngle(ta - rkA[i]).coerceIn(-stp, stp))
                 }
                 rkX[i] += cos(rkA[i]) * spd; rkY[i] += sin(rkA[i]) * spd
@@ -1434,7 +1440,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
                 if (boom) {
                     emit(Ev.BOOM, rkX[i], rkY[i])
                     for (q in 0..1) if (playerAlive(q) && circleHits(q, rkX[i], rkY[i], 1.05f)) kill(q, Cause.BLAST)
-                    rkLife[i] = 0; rkCool[i] = (o.time * 60f).toInt()
+                    rkLife[i] = 0; rkCool[i] = (o.time * 60f / calm).toInt()
                 }
             } else if (rkCool[i] > 0) rkCool[i]--
             else {

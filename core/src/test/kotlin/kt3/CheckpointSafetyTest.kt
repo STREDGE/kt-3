@@ -42,4 +42,24 @@ class CheckpointSafetyTest {
         sim.step(In.RIGHT, 0)
         assertTrue(!sim.hold && sim.tick == t0 + 1, "the first move starts the clock again")
     }
+
+    @Test
+    fun calmAroundTheFlagStopsBlades() {
+        val r = MutableList(18) { if (it == 0 || it == 16 || it == 17) "################################" else "#..............................#" }
+        r[15] = "#....c.....P..Q.........A.B....#"; r[12] = "#....h.........................#"
+        val l = level(0) { name = "f"; map = r.joinToString("\n"); legend['h'] = firebar(len = 4f, spin = 2f) }
+        val sim = Sim(l)
+        // put Ion on the flag, then stand there while the fire sweeps through
+        sim.px[0] = 5.5f - Phys.PW / 2; sim.py[0] = 16f - Phys.PH
+        sim.step(0, 0)
+        assertTrue(sim.inSafeZone(ION), "on the flag")
+        var died = false
+        repeat(600) { sim.step(0, 0); if (sim.phase == Sim.DEAD && sim.deadWho == ION) died = true }
+        assertTrue(!died, "the fire passes through the calm around the flag")
+        // a step outside the calm, the same fire kills
+        val s2 = Sim(l); s2.px[0] = 8.2f; s2.py[0] = 16f - Phys.PH
+        var died2 = false
+        repeat(600) { s2.step(0, 0); if (s2.phase == Sim.DEAD && s2.deadWho == ION) died2 = true }
+        assertTrue(died2, "outside the calm it is as deadly as ever")
+    }
 }
