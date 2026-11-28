@@ -17,7 +17,7 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
 object Proto {
-    const val VERSION = 11
+    const val VERSION = 12
     const val GAME_PORT = 47800
     const val DISCOVERY_PORT = 47801
 

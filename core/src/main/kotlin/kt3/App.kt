@@ -1664,6 +1664,14 @@ class App(val platform: Platform) {
             g.text("Попытка ${s.deaths + 1}", g.width / 2, g.height * 0.52f, g.height * 0.03f, Col.argb(200, 255, 220, 220), 1)
         }
         if (deathFlash > 0f) { g.fillRect(0f, 0f, g.width, g.height, Fill.solid(Col.argb((deathFlash * 90).toInt(), 255, 255, 255))); deathFlash -= dt * 3f }
+        // back at a checkpoint the world is frozen: take your time
+        if (sim.hold && sim.phase == Sim.PLAY) {
+            val pulse = 0.75f + 0.25f * sin(time * 3f)
+            val bw = g.width * 0.56f; val bh = g.height * 0.075f; val bx = g.width / 2 - bw / 2; val by = g.height * 0.14f
+            g.fillRoundRect(bx, by, bw, bh, bh / 2, Fill.solid(Col.argb(190, 10, 14, 24)))
+            g.strokeRoundRect(bx, by, bw, bh, bh / 2, 2f, Col.argb((200 * pulse).toInt(), 120, 230, 170))
+            g.text("Время стоит — двигайтесь, когда будете готовы", g.width / 2, by + bh * 0.64f, bh * 0.4f, Col.argb((255 * pulse).toInt(), 200, 255, 220), 1, true)
+        }
 
         // hint banner
         if (hintT > 0f && sim.phase == Sim.PLAY) {

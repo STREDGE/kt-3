@@ -229,6 +229,9 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
     val rkLife = IntArray(level.rockets.size); val rkCool = IntArray(level.rockets.size)
 
     // ------------------------------------------------------------ checkpoints
+    /** After a return to a checkpoint: nothing moves until a player does. */
+    var hold = false
+
     /** The last autosaved state; a death returns both players here instead of restarting. */
     var checkpoint: ByteArray? = null
         private set
@@ -255,7 +258,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         level.doors.forEachIndexed { i, d -> doorOpen[i] = if (d.invert) 1f else 0f }
         level.levers.forEachIndexed { i, l -> leverOn[i] = l.initial }
         buttonT.fill(0); recvHit.fill(false); laserLen.fill(0f); keyState.fill(-1); locksOpen = 0; crumbleT.fill(0); plateDown.fill(false); mineT.fill(0)
-        cpFlags = 0L; checkpoint = null; cpWant = false; chainTaut = false
+        cpFlags = 0L; checkpoint = null; cpWant = false; chainTaut = false; hold = false
         trapT.fill(0); fallState.fill(0); fallV.fill(0f); level.fallers.forEachIndexed { i, f -> fallY[i] = f.y }
         perks.shield.copyInto(shieldLeft); invuln.fill(0); shieldOn.fill(0); pShieldPrev.fill(false)
         level.sentries.forEachIndexed { i, o -> sentA[i] = dirAngle(o.dir); sentT[i] = -(o.phase * o.time * 60f).toInt(); sentSee[i] = false }
@@ -285,7 +288,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         for (v in crumbleT) o.writeShort(v)
         for (v in plateDown) o.writeBoolean(v)
         for (v in mineT) o.writeShort(v)
-        o.writeLong(cpFlags)
+        o.writeLong(cpFlags); o.writeBoolean(hold)
         for (p in 0..1) { o.writeByte(shieldLeft[p]); o.writeShort(invuln[p]); o.writeShort(shieldOn[p]); o.writeBoolean(pShieldPrev[p]) }
         for (v in trapT) o.writeShort(v)
         for (k in fallState.indices) { o.writeShort(fallState[k]); o.writeFloat(fallY[k]); o.writeFloat(fallV[k]) }
@@ -316,7 +319,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         for (k in crumbleT.indices) crumbleT[k] = i.readShort().toInt()
         for (k in plateDown.indices) plateDown[k] = i.readBoolean()
         for (k in mineT.indices) mineT[k] = i.readShort().toInt()
-        cpFlags = i.readLong()
+        cpFlags = i.readLong(); hold = i.readBoolean()
         for (p in 0..1) { shieldLeft[p] = i.readByte().toInt(); invuln[p] = i.readShort().toInt(); shieldOn[p] = i.readShort().toInt(); pShieldPrev[p] = i.readBoolean() }
         for (k in trapT.indices) trapT[k] = i.readShort().toInt()
         for (k in fallState.indices) { fallState[k] = i.readShort().toInt(); fallY[k] = i.readFloat(); fallV[k] = i.readFloat() }
@@ -482,6 +485,12 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
     fun step(input0: Int, input1: Int) {
         events.clear()
         pin[0] = input0; pin[1] = input1
+        // back at a checkpoint the world waits — every trap stands still — until someone moves
+        if (hold && phase == PLAY) {
+            if (input0 == 0 && input1 == 0) return
+            hold = false
+            invuln[0] = max(invuln[0], 30); invuln[1] = max(invuln[1], 30)
+        }
         tick++
         if (phase == DEAD) {
             phaseT++
@@ -491,6 +500,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
                     // back to the last checkpoint: the world as it was, both players together and still
                     load(cp); phase = PLAY; phaseT = 0; deadWho = -1; cause = Cause.NONE
                     for (p in 0..1) { pvx[p] = 0f; pvy[p] = 0f }
+                    hold = true
                     emit(Ev.RESPAWN, (px[0] + px[1]) / 2 + Phys.PW / 2, (py[0] + py[1]) / 2 + Phys.PH / 2)
                 } else reset()
             }
@@ -618,12 +628,79 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
             if (cpFlags shr i and 1L != 0L) return@forEachIndexed
             for (p in 0..1) if (overlap(px[p], py[p], Phys.PW, Phys.PH, c.x, c.y - 1f, 1f, 2f)) { cpFlags = cpFlags or (1L shl i); cpWant = true }
         }
-        // save once both stand safely on the ground
-        if (cpWant && pground[0] != 0 && pground[1] != 0 && pground[0] !in 3000 until 3002 && pground[1] !in 3000 until 3002) {
+        // save once both stand on the ground somewhere nothing can reach them in the next seconds
+        if (cpWant && tick % 6 == 0 && pground[0] != 0 && pground[1] != 0 && pground[0] !in 3000 until 3002 && pground[1] !in 3000 until 3002 &&
+            safeSpot(0) && safeSpot(1)) {
             cpWant = false
             checkpoint = save()
             emit(Ev.SAVE, (px[0] + px[1]) / 2 + Phys.PW / 2, min(py[0], py[1]))
         }
+    }
+
+    /**
+     * Would player [p], standing still where they are, be safe for the next [ticks]? Plays the
+     * moving hazards forward (they are functions of time), and refuses spots in sight of a gun.
+     */
+    fun safeSpot(p: Int, ticks: Int = 150): Boolean = unsafeReason(p, ticks) == null
+
+    /** Why [safeSpot] refuses (null when safe). */
+    fun unsafeReason(p: Int, ticks: Int = 150): String? {
+        val x0 = px[p] - 0.25f; val x1 = px[p] + Phys.PW + 0.25f; val y0 = py[p] - 0.3f; val y1 = py[p] + Phys.PH
+        val cx = px[p] + Phys.PW / 2; val cy = py[p] + Phys.PH / 2
+        fun near(x: Float, y: Float, r: Float) = abs(x - cx) < r && abs(y - cy) < r
+        fun circ(x: Float, y: Float, r: Float): Boolean { val nx = x.coerceIn(x0, x1); val ny = y.coerceIn(y0, y1); return (x - nx) * (x - nx) + (y - ny) * (y - ny) < r * r }
+        // standing on or next to something deadly
+        for (yy in floor(py[p]).toInt()..floor(py[p] + Phys.PH + 0.5f).toInt()) for (xx in floor(px[p] + 0.05f).toInt()..floor(px[p] + Phys.PW - 0.05f).toInt()) {
+            val t = level.tile(xx, yy)
+            if (t == T.SPIKE || t == T.CEIL_SPIKE || t == T.TRAP || t == T.SHOCK || t == T.HSPIKE || t == T.VOID) return "tile $t"
+            if ((t == T.PLASMA && p != ION) || (t == T.GOO && p != SPORE)) return "pool"
+        }
+        // guns that can see you, homing rockets, armed mines, bullets in the air (guns leave the flags alone)
+        val calm = inSafeZone(p)
+        if (!calm) level.sentries.forEach { if (near(it.x + 0.5f, it.y + 0.5f, 20f) && clearShot(it.x + 0.5f, it.y + 0.5f, cx, cy)) return "sentry" }
+        if (!calm) level.rockets.forEachIndexed { i, o -> if (rkLife[i] > 0 && near(rkX[i], rkY[i], 14f)) return "rocket"; if (near(o.x + 0.5f, o.y + 0.5f, 17f) && clearShot(o.x + 0.5f, o.y + 0.5f, cx, cy)) return "launcher" }
+        level.mines.forEachIndexed { i, m -> if (mineT[i] >= 0 && near(m.x + 0.5f, m.y + 0.5f, 2.2f)) return "mine" }
+        for (k in sbLife.indices) if (sbLife[k] > 0 && near(sbX[k], sbY[k], 10f)) return "bullet"
+        // everything that moves by the clock, played forward
+        val buf = FloatArray(64)
+        var t = tick.toFloat()
+        val end = tick + ticks.toFloat()
+        while (t <= end) {
+            for (i in level.saws.indices) if (circ(sawX(i, t), sawY(i, t), 0.5f)) return "saw"
+            for (i in level.pendulums.indices) if (circ(pendX(i, t), pendY(i, t), 0.45f)) return "pendulum"
+            if (dronesActive) for (i in level.drones.indices) if (circ(droneX(i, t), droneY(i, t), DRONE_R + 0.2f)) return "drone"
+            for (o in level.firebars) if (near(o.x, o.y, o.range + 2f)) {
+                val a0 = spinAngle(o, t)
+                for (arm in 0 until o.need) { val a = a0 + arm * 6.2831855f / o.need; var r = 0.5f; while (r <= o.range + 0.01f) { if (circ(o.x + cos(a) * r, o.y + sin(a) * r, 0.3f)) return "firebar"; r += 0.5f } }
+            }
+            for (o in level.sawArms) if (near(o.x, o.y, o.range + 2f)) {
+                val a0 = spinAngle(o, t)
+                for (arm in 0 until o.need) { val a = a0 + arm * 6.2831855f / o.need; if (circ(o.x + cos(a) * o.range, o.y + sin(a) * o.range, 0.55f)) return "sawarm" }
+            }
+            for (o in level.spinLasers) if (near(o.x, o.y, 22f)) {
+                val a0 = spinAngle(o, t)
+                for (b in 0 until o.need) {
+                    val a = a0 + b * 6.2831855f / o.need
+                    // only if the beam could point at us at all: cheap angle test first
+                    val ta = kotlin.math.atan2(cy - o.y, cx - o.x)
+                    var d = a - ta; while (d > 3.1415927f) d -= 6.2831855f; while (d < -3.1415927f) d += 6.2831855f
+                    if (abs(d) < 0.35f && beamLen(o, ta) >= kotlin.math.sqrt((cx - o.x) * (cx - o.x) + (cy - o.y) * (cy - o.y)) - 0.6f) return "spinlaser"
+                }
+            }
+            for (s in stX.indices) {
+                val ex = stX[s] + stAx[s] * stRange[s]; val ey = stY[s] + stAy[s] * stRange[s]
+                if (max(stX[s], ex) < x0 - 0.5f || min(stX[s], ex) > x1 + 0.5f || max(stY[s], ey) < y0 - 0.5f || min(stY[s], ey) > y1 + 0.5f) continue
+                val n = bolts(s, t, buf)
+                for (k in 0 until n) if (circ(stX[s] + stAx[s] * buf[k], stY[s] + stAy[s] * buf[k], 0.25f)) return "bolt"
+            }
+            level.lasers.forEachIndexed { i, o -> if (o.blinkOn > 0f && blinkOn(o, t) && near(o.x + 0.5f, o.y + 0.5f, 18f)) {
+                val ddx = when (o.dir) { 0 -> 1f; 2 -> -1f; else -> 0f }; val ddy = when (o.dir) { 1 -> 1f; 3 -> -1f; else -> 0f }
+                val bx = o.x + 0.5f; val by = o.y + 0.5f
+                var d = 0.5f; while (d < 18f) { val qx = bx + ddx * d; val qy = by + ddy * d; if (rockAt(qx, qy)) break; if (qx in x0..x1 && qy in y0..y1) return "laser"; d += 0.25f }
+            } }
+            t += 4f
+        }
+        return null
     }
 
     private fun emit(type: Int, x: Float, y: Float, who: Int = -1) {
@@ -1292,12 +1369,18 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
     private fun nearestPlayer(x: Float, y: Float, range: Float, sight: Boolean): Int {
         var best = -1; var bd = range * range
         for (p in 0..1) {
-            if (!playerAlive(p)) continue
+            if (!playerAlive(p) || inSafeZone(p)) continue
             val dx = px[p] + Phys.PW / 2 - x; val dy = py[p] + Phys.PH / 2 - y
             val d2 = dx * dx + dy * dy
             if (d2 < bd && (!sight || clearShot(x, y, x + dx, y + dy))) { bd = d2; best = p }
         }
         return best
+    }
+    /** Guns do not aim at anyone standing by a checkpoint flag. */
+    fun inSafeZone(p: Int): Boolean {
+        val cx = px[p] + Phys.PW / 2; val feet = py[p] + Phys.PH
+        for (c in level.checkpoints) if (abs(cx - (c.x + 0.5f)) < SAFE_R && abs(feet - (c.y + 1f)) < 0.7f) return true
+        return false
     }
     private fun wrapAngle(a: Float): Float { var v = a; while (v > 3.1415927f) v -= 6.2831855f; while (v < -3.1415927f) v += 6.2831855f; return v }
 
@@ -1443,6 +1526,8 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         const val SB = 3
         /** How long a raised shield lasts. */
         const val SHIELD_TICKS = 4 * 60
+        /** Half-width of the calm around a checkpoint flag. */
+        const val SAFE_R = 1.3f
         const val DRONE_R = 0.36f
     }
 }

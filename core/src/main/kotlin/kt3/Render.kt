@@ -1437,6 +1437,12 @@ class Renderer {
             val hoist = rz?.let { val e = 1f - (1f - it) * (1f - it) * (1f - it); (1f - e) * 1.4f } ?: 0f
             val bx0 = c.x + 0.3f; val base = c.y + 1f; val top = c.y - 0.95f + hoist
             g.fillOval(bx0 - 0.3f, base - 0.06f, 0.6f, 0.12f, Fill.radial(bx0, base, 0.3f, Col.argb(120, 0, 0, 0), Col.argb(0, 0, 0, 0)))
+            // the calm around the flag: guns will not aim here
+            g.setAdditive(true)
+            val zr = Sim.SAFE_R; val zc = c.x + 0.5f
+            g.fillOval(zc - zr, base - 0.75f, zr * 2, 0.9f, Fill.radial(zc, base - 0.1f, zr, Col.argb(if (on) 60 else 34, 120, 255, 170), Col.argb(0, 120, 255, 170)))
+            g.setAdditive(false)
+            g.strokeOval(zc - zr, base - 0.12f, zr * 2, 0.24f, 0.025f, Col.argb(if (on) 120 else 60, 140, 255, 190))
             PropArt.mast(g).draw(g, bx0, base)
             // the banner ripples in the draft
             val bc = if (on) Col.rgb(0x46D68A) else Col.rgb(0x6A6E78)
