@@ -102,10 +102,17 @@ class App(val platform: Platform) {
         platform.setGlow(glowLevel)
         // synthesise material textures in the background so levels open without a hitch
         Thread {
+            // the chosen characters first (they appear on the main menu), then the rest
+            for (who in 0..1) { val sk = (platform.prefGet("skin$who")?.toIntOrNull() ?: 0).coerceIn(0, Skins.COUNT - 1); bakeChar(who, sk) }
+            for (who in 0..1) for (sk in 0 until Skins.COUNT) bakeChar(who, sk)
             for (w in 0..4) { Materials.get("rock$w"); Materials.get("wall$w") }
             for (n in listOf("wood", "steel", "plate")) TileBaker.objectPixels(n, 96)
         }.apply { isDaemon = true; priority = Thread.MIN_PRIORITY; start() }
         lobbyLevel = unlocked.coerceIn(0, 29)
+    }
+
+    private fun bakeChar(who: Int, skin: Int) {
+        for (part in 0 until CharArt.PARTS) for (far in listOf(false, true)) CharArt.part(who, skin, part, far)
     }
 
     // ================================================================== input API
@@ -773,7 +780,7 @@ class App(val platform: Platform) {
         g.text("Ион и Спора", w / 2, ty + ts * 0.55f, ts * 0.32f, Col.rgb(0xBFD8FF), 1, false)
         // characters
         g.save()
-        val cs = h * 0.16f
+        val cs = h * 0.21f
         g.translate(w / 2, h * 0.58f); g.scale(cs, cs)
         val bob = sin(time * 3f) * 0.05f
         menuRenderer.drawCharacter(g, ION, -1.6f, 0.5f + bob, 1f, 1f, 1, 0f, 0f, time, 0)
@@ -1134,8 +1141,8 @@ class App(val platform: Platform) {
         g.strokeRoundRect(x, y, cw, ch, cw * 0.08f, if (highlight) 5f else 2.5f, Col.alpha(if (highlight) Col.WHITE else c, 0.85f))
         g.text(if (who == ION) "команда плазмы" else "команда слизи", x + cw / 2, y + ch * 0.08f, ch * 0.05f, Col.alpha(c, 0.9f), 1, false)
         g.text(Skins.name(who, skin).uppercase(), x + cw / 2, y + ch * 0.18f, ch * 0.085f, c, 1, true)
-        g.save(); g.translate(x + cw / 2, y + ch * 0.6f); val sc = ch * 0.3f; g.scale(sc, sc)
-        menuRenderer.drawCharacter(g, who, 0f, 0.3f, 1f, 1f, if (who == 0) 1 else -1, 0f, 0f, time, who, skin)
+        g.save(); g.translate(x + cw / 2, y + ch * 0.74f); val sc = ch * 0.43f; g.scale(sc, sc)
+        menuRenderer.drawCharacter(g, who, 0f, 0f, 1f, 1f, if (who == 0) 1 else -1, 0f, 0f, time, who, skin)
         g.restore()
         g.text(Skins.ABOUT[who][skin.coerceIn(0, Skins.COUNT - 1)], x + cw / 2, y + ch * 0.8f, ch * 0.04f, Col.argb(190, 220, 230, 255), 1)
         g.text(player, x + cw / 2, y + ch * 0.92f, ch * 0.06f, Col.WHITE, 1, highlight)

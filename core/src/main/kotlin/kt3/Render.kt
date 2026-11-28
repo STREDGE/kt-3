@@ -70,6 +70,8 @@ class PlayerVis {
     var squash = 0f
     var lastGround = true
     var walk = 0f
+    val pose = FloatArray(CharArt.POSE)
+    var poseInit = false
     var rx = Float.NaN
     var ry = Float.NaN
     val tx = FloatArray(8); val ty = FloatArray(8)
@@ -128,8 +130,8 @@ object Skins {
     const val COUNT = 3
     val NAMES = arrayOf(arrayOf("Ион", "Нова", "Вольт"), arrayOf("Спора", "Лиана", "Желе"))
     val ABOUT = arrayOf(
-        arrayOf("Искра-попрыгун с молнией на макушке", "Живой кристалл, за ней летает звезда", "Маленький робот с антенной"),
-        arrayOf("Светящийся гриб-путешественник", "Росток, что шелестит листьями", "Дрожащий кубик слизи"),
+        arrayOf("Энергоинженер в керамическом экзокостюме", "Рыцарь в доспехах из живого льда", "Сервисный андроид с гидравликой"),
+        arrayOf("Существо из грибницы со светящейся шляпкой", "Дриада из коры, лоз и листьев", "Гелевое существо с живым ядром"),
     )
     fun name(who: Int, skin: Int) = NAMES[who][skin.coerceIn(0, COUNT - 1)]
 }
@@ -942,7 +944,7 @@ class Renderer {
             val hgt = base - feet
             if (fx < x0 - 0.4f || fx > x1 + 0.4f || hgt < -0.3f || hgt > 3.5f) continue
             g.save(); g.translate(0f, 2 * base); g.scale(1f, -1f)
-            drawCharacter(g, p, fx, feet, 1f, 1f, sim.pface[p], 0f, 0f, time, p)
+            drawCharacter(g, p, fx, feet, 1f, 1f, sim.pface[p], 0f, 0f, time, p, pose = if (v.poseInit) v.pose else null)
             g.restore()
         }
         g.restore()
@@ -1373,363 +1375,122 @@ class Renderer {
             v.lastGround = grounded
             v.squash *= 0.82f
             val stretch = if (!grounded) (-sim.pvy[p] / 40f).coerceIn(-0.12f, 0.15f) else 0f
-            if (grounded && abs(sim.pvx[p]) > 0.5f) v.walk += dt * 14f else v.walk *= 0.8f
+            // stride: about two tiles per running cycle
+            if (grounded && abs(sim.pvx[p]) > 0.5f) v.walk += dt * abs(sim.pvx[p]) * 2.9f else v.walk *= 0.8f
             val sx = 1f + v.squash - stretch * 0.6f
             val sy = 1f - v.squash + stretch
-            drawCharacter(g, p, v.rx + Phys.PW / 2, v.ry + Phys.PH, sx, sy, sim.pface[p], sim.pvx[p], v.walk, time, p)
+            // skeletal pose, eased between states so limbs never snap
+            CharArt.pose(tmpPose, sim.pvx[p], v.walk, grounded, sim.pvy[p], sim.ppush[p], time, p)
+            if (!v.poseInit) { tmpPose.copyInto(v.pose); v.poseInit = true }
+            val k = 1f - kotlin.math.exp(-dt * 22f)
+            for (i in 0 until CharArt.POSE) v.pose[i] += (tmpPose[i] - v.pose[i]) * k
+            if (grounded) CharArt.plant(v.pose)
+            drawCharacter(g, p, v.rx + Phys.PW / 2, v.ry + Phys.PH, sx, sy, sim.pface[p], sim.pvx[p], v.walk, time, p, pose = v.pose)
             if (sim.ppush[p]) {
                 if (particles.rnd() < 0.3f) particles.add(v.rx + Phys.PW / 2 - sim.pface[p] * 0.3f, v.ry + Phys.PH, -sim.pface[p] * 0.5f, -0.4f, 0.4f, 0.05f, Col.alpha(Col.WHITE, 0.5f))
             }
         }
     }
 
-    /** Draws a character with feet at (fx, fy). Public for menus. */
-    fun drawCharacter(g: Gfx, who: Int, fx: Float, fy: Float, sx: Float, sy: Float, face: Int, vx: Float, walk: Float, time: Float, seed: Int, skinOverride: Int = -1) {
-        val skin = (if (skinOverride >= 0) skinOverride else skins[who]).coerceIn(0, Skins.COUNT - 1)
-        val w = Phys.PW * sx; val h = Phys.PH * sy
-        val x = fx - w / 2; val y = fy - h
-        val glow = if (who == ION) Pal.ION_GLOW else Pal.SPORE_GLOW
-        val ink = if (who == ION) Col.rgb(0x0B1E3A) else Col.rgb(0x0E2A14)
-        // aura
-        g.setAdditive(true)
-        g.fillOval(fx - 1.0f, fy - h / 2 - 1.0f, 2f, 2f, Fill.radial(fx, fy - h / 2, 1.0f, Col.alpha(glow, 0.3f), Col.withA(glow, 0)))
-        g.setAdditive(false)
-        val moving = abs(vx) > 0.5f
-        val jumping = sy > 1.03f
-        val lean = (vx / Phys.RUN) * 0.07f
-        val breathe = if (moving) 0f else sin(time * 2.2f + seed) * 0.012f
-        // feet / shoes
-        val step = sin(walk) * 0.09f
-        val lift = if (moving) abs(cos(walk)) * 0.04f else 0f
-        for (s in -1..1 step 2) {
-            val fxo = fx + s * w * 0.22f + s * step * (if (s < 0) 1f else -1f)
-            val shoe = if (who == ION && skin == 2) Col.rgb(0x3A4458) else Col.darken(if (who == ION) Pal.ION_DARK else Pal.SPORE_DARK, 0.35f)
-            g.fillOval(fxo - w * 0.17f, fy - 0.13f - (if (s < 0) lift else 0f), w * 0.34f, 0.15f, Fill.linear(fxo, fy - 0.13f, Col.lighten(shoe, 0.25f), fxo, fy, shoe))
-            g.strokeOval(fxo - w * 0.17f, fy - 0.13f - (if (s < 0) lift else 0f), w * 0.34f, 0.15f, 0.02f, ink)
+    private val charImgs = arrayOfNulls<GImage>(512)
+    private val charBaked = arrayOfNulls<Baked>(512)
+    private val tmpPose = FloatArray(CharArt.POSE)
+
+    private fun drawPart(g: Gfx, who: Int, skin: Int, part: Int, far: Boolean) {
+        val k = ((who * 8 + skin) * 8 + part) * 2 + (if (far) 1 else 0)
+        var img = charImgs[k]; var b = charBaked[k]
+        if (img == null || b == null) {
+            b = CharArt.part(who, skin, part, far)
+            img = g.imageFromPixels(b.w, b.h, b.px)
+            charImgs[k] = img; charBaked[k] = b
         }
+        g.drawImage(img, b.left, b.top, b.w / b.ppt.toFloat(), b.h / b.ppt.toFloat())
+    }
+
+    private fun partGlows(g: Gfx, rig: Rig, part: Int, time: Float, seed: Int) {
+        var any = false
+        for (gl in rig.glows) {
+            if (gl.part != part) continue
+            if (!any) { g.setAdditive(true); any = true }
+            var k = 0.75f + 0.25f * sin(time * gl.pulse + seed * 1.7f)
+            when (gl.kind) {
+                1 -> {
+                    k = 0.55f + 0.45f * hash((time * 24f).toInt(), seed, 3)
+                    if (hash((time * 12f).toInt(), seed, 5) > 0.82f) {
+                        // an arc jumping off the capacitor coil
+                        var px = gl.x; var py = gl.y - 0.05f
+                        for (i in 1..4) {
+                            val nx = gl.x - 0.03f - i * 0.018f + (hash(i, (time * 12f).toInt(), seed) - 0.5f) * 0.03f
+                            val ny = gl.y - 0.05f + i * 0.03f
+                            g.line(px, py, nx, ny, 0.008f, Col.argb(230, 200, 250, 255))
+                            px = nx; py = ny
+                        }
+                    }
+                }
+                2 -> k = if (((time * gl.pulse / 6.28f) + seed * 0.37f) % 1f < 0.5f) 1f else 0.2f
+                3 -> {
+                    // bubbles drifting up through the gel
+                    for (i in 0 until 5) {
+                        val ph = ((time * (0.25f + 0.07f * i)) + i * 0.29f + seed * 0.1f) % 1f
+                        val bx = -0.05f + 0.03f * i + sin(time * 2f + i) * 0.008f
+                        val by = -0.04f - ph * 0.24f
+                        val r = 0.006f + 0.004f * (i % 3)
+                        g.strokeOval(bx - r, by - r, r * 2, r * 2, 0.003f, Col.argb((150 * (1f - ph)).toInt(), 230, 255, 220))
+                    }
+                    continue
+                }
+            }
+            g.fillOval(gl.x - gl.r, gl.y - gl.r, gl.r * 2, gl.r * 2, Fill.radial(gl.x, gl.y, gl.r, Col.withA(gl.color, (120 * k).toInt()), Col.withA(gl.color, 0)))
+        }
+        if (any) g.setAdditive(false)
+    }
+
+    private fun drawLeg(g: Gfx, who: Int, skin: Int, rig: Rig, x: Float, y: Float, th: Float, kn: Float, far: Boolean, time: Float, seed: Int) {
+        g.save(); g.translate(x, y); g.rotate(th)
+        drawPart(g, who, skin, CharArt.THIGH, far); if (!far) partGlows(g, rig, CharArt.THIGH, time, seed)
+        g.translate(0f, CharArt.THIGH_L); g.rotate(kn)
+        drawPart(g, who, skin, CharArt.SHIN, far)
+        g.restore()
+    }
+
+    private fun drawArm(g: Gfx, who: Int, skin: Int, rig: Rig, p: FloatArray, far: Boolean, time: Float, seed: Int) {
+        val sh = if (far) CharArt.SH_FAR else CharArt.SH_NEAR
         g.save()
-        g.translate(fx, fy); g.rotate(lean); g.scale(1f, 1f + breathe); g.translate(-fx, -fy)
-        // arms swing while walking (behind the body)
-        drawArms(g, who, skin, fx, y, w, h, walk, moving, jumping, ink)
-        when {
-            who == ION && skin == 1 -> drawNova(g, x, y, w, h, fx, time, seed, ink)
-            who == ION && skin == 2 -> drawVolt(g, x, y, w, h, fx, time, seed, ink)
-            who == ION -> drawIon(g, x, y, w, h, fx, time, seed, ink)
-            skin == 1 -> drawLiana(g, x, y, w, h, fx, time, seed, ink)
-            skin == 2 -> drawJelly(g, x, y, w, h, fx, time, seed, ink)
-            else -> drawSpore(g, x, y, w, h, fx, time, seed, ink)
-        }
-        // face
-        val ey = when {
-            who == ION && skin == 0 -> y + h * 0.45f
-            who == ION && skin == 1 -> y + h * 0.52f
-            who == ION -> y + h * 0.45f
-            skin == 1 -> y + h * 0.6f
-            skin == 2 -> y + h * 0.55f
-            else -> y + h * 0.62f
-        }
-        val blink = ((time + seed * 1.7f) % 3.3f) < 0.12f
-        if (who == ION && skin == 2) drawLedFace(g, fx + face * w * 0.06f, ey, w, h, blink, jumping, time)
-        else {
-            drawEyes(g, fx + face * w * 0.06f, ey, w, h, face, blink, if (who == ION) Col.rgb(0x2A8AE0) else Col.rgb(0x5A9A2A), jumping, ink)
-            drawMouth(g, fx + face * w * 0.05f, ey + h * 0.17f, w, h, jumping, moving, ink)
-        }
+        g.translate(p[CharArt.P_HX], -p[CharArt.P_HY]); g.rotate(p[CharArt.P_TORSO])
+        g.translate(sh[0], sh[1]); g.rotate(p[if (far) CharArt.P_SHF else CharArt.P_SHN])
+        drawPart(g, who, skin, CharArt.UARM, far); if (!far) partGlows(g, rig, CharArt.UARM, time, seed)
+        g.translate(0f, CharArt.ELBOW); g.rotate(p[if (far) CharArt.P_ELF else CharArt.P_ELN])
+        drawPart(g, who, skin, CharArt.FARM, far); if (!far) partGlows(g, rig, CharArt.FARM, time, seed)
         g.restore()
     }
 
-    private fun drawArms(g: Gfx, who: Int, skin: Int, fx: Float, y: Float, w: Float, h: Float, walk: Float, moving: Boolean, jumping: Boolean, ink: Int) {
-        val c = when {
-            who == ION && skin == 2 -> Col.rgb(0x7A98C8)
-            who == ION && skin == 1 -> Col.rgb(0x8FE6FF)
-            who == ION -> Pal.ION
-            skin == 1 -> Col.rgb(0x6FCB4A)
-            skin == 2 -> Col.rgb(0x8FE06A)
-            else -> Col.rgb(0xD8E8B0)
-        }
-        val ay = y + h * (if (who == SPORE && skin == 0) 0.68f else 0.6f)
-        for (s in -1..1 step 2) {
-            val swing = if (jumping) -0.9f else if (moving) sin(walk + (if (s < 0) 0f else PI.toFloat())) * 0.6f else 0.12f
-            g.save()
-            g.translate(fx + s * w * 0.5f, ay)
-            g.rotate(-s * (0.45f + swing * 0.5f) - (if (jumping) s * 0.9f else 0f))
-            g.fillRoundRect(-w * 0.07f, -h * 0.02f, w * 0.14f, h * 0.24f, w * 0.07f, Fill.linear(0f, 0f, Col.lighten(c, 0.2f), 0f, h * 0.24f, Col.darken(c, 0.25f)))
-            g.strokeRoundRect(-w * 0.07f, -h * 0.02f, w * 0.14f, h * 0.24f, w * 0.07f, 0.02f, ink)
-            g.restore()
-        }
-    }
-
-    private fun drawEyes(g: Gfx, cx: Float, ey: Float, w: Float, h: Float, face: Int, blink: Boolean, iris: Int, surprised: Boolean, ink: Int) {
-        val ew = w * 0.23f; val eh = h * (if (surprised) 0.22f else 0.19f)
-        for (s in -1..1 step 2) {
-            val ex = cx + s * w * 0.165f
-            if (blink) {
-                val n = 6
-                for (k in 0..n) { val t = k / n.toFloat(); xs[k] = ex - ew / 2 + ew * t; ys[k] = ey + sin(t * PI.toFloat()) * eh * 0.18f }
-                g.strokePoly(xs, ys, n + 1, false, 0.03f, ink)
-                continue
-            }
-            // sclera with a soft shadow under the upper lid
-            g.fillOval(ex - ew / 2, ey - eh / 2, ew, eh, Fill.linear(ex, ey - eh / 2, Col.rgb(0xDDE6F0), ex, ey + eh / 2, Col.WHITE))
-            g.fillOval(ex - ew / 2, ey - eh / 2, ew, eh * 0.45f, Fill.linear(ex, ey - eh / 2, Col.argb(90, 40, 50, 80), ex, ey - eh * 0.05f, Col.argb(0, 40, 50, 80)))
-            // iris and pupil follow the facing direction
-            val ix = ex + face * ew * 0.14f; val iy = ey + eh * 0.06f
-            val ir = ew * 0.34f
-            g.fillOval(ix - ir, iy - ir, ir * 2, ir * 2, Fill.radial(ix, iy - ir * 0.3f, ir * 1.1f, Col.lighten(iris, 0.45f), Col.darken(iris, 0.35f)))
-            g.strokeOval(ix - ir, iy - ir, ir * 2, ir * 2, 0.012f, Col.darken(iris, 0.6f))
-            val pr = ir * (if (surprised) 0.4f else 0.52f)
-            g.fillOval(ix - pr, iy - pr, pr * 2, pr * 2, Fill.solid(Col.rgb(0x05080F)))
-            // two catch-lights
-            g.fillOval(ix - ir * 0.55f, iy - ir * 0.65f, ir * 0.55f, ir * 0.5f, Fill.solid(Col.WHITE))
-            g.fillOval(ix + ir * 0.25f, iy + ir * 0.2f, ir * 0.25f, ir * 0.22f, Fill.solid(Col.argb(220, 255, 255, 255)))
-            g.strokeOval(ex - ew / 2, ey - eh / 2, ew, eh, 0.022f, ink)
-        }
-    }
-
-    private fun drawMouth(g: Gfx, cx: Float, my: Float, w: Float, h: Float, open: Boolean, moving: Boolean, ink: Int) {
-        if (open) {
-            val mw = w * 0.12f; val mh = h * 0.08f
-            g.fillOval(cx - mw / 2, my - mh / 2, mw, mh, Fill.solid(Col.rgb(0x3A0A14)))
-            g.fillOval(cx - mw * 0.3f, my, mw * 0.6f, mh * 0.45f, Fill.solid(Col.rgb(0xE0607A)))
-            g.strokeOval(cx - mw / 2, my - mh / 2, mw, mh, 0.018f, ink)
-        } else {
-            val mw = w * (if (moving) 0.2f else 0.16f)
-            val n = 6
-            for (k in 0..n) { val t = k / n.toFloat(); xs[k] = cx - mw / 2 + mw * t; ys[k] = my + sin(t * PI.toFloat()) * h * 0.035f }
-            g.strokePoly(xs, ys, n + 1, false, 0.022f, ink)
-        }
-    }
-
-    private fun drawLedFace(g: Gfx, cx: Float, ey: Float, w: Float, h: Float, blink: Boolean, surprised: Boolean, time: Float) {
-        for (s in -1..1 step 2) {
-            val ex = cx + s * w * 0.16f
-            val eh = if (blink) h * 0.02f else if (surprised) h * 0.13f else h * 0.1f
-            g.setAdditive(true)
-            g.fillOval(ex - w * 0.15f, ey - h * 0.12f, w * 0.3f, h * 0.24f, Fill.radial(ex, ey, w * 0.15f, Col.argb(130, 120, 240, 255), Col.argb(0, 120, 240, 255)))
-            g.setAdditive(false)
-            g.fillRoundRect(ex - w * 0.065f, ey - eh / 2, w * 0.13f, eh, w * 0.04f, Fill.linear(ex, ey - eh / 2, Col.WHITE, ex, ey + eh / 2, Col.rgb(0x8FEFFF)))
-        }
-        // LED mouth: a little equaliser
-        for (k in 0 until 5) {
-            val bh = h * (0.015f + 0.025f * abs(sin(time * 7f + k * 1.3f)))
-            g.fillRect(cx - w * 0.12f + k * w * 0.06f, ey + h * 0.15f - bh / 2, w * 0.035f, bh, Fill.solid(Col.rgb(0x8FEFFF)))
-        }
-    }
-
-    private fun drawIon(g: Gfx, x: Float, y: Float, w: Float, h: Float, fx: Float, time: Float, seed: Int, ink: Int) {
-        val by = y + h * 0.14f; val bh = h * 0.84f; val r = w * 0.46f
-        g.fillRoundRect(x, by, w, bh, r, Fill.radial(x + w * 0.3f, y + h * 0.35f, h * 0.95f, Col.rgb(0xB8F4FF), Col.rgb(0x0E4FA8)))
-        // energy currents flowing inside
-        g.save(); g.clipRect(x + w * 0.1f, by + bh * 0.12f, w * 0.8f, bh * 0.78f)
+    /** Draws a character with feet at (fx, fy). Public for menus. */
+    fun drawCharacter(g: Gfx, who: Int, fx: Float, fy: Float, sx: Float, sy: Float, face: Int, vx: Float, walk: Float, time: Float, seed: Int, skinOverride: Int = -1, pose: FloatArray? = null) {
+        val skin = (if (skinOverride >= 0) skinOverride else skins[who]).coerceIn(0, Skins.COUNT - 1)
+        val rig = CharArt.rig(who, skin)
+        val p = pose ?: tmpPose.also { CharArt.pose(it, vx, walk, true, 0f, false, time, seed) }
+        val glow = if (who == ION) Pal.ION_GLOW else Pal.SPORE_GLOW
+        // the soft light the character casts around itself
         g.setAdditive(true)
-        for (k in 0 until 3) {
-            val n = 10
-            for (i in 0..n) {
-                val t = i / n.toFloat()
-                xs[i] = x + w * t
-                ys[i] = by + bh * (0.35f + k * 0.18f) + sin(t * 9f + time * (3f + k) + seed) * bh * 0.06f
-            }
-            g.strokePoly(xs, ys, n + 1, false, 0.025f, Col.argb(110, 200, 250, 255))
-        }
-        g.fillOval(fx - w * 0.22f, y + h * 0.52f, w * 0.44f, w * 0.44f, Fill.radial(fx, y + h * 0.52f + w * 0.22f, w * 0.22f, Col.argb(220, 255, 255, 255), Col.argb(0, 120, 220, 255)))
+        g.fillOval(fx - 0.85f, fy - 0.5f - 0.85f, 1.7f, 1.7f, Fill.radial(fx, fy - 0.5f, 0.85f, Col.alpha(glow, 0.2f), Col.withA(glow, 0)))
         g.setAdditive(false)
+        g.save()
+        g.translate(fx, fy)
+        g.scale(face * 1.12f * (1f + (sx - 1f) * 0.35f), 1.12f * (1f + (sy - 1f) * 0.35f))
+        val hx = p[CharArt.P_HX]; val hy = -p[CharArt.P_HY]
+        // far limbs (in shadow) behind the body
+        drawArm(g, who, skin, rig, p, true, time, seed)
+        drawLeg(g, who, skin, rig, hx + CharArt.HIP_FAR[0], hy + CharArt.HIP_FAR[1], p[CharArt.P_THF], p[CharArt.P_KNF], true, time, seed)
+        g.save(); g.translate(hx, hy); g.rotate(p[CharArt.P_TORSO])
+        drawPart(g, who, skin, CharArt.TORSO, false); partGlows(g, rig, CharArt.TORSO, time, seed)
         g.restore()
-        // rim light and outline
-        g.fillOval(x + w * 0.12f, by + bh * 0.05f, w * 0.45f, bh * 0.22f, Fill.linear(x, by, Col.argb(150, 255, 255, 255), x, by + bh * 0.22f, Col.argb(0, 255, 255, 255)))
-        g.strokeRoundRect(x, by, w, bh, r, 0.035f, ink)
-        // lightning crest
-        val fl = 0.03f * sin(time * 25f + seed)
-        xs[0] = fx - w * 0.3f; ys[0] = y + h * 0.2f
-        xs[1] = fx - w * 0.13f; ys[1] = y - h * 0.12f + fl
-        xs[2] = fx - w * 0.02f; ys[2] = y + h * 0.09f
-        xs[3] = fx + w * 0.14f; ys[3] = y - h * 0.22f - fl
-        xs[4] = fx + w * 0.22f; ys[4] = y + h * 0.07f
-        xs[5] = fx + w * 0.37f; ys[5] = y - h * 0.05f + fl
-        xs[6] = fx + w * 0.34f; ys[6] = y + h * 0.21f
-        g.fillPoly(xs, ys, 7, Fill.linear(fx, y - h * 0.22f, Col.rgb(0xFFFFD8), fx, y + h * 0.2f, Col.rgb(0xF0B820)))
-        g.strokePoly(xs, ys, 7, true, 0.028f, Col.rgb(0x6A4A08))
-        // occasional sparks off the crest
-        if ((time * 3f + seed) % 1f < 0.18f) {
-            g.setAdditive(true)
-            g.line(fx + w * 0.14f, y - h * 0.22f, fx + w * 0.3f, y - h * 0.36f, 0.02f, Col.argb(230, 255, 250, 180))
-            g.line(fx + w * 0.3f, y - h * 0.36f, fx + w * 0.24f, y - h * 0.44f, 0.018f, Col.argb(200, 255, 250, 180))
-            g.setAdditive(false)
-        }
-    }
-
-    private fun drawSpore(g: Gfx, x: Float, y: Float, w: Float, h: Float, fx: Float, time: Float, seed: Int, ink: Int) {
-        // stem body with fibres
-        val sx0 = x + w * 0.08f; val sy0 = y + h * 0.36f; val sw = w * 0.84f; val sh = h * 0.62f
-        g.fillRoundRect(sx0, sy0, sw, sh, w * 0.36f, Fill.radial(x + w * 0.35f, y + h * 0.55f, h * 0.8f, Col.rgb(0xF4FAD8), Col.rgb(0x8AA868)))
-        g.save(); g.clipRect(sx0 + sw * 0.1f, sy0, sw * 0.8f, sh * 0.95f)
-        for (k in 0 until 6) { val lx = sx0 + sw * (0.15f + k * 0.14f); g.line(lx, sy0 + sh * 0.25f, lx + (k - 2.5f) * 0.01f, sy0 + sh * 0.92f, 0.012f, Col.argb(45, 60, 80, 30)) }
+        drawLeg(g, who, skin, rig, hx + CharArt.HIP_NEAR[0], hy + CharArt.HIP_NEAR[1], p[CharArt.P_THN], p[CharArt.P_KNN], false, time, seed)
+        g.save(); g.translate(hx, hy); g.rotate(p[CharArt.P_TORSO])
+        g.translate(CharArt.NECK[0], CharArt.NECK[1]); g.rotate(p[CharArt.P_HEAD])
+        drawPart(g, who, skin, CharArt.HEAD, false); partGlows(g, rig, CharArt.HEAD, time, seed)
         g.restore()
-        g.strokeRoundRect(sx0, sy0, sw, sh, w * 0.36f, 0.032f, ink)
-        // gills under the cap
-        val capY = y + h * 0.02f; val capH = h * 0.5f
-        g.fillOval(x - w * 0.05f, capY + capH * 0.62f, w * 1.1f, capH * 0.3f, Fill.solid(Col.rgb(0x4A6A40)))
-        for (k in 0 until 9) {
-            val gx = x + w * (0.02f + k * 0.12f)
-            g.line(gx, capY + capH * 0.7f, gx + (k - 4) * 0.008f, capY + capH * 0.86f, 0.012f, Col.argb(160, 30, 50, 28))
-        }
-        // cap
-        g.fillOval(x - w * 0.14f, capY, w * 1.28f, capH * 0.82f, Fill.radial(x + w * 0.3f, capY + capH * 0.2f, w * 1.0f, Col.rgb(0x3AB89A), Col.rgb(0x0C4A3A)))
-        g.fillOval(x + w * 0.05f, capY + capH * 0.06f, w * 0.55f, capH * 0.2f, Fill.linear(x, capY, Col.argb(110, 255, 255, 255), x, capY + capH * 0.26f, Col.argb(0, 255, 255, 255)))
-        g.strokeOval(x - w * 0.14f, capY, w * 1.28f, capH * 0.82f, 0.034f, ink)
-        // glowing spots with halos and a hard core
-        val spots = arrayOf(floatArrayOf(0.12f, 0.3f, 0.1f), floatArrayOf(0.45f, 0.15f, 0.12f), floatArrayOf(0.78f, 0.3f, 0.09f), floatArrayOf(0.3f, 0.5f, 0.07f), floatArrayOf(0.64f, 0.52f, 0.07f))
-        for ((i, sp) in spots.withIndex()) {
-            val px = x + w * sp[0]; val py = capY + capH * sp[1]; val pr = w * sp[2] * (1f + 0.08f * sin(time * 3f + i + seed))
-            g.setAdditive(true)
-            g.fillOval(px - pr * 2.4f, py - pr * 2.4f, pr * 4.8f, pr * 4.8f, Fill.radial(px, py, pr * 2.4f, Col.argb(120, 220, 255, 140), Col.argb(0, 220, 255, 140)))
-            g.setAdditive(false)
-            g.fillOval(px - pr, py - pr * 0.8f, pr * 2, pr * 1.6f, Fill.radial(px - pr * 0.3f, py - pr * 0.3f, pr * 1.2f, Col.rgb(0xFAFFD0), Col.rgb(0xB8E860)))
-        }
-    }
-
-    private fun drawNova(g: Gfx, x: Float, y: Float, w: Float, h: Float, fx: Float, time: Float, seed: Int, ink: Int) {
-        val cy = y + h * 0.58f
-        val n = 6
-        val px = FloatArray(n); val py = FloatArray(n)
-        for (i in 0 until n) {
-            val a = -PI.toFloat() / 2 + i * 2 * PI.toFloat() / n
-            px[i] = fx + cos(a) * w * 0.56f; py[i] = cy + sin(a) * h * 0.47f
-        }
-        // facets lit by an upper-left light
-        val ccx = fx - w * 0.06f; val ccy = cy - h * 0.06f
-        for (i in 0 until n) {
-            val j = (i + 1) % n
-            val mx = (px[i] + px[j]) / 2 - fx; val my = (py[i] + py[j]) / 2 - cy
-            val lit = ((-mx * 0.6f - my * 0.8f) / (w * 0.5f)).coerceIn(-1f, 1f)
-            val c = Col.mix(Col.rgb(0x1A5AA8), Col.rgb(0xD8FAFF), 0.45f + 0.45f * lit)
-            xs[0] = ccx; ys[0] = ccy; xs[1] = px[i]; ys[1] = py[i]; xs[2] = px[j]; ys[2] = py[j]
-            g.fillPoly(xs, ys, 3, Fill.linear(ccx, ccy, Col.lighten(c, 0.15f), px[i], py[i], c))
-            g.line(ccx, ccy, px[i], py[i], 0.015f, Col.argb(120, 255, 255, 255))
-        }
-        g.strokePoly(px, py, n, true, 0.034f, ink)
-        g.strokePoly(px, py, n, true, 0.012f, Col.argb(200, 200, 245, 255))
-        // inner sparkle
-        g.setAdditive(true)
-        val tw = 0.6f + 0.4f * sin(time * 4f + seed)
-        g.fillOval(ccx - w * 0.2f, ccy - w * 0.2f, w * 0.4f, w * 0.4f, Fill.radial(ccx, ccy, w * 0.2f, Col.argb((200 * tw).toInt(), 255, 255, 255), Col.argb(0, 150, 230, 255)))
-        // orbiting star
-        val a = time * 2.5f + seed
-        val ox = fx + cos(a) * w * 0.78f; val oy = y - h * 0.05f + sin(a) * h * 0.12f
-        for (k in 0 until 8) {
-            val aa = -PI.toFloat() / 2 + k * PI.toFloat() / 4
-            val rr = if (k % 2 == 0) w * 0.17f else w * 0.06f
-            xs[k] = ox + cos(aa) * rr; ys[k] = oy + sin(aa) * rr
-        }
-        g.fillPoly(xs, ys, 8, Fill.radial(ox, oy, w * 0.17f, Col.WHITE, Col.rgb(0xFFE070)))
-        g.fillOval(ox - w * 0.3f, oy - w * 0.3f, w * 0.6f, w * 0.6f, Fill.radial(ox, oy, w * 0.3f, Col.argb(130, 255, 240, 150), Col.argb(0, 255, 240, 150)))
-        g.setAdditive(false)
-    }
-
-    private fun drawVolt(g: Gfx, x: Float, y: Float, w: Float, h: Float, fx: Float, time: Float, seed: Int, ink: Int) {
-        val by = y + h * 0.22f; val bh = h * 0.76f
-        // antenna with a blinking bulb
-        g.line(fx, by, fx + w * 0.08f, y - h * 0.06f, 0.035f, Col.rgb(0x8A98B8))
-        g.line(fx, by, fx + w * 0.08f, y - h * 0.06f, 0.012f, Col.rgb(0xD8E0F0))
-        val glowA = 0.55f + 0.45f * sin(time * 9f + seed)
-        g.setAdditive(true)
-        g.fillOval(fx + w * 0.08f - w * 0.32f, y - h * 0.06f - w * 0.32f, w * 0.64f, w * 0.64f, Fill.radial(fx + w * 0.08f, y - h * 0.06f, w * 0.32f, Col.argb((190 * glowA).toInt(), 255, 220, 80), Col.argb(0, 255, 220, 80)))
-        g.setAdditive(false)
-        g.fillOval(fx + w * 0.08f - w * 0.1f, y - h * 0.06f - w * 0.1f, w * 0.2f, w * 0.2f, Fill.radial(fx + w * 0.05f, y - h * 0.09f, w * 0.12f, Col.WHITE, Col.rgb(0xF0B020)))
-        // brushed metal shell
-        g.fillRoundRect(x + w * 0.02f, by, w * 0.96f, bh, w * 0.2f, Fill.linear(x, by, Col.rgb(0xD8E8FF), x, by + bh, Col.rgb(0x2A4C8A)))
-        g.fillRoundRect(x + w * 0.02f, by, w * 0.96f, bh, w * 0.2f, Fill.linear(x, by, Col.argb(70, 255, 255, 255), x + w, by, Col.argb(0, 0, 0, 0)))
-        // panel seam and screws
-        g.line(x + w * 0.06f, by + bh * 0.58f, x + w * 0.94f, by + bh * 0.58f, 0.015f, Col.argb(150, 20, 40, 80))
-        for ((sxp, syp) in listOf(0.12f to 0.08f, 0.88f to 0.08f, 0.12f to 0.9f, 0.88f to 0.9f)) {
-            val cx = x + w * sxp; val cy = by + bh * syp
-            g.fillOval(cx - w * 0.035f, cy - w * 0.035f, w * 0.07f, w * 0.07f, Fill.radial(cx - w * 0.01f, cy - w * 0.01f, w * 0.04f, Col.rgb(0xE8F0FF), Col.rgb(0x5A6A88)))
-            g.line(cx - w * 0.02f, cy, cx + w * 0.02f, cy, 0.008f, Col.rgb(0x30405A))
-        }
-        // glass visor with a reflection streak
-        g.fillRoundRect(x + w * 0.11f, by + bh * 0.09f, w * 0.78f, bh * 0.34f, w * 0.12f, Fill.linear(x, by, Col.rgb(0x18284A), x, by + bh * 0.43f, Col.rgb(0x050A18)))
-        g.save(); g.clipRect(x + w * 0.11f, by + bh * 0.09f, w * 0.78f, bh * 0.34f)
-        xs[0] = x + w * 0.25f; ys[0] = by + bh * 0.09f; xs[1] = x + w * 0.42f; ys[1] = by + bh * 0.09f; xs[2] = x + w * 0.3f; ys[2] = by + bh * 0.43f; xs[3] = x + w * 0.13f; ys[3] = by + bh * 0.43f
-        g.fillPoly(xs, ys, 4, Fill.solid(Col.argb(45, 255, 255, 255)))
+        drawArm(g, who, skin, rig, p, false, time, seed)
         g.restore()
-        g.strokeRoundRect(x + w * 0.11f, by + bh * 0.09f, w * 0.78f, bh * 0.34f, w * 0.12f, 0.018f, Col.rgb(0x8FA8D8))
-        // chest display
-        g.fillRoundRect(fx - w * 0.16f, by + bh * 0.64f, w * 0.32f, bh * 0.16f, w * 0.04f, Fill.solid(Col.rgb(0x0A1426)))
-        for (k in 0 until 4) {
-            val bhh = bh * 0.12f * (0.3f + 0.7f * abs(sin(time * 5f + k * 1.1f + seed)))
-            g.fillRect(fx - w * 0.13f + k * w * 0.07f, by + bh * 0.78f - bhh, w * 0.045f, bhh, Fill.solid(Col.rgb(0x6FFFD0)))
-        }
-        g.strokeRoundRect(x + w * 0.02f, by, w * 0.96f, bh, w * 0.2f, 0.034f, ink)
-    }
-
-    private fun drawLiana(g: Gfx, x: Float, y: Float, w: Float, h: Float, fx: Float, time: Float, seed: Int, ink: Int) {
-        // two veined leaves swaying on top
-        for (s in -1..1 step 2) {
-            g.save()
-            g.translate(fx + s * w * 0.1f, y + h * 0.33f)
-            g.rotate(s * (0.55f + 0.15f * sin(time * 3f + seed + s)))
-            leafDetailed(g, 0f, -h * 0.22f, h * 0.22f, ink)
-            g.restore()
-        }
-        g.line(fx, y + h * 0.37f, fx, y + h * 0.13f, 0.04f, Col.rgb(0x2E7A2E))
-        // round body with veins
-        val by = y + h * 0.3f
-        g.fillOval(x, by, w, h * 0.7f, Fill.radial(x + w * 0.32f, y + h * 0.48f, h * 0.75f, Col.rgb(0xCFF8A0), Col.rgb(0x2E8A3E)))
-        g.save(); g.clipRect(x + w * 0.1f, by + h * 0.05f, w * 0.8f, h * 0.6f)
-        for (k in 0 until 4) {
-            val n = 6
-            for (i in 0..n) { val t = i / n.toFloat(); xs[i] = x + w * (0.15f + k * 0.22f) + sin(t * 4f + k) * w * 0.03f; ys[i] = by + h * 0.08f + t * h * 0.55f }
-            g.strokePoly(xs, ys, n + 1, false, 0.012f, Col.argb(60, 20, 80, 20))
-        }
-        g.restore()
-        g.fillOval(x + w * 0.12f, by + h * 0.05f, w * 0.4f, h * 0.15f, Fill.linear(x, by, Col.argb(110, 255, 255, 255), x, by + h * 0.2f, Col.argb(0, 255, 255, 255)))
-        g.strokeOval(x, by, w, h * 0.7f, 0.034f, ink)
-        // flower: layered petals and a textured centre
-        val bx = x + w * 0.84f; val bby = y + h * 0.42f
-        for (k in 0 until 6) {
-            val a = k * PI.toFloat() / 3 + time * 0.4f
-            val pxp = bx + cos(a) * w * 0.085f; val pyp = bby + sin(a) * w * 0.085f
-            g.fillOval(pxp - w * 0.065f, pyp - w * 0.065f, w * 0.13f, w * 0.13f, Fill.radial(pxp, pyp, w * 0.065f, Col.rgb(0xFFD8F0), Col.rgb(0xE868B0)))
-        }
-        g.fillOval(bx - w * 0.055f, bby - w * 0.055f, w * 0.11f, w * 0.11f, Fill.radial(bx - w * 0.02f, bby - w * 0.02f, w * 0.07f, Col.rgb(0xFFF0A0), Col.rgb(0xD89A20)))
-    }
-
-    private fun leafDetailed(g: Gfx, cx: Float, cy: Float, s: Float, ink: Int) {
-        val n = 10
-        for (i in 0..n) { val t = i / n.toFloat(); xs[i] = cx + sin(t * PI.toFloat()) * 0.55f * s; ys[i] = cy + s - 2 * s * t }
-        for (i in 0..n) { val t = i / n.toFloat(); xs[n + 1 + i] = cx - sin((1 - t) * PI.toFloat()) * 0.55f * s; ys[n + 1 + i] = cy - s + 2 * s * t }
-        g.fillPoly(xs, ys, 2 * n + 2, Fill.linear(cx - s * 0.5f, cy, Col.rgb(0x8FE060), cx + s * 0.5f, cy, Col.rgb(0x2E8A2E)))
-        g.strokePoly(xs, ys, 2 * n + 2, true, 0.022f, ink)
-        g.line(cx, cy + s * 0.9f, cx, cy - s * 0.85f, s * 0.07f, Col.argb(170, 30, 90, 30))
-        for (k in 0 until 3) {
-            val vy = cy + s * (0.5f - k * 0.45f)
-            g.line(cx, vy, cx + s * 0.32f, vy - s * 0.22f, s * 0.04f, Col.argb(140, 30, 90, 30))
-            g.line(cx, vy, cx - s * 0.32f, vy - s * 0.22f, s * 0.04f, Col.argb(140, 30, 90, 30))
-        }
-    }
-
-    private fun drawJelly(g: Gfx, x: Float, y: Float, w: Float, h: Float, fx: Float, time: Float, seed: Int, ink: Int) {
-        val wob = sin(time * 6f + seed) * 0.05f
-        val jw = w * (1.04f + wob); val jh = h * (0.82f - wob)
-        val jx = fx - jw / 2; val jy = y + h - jh
-        // translucent body: lighter rim, denser core
-        g.fillRoundRect(jx, jy, jw, jh, jw * 0.3f, Fill.linear(jx, jy, Col.argb(215, 200, 255, 150), jx, jy + jh, Col.argb(235, 50, 150, 40)))
-        g.fillRoundRect(jx + jw * 0.18f, jy + jh * 0.25f, jw * 0.64f, jh * 0.6f, jw * 0.25f, Fill.radial(fx, jy + jh * 0.6f, jw * 0.45f, Col.argb(120, 40, 120, 30), Col.argb(0, 40, 120, 30)))
-        // bubbles of different sizes drifting up
-        for (k in 0 until 5) {
-            val bx = jx + jw * (0.18f + 0.16f * k)
-            val ph = (time * (0.3f + 0.08f * k) + k * 0.31f + seed * 0.1f) % 1f
-            val bby = jy + jh * (0.88f - ph * 0.65f)
-            val r = jw * (0.03f + 0.025f * (k % 3))
-            g.strokeOval(bx - r, bby - r, r * 2, r * 2, 0.014f, Col.argb(190, 240, 255, 220))
-            g.fillOval(bx - r * 0.45f, bby - r * 0.55f, r * 0.5f, r * 0.4f, Fill.solid(Col.argb(200, 255, 255, 255)))
-        }
-        // big specular streak and a small one
-        g.fillRoundRect(jx + jw * 0.13f, jy + jh * 0.07f, jw * 0.34f, jh * 0.09f, jh * 0.045f, Fill.linear(jx, jy, Col.argb(200, 255, 255, 255), jx + jw * 0.47f, jy, Col.argb(40, 255, 255, 255)))
-        g.fillOval(jx + jw * 0.78f, jy + jh * 0.1f, jw * 0.08f, jh * 0.07f, Fill.solid(Col.argb(170, 255, 255, 255)))
-        g.strokeRoundRect(jx, jy, jw, jh, jw * 0.3f, 0.032f, ink)
-        // a drip slowly sliding off the bottom edge
-        val dph = (time * 0.5f + seed * 0.3f) % 1f
-        val dx = jx + jw * 0.72f; val dy = jy + jh - 0.01f + dph * 0.06f
-        g.fillOval(dx - jw * 0.05f, dy, jw * 0.1f, jw * (0.08f + dph * 0.06f), Fill.linear(dx, dy, Col.argb(220, 150, 230, 100), dx, dy + jw * 0.14f, Col.argb(230, 60, 160, 40)))
     }
 
     fun bolt(g: Gfx, cx: Float, cy: Float, s: Float, c: Int) {
