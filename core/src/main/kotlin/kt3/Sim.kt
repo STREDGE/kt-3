@@ -5,6 +5,8 @@ import java.io.DataOutputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
@@ -56,6 +58,9 @@ object Ev {
     const val SAVE = 17      // checkpoint reached
     const val RESPAWN = 18   // back at the last checkpoint
     const val CHAIN = 19     // the chain snapped taut
+    const val TRAP = 20      // spikes shot out of a floor grate
+    const val CRACK = 21     // a stalactite broke loose
+    const val SHATTER = 22   // ... and smashed into the floor
 
     /** Events that only the authoritative simulation reports. */
     fun authoritative(t: Int) = t == DIE || t == GEM || t == WIN || t == KEY || t == UNLOCK || t == TELEPORT || t == SAVE || t == RESPAWN
@@ -177,6 +182,11 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
     val mineT = IntArray(level.mines.size) // 0 idle, >0 fuse ticks left, -1 exploded
     /** Checkpoint flags touched so far (bit per flag). */
     var cpFlags = 0L
+    /** Pop-up traps: 0 waiting, >0 ticks since triggered. */
+    val trapT = IntArray(level.traps.size)
+    /** Stalactites: 0 hanging, >0 shaking, -1 falling, < -1 broken (counts up back to 0). */
+    val fallState = IntArray(level.fallers.size)
+    val fallY = FloatArray(level.fallers.size); val fallV = FloatArray(level.fallers.size)
 
     // ------------------------------------------------------------ checkpoints
     /** The last autosaved state; a death returns both players here instead of restarting. */
@@ -206,6 +216,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
         level.levers.forEachIndexed { i, l -> leverOn[i] = l.initial }
         buttonT.fill(0); recvHit.fill(false); laserLen.fill(0f); keyState.fill(-1); locksOpen = 0; crumbleT.fill(0); plateDown.fill(false); mineT.fill(0)
         cpFlags = 0L; checkpoint = null; cpWant = false; chainTaut = false
+        trapT.fill(0); fallState.fill(0); fallV.fill(0f); level.fallers.forEachIndexed { i, f -> fallY[i] = f.y }
         events.clear()
     }
 
@@ -232,6 +243,8 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
         for (v in plateDown) o.writeBoolean(v)
         for (v in mineT) o.writeShort(v)
         o.writeLong(cpFlags)
+        for (v in trapT) o.writeShort(v)
+        for (k in fallState.indices) { o.writeShort(fallState[k]); o.writeFloat(fallY[k]); o.writeFloat(fallV[k]) }
         o.flush()
         return bo.toByteArray()
     }
@@ -257,6 +270,8 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
         for (k in plateDown.indices) plateDown[k] = i.readBoolean()
         for (k in mineT.indices) mineT[k] = i.readShort().toInt()
         cpFlags = i.readLong()
+        for (k in trapT.indices) trapT[k] = i.readShort().toInt()
+        for (k in fallState.indices) { fallState[k] = i.readShort().toInt(); fallY[k] = i.readFloat(); fallV[k] = i.readFloat() }
     }
 
     // ------------------------------------------------------------ geometry helpers
@@ -303,7 +318,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
             val fx = cx.toFloat(); val fy = cy.toFloat()
             val ref = tileGround(cell)
             when (t) {
-                T.SOLID, T.CONV_L, T.CONV_R -> add(fx, fy, 1f, 1f, ref)
+                T.SOLID, T.CONV_L, T.CONV_R, T.ICE -> add(fx, fy, 1f, 1f, ref)
                 T.CRUMBLE -> if (crumbleT[level.crumbleIndex[cell]] >= 0) add(fx, fy, 1f, 1f, ref)
                 T.LOCK -> if ((locksOpen shr level.lockGroup[cell]) and 1L == 0L) add(fx, fy, 1f, 1f, ref)
                 T.PLASMA, T.GOO, T.VOID -> add(fx, fy + Phys.POOL_TOP, 1f, 1f - Phys.POOL_TOP, ref)
@@ -442,6 +457,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
         interactions()
         updateMines()
         updateLasers()
+        updateTraps()
         hazards()
         checkExit()
         checkpoints()
@@ -699,7 +715,8 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
 
         // horizontal
         val target = dir * Phys.RUN
-        val acc = (if (grounded) Phys.ACC_GROUND else Phys.ACC_AIR) * Phys.DT
+        val onIce = grounded && groundTile(pground[p]) == T.ICE
+        val acc = (if (onIce) Phys.ACC_GROUND * 0.09f else if (grounded) Phys.ACC_GROUND else Phys.ACC_AIR) * Phys.DT
         pvx[p] = if (pvx[p] < target) min(target, pvx[p] + acc) else max(target, pvx[p] - acc)
 
         // jump
@@ -1041,9 +1058,90 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
             }
         }
         if (phase == PLAY && timeLimitTicks > 0 && tick > timeLimitTicks) kill(-1, Cause.TIME)
+        if (phase == PLAY) trapHazards()
         if (phase == PLAY && level.tether > 0f && !level.rope) {
             val dx = (px[0] - px[1]); val dy = (py[0] - py[1])
             if (dx * dx + dy * dy > level.tether * level.tether) kill(if (pin[0] != 0) 0 else 1, Cause.TETHER)
+        }
+    }
+
+    // ------------------------------------------------------------ traps, stalactites, saws, pendulums
+
+    /** Whether the shock plate in column [cx] is live now (a pulse travels along the plates). */
+    fun shockOn(cx: Int, t: Int = tick): Boolean = ((t + cx * 9) % 150) < 55
+    fun shockWarn(cx: Int, t: Int = tick): Boolean = ((t + cx * 9) % 150) >= 132
+    /** Spike height of a trap 0..1. */
+    fun trapOut(i: Int): Float { val t = trapT[i]; return when { t <= 18 -> 0f; t <= 24 -> (t - 18) / 6f; t <= 90 -> 1f; t <= 110 -> 1f - (t - 90) / 20f; else -> 0f } }
+
+    fun sawX(i: Int, t: Float = tick.toFloat()): Float = level.saws[i].let { it.x + it.dx * railPos(it, t) }
+    fun sawY(i: Int, t: Float = tick.toFloat()): Float = level.saws[i].let { it.y + it.dy * railPos(it, t) }
+    private fun railPos(d: ObjDef, t: Float): Float {
+        val len = sqrt(d.dx * d.dx + d.dy * d.dy)
+        if (len <= 0f || d.speed <= 0f) return 0f
+        val u = (t * d.speed / 60f / len + d.phase) % 2f
+        // ease at the rail ends like a real slider
+        val s = if (u < 1f) u else 2f - u
+        return s * s * (3f - 2f * s)
+    }
+    fun pendAngle(i: Int, t: Float = tick.toFloat()): Float = level.pendulums[i].let { it.time * sin((t / 60f / it.speed + it.phase) * 6.2831855f) }
+    fun pendX(i: Int, t: Float = tick.toFloat()): Float = level.pendulums[i].let { it.x + sin(pendAngle(i, t)) * it.range }
+    fun pendY(i: Int, t: Float = tick.toFloat()): Float = level.pendulums[i].let { it.y + cos(pendAngle(i, t)) * it.range }
+
+    private fun circleHits(p: Int, cx: Float, cy: Float, r: Float): Boolean {
+        val x = px[p]; val y = py[p]
+        val nx = cx.coerceIn(x + 0.06f, x + Phys.PW - 0.06f); val ny = cy.coerceIn(y + 0.06f, y + Phys.PH - 0.02f)
+        return (cx - nx) * (cx - nx) + (cy - ny) * (cy - ny) < r * r
+    }
+
+    private fun updateTraps() {
+        // floor grates: triggered by anyone stepping in, then spikes shoot up
+        level.traps.forEachIndexed { i, cell ->
+            val cx = cell % Level.W; val cy = cell / Level.W
+            if (trapT[i] > 0) { trapT[i]++; if (trapT[i] == 19) emit(Ev.TRAP, cx + 0.5f, cy + 0.8f); if (trapT[i] > 130) trapT[i] = 0 }
+            else for (p in 0..1) if (playerAlive(p) && overlap(px[p], py[p], Phys.PW, Phys.PH, cx + 0.1f, cy + 0.5f, 0.8f, 0.5f)) { trapT[i] = 1; break }
+        }
+        // stalactites
+        level.fallers.forEachIndexed { i, f ->
+            val st = fallState[i]
+            when {
+                st == 0 -> for (p in 0..1) {
+                    if (!playerAlive(p)) continue
+                    val dx = abs(px[p] + Phys.PW / 2 - (f.x + 0.5f))
+                    if (dx < 0.9f && py[p] > f.y && py[p] - f.y < 17f) { fallState[i] = 1; emit(Ev.CRACK, f.x + 0.5f, f.y + 0.3f); break }
+                }
+                st > 0 -> { fallState[i]++; if (fallState[i] > 16) { fallState[i] = -1; fallV[i] = 0f } }
+                st == -1 -> {
+                    fallV[i] = min(Phys.MAX_FALL * 1.2f, fallV[i] + Phys.GRAV * Phys.DT)
+                    fallY[i] += fallV[i] * Phys.DT
+                    val tx = (f.x + 0.5f).toInt(); val ty = (fallY[i] + 0.95f).toInt()
+                    val t = level.tile(tx, ty)
+                    val hit = t == T.SOLID || t == T.ICE || t == T.CONV_L || t == T.CONV_R || t == T.ONEWAY || t == T.CRUMBLE || T.isPool(t) || ty >= Level.H
+                    if (hit) { fallState[i] = -2 - 240; emit(Ev.SHATTER, f.x + 0.5f, fallY[i] + 0.9f) }
+                }
+                else -> { fallState[i]++; if (fallState[i] >= -1) { fallState[i] = 0; fallY[i] = f.y } }
+            }
+        }
+    }
+
+    private fun trapHazards() {
+        for (p in 0..1) {
+            if (phase != PLAY || !playerAlive(p)) continue
+            level.traps.forEachIndexed { i, cell ->
+                if (trapOut(i) > 0.4f && overlap(px[p] + 0.05f, py[p], Phys.PW - 0.1f, Phys.PH, cell % Level.W + 0.1f, cell / Level.W + 1f - 0.75f * trapOut(i), 0.8f, 0.75f)) kill(p, Cause.SPIKE)
+            }
+            // shock plates: live feet are fatal
+            val cy = (py[p] + Phys.PH - 0.05f).toInt()
+            for (cx in px[p].toInt()..(px[p] + Phys.PW).toInt()) {
+                if (level.tile(cx, cy) == T.SHOCK && shockOn(cx)) {
+                    val ov = min(px[p] + Phys.PW, cx + 1f) - max(px[p], cx.toFloat())
+                    if (ov > 0.2f) kill(p, Cause.LASER)
+                }
+            }
+            level.fallers.forEachIndexed { i, f ->
+                if (fallState[i] == -1 && overlap(px[p] + 0.05f, py[p], Phys.PW - 0.1f, Phys.PH, f.x + 0.25f, fallY[i], 0.5f, 0.9f)) kill(p, Cause.SPIKE)
+            }
+            for (i in level.saws.indices) if (circleHits(p, sawX(i), sawY(i), 0.42f)) kill(p, Cause.DRONE)
+            for (i in level.pendulums.indices) if (circleHits(p, pendX(i), pendY(i), 0.36f)) kill(p, Cause.DRONE)
         }
     }
 

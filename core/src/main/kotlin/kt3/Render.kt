@@ -761,6 +761,7 @@ class Renderer {
         fl.draw(g, time, plantX, plantY)
         drawDynamicTiles(g, sim, time)
         drawObjects(g, sim, time)
+        drawTraps(g, sim, time)
         drawExitsGlow(g, sim, time)
         drawGems(g, sim, time)
         drawTether(g, sim, time)
@@ -951,6 +952,47 @@ class Renderer {
             val t = lv.tiles[cy * Level.W + cx]
             val x = cx.toFloat(); val y = cy.toFloat()
             when (t) {
+                T.TRAP -> {
+                    val out = sim.trapOut(lv.trapIndex[cy * Level.W + cx])
+                    val armed = sim.trapT[lv.trapIndex[cy * Level.W + cx]].let { it in 1..18 }
+                    if (out > 0f) for (k in 0 until 4) {
+                        val sx = x + 0.08f + k * 0.22f; val top = y + 1f - 0.82f * out
+                        xs[0] = sx; ys[0] = y + 0.92f; xs[1] = sx + 0.09f; ys[1] = top; xs[2] = sx + 0.18f; ys[2] = y + 0.92f
+                        g.fillPoly(xs, ys, 3, Fill.linear(sx, top, Col.rgb(0xF0F2F6), sx + 0.18f, y + 0.92f, Col.rgb(0x4A4E58)))
+                    }
+                    // the grate
+                    g.fillRect(x + 0.02f, y + 0.88f, 0.96f, 0.12f, Fill.linear(x, y + 0.88f, Col.rgb(0x6A707A), x, y + 1f, Col.rgb(0x2A2E36)))
+                    for (k in 0 until 5) g.fillRect(x + 0.08f + k * 0.19f, y + 0.9f, 0.1f, 0.05f, Fill.solid(Col.rgb(0x101216)))
+                    if (armed) g.fillRect(x + 0.02f, y + 0.86f, 0.96f, 0.04f, Fill.solid(Col.argb(200, 255, 90, 60)))
+                }
+                T.SHOCK -> {
+                    val on = sim.shockOn(cx); val warn = sim.shockWarn(cx)
+                    g.fillRect(x + 0.02f, y + 0.84f, 0.96f, 0.16f, Fill.linear(x, y + 0.84f, Col.rgb(0x8A6A3A), x, y + 1f, Col.rgb(0x3A2A18)))
+                    for (k in 0 until 4) g.line(x + 0.1f + k * 0.26f, y + 0.86f, x + 0.1f + k * 0.26f, y + 0.98f, 0.03f, Col.rgb(0xD8A050))
+                    if (on || warn) {
+                        g.setAdditive(true)
+                        val a = if (on) 1f else 0.35f * (0.5f + 0.5f * sin(time * 50f))
+                        g.fillRect(x, y + 0.4f, 1f, 0.6f, Fill.linear(x, y + 1f, Col.argb((120 * a).toInt(), 140, 200, 255), x, y + 0.4f, Col.argb(0, 140, 200, 255)))
+                        if (on) for (k in 0 until 2) {
+                            val seed = (time * 20f).toInt() + k * 7 + cx * 13
+                            var lx = x + hash(seed, 1) ; var ly = y + 0.88f
+                            for (q in 0 until 4) { val nx = lx + (hash(seed, q + 2) - 0.5f) * 0.3f; val ny = ly - 0.12f; g.line(lx, ly, nx, ny, 0.02f, Col.argb(230, 220, 240, 255)); lx = nx; ly = ny }
+                        }
+                        g.setAdditive(false)
+                    }
+                }
+                T.FAKE -> {
+                    // the faintest shimmer gives the illusion away — if you look closely
+                    val a = 0.05f + 0.04f * sin(time * 2.3f + cx * 1.7f + cy)
+                    g.fillRect(x, y, 1f, 1f, Fill.linear(x, y, Col.argb((255 * a).toInt(), 200, 210, 255), x + 1f, y + 1f, Col.argb(0, 200, 210, 255)))
+                }
+                T.ICE -> {
+                    g.fillRect(x, y, 1f, 1f, Fill.linear(x, y, Col.argb(235, 200, 236, 255), x, y + 1f, Col.argb(235, 90, 150, 200)))
+                    g.fillRect(x, y, 1f, 0.12f, Fill.linear(x, y, Col.argb(255, 245, 252, 255), x, y + 0.12f, Col.argb(0, 245, 252, 255)))
+                    for (k in 0 until 3) { val sx = x + hash(cx, cy, 600 + k); g.line(sx, y + 0.2f, sx + (hash(cx, cy, 610 + k) - 0.5f) * 0.4f, y + 0.8f, 0.012f, Col.argb(130, 255, 255, 255)) }
+                    g.fillOval(x + 0.15f, y + 0.18f, 0.3f, 0.12f, Fill.solid(Col.argb(110, 255, 255, 255)))
+                    g.strokeRoundRect(x, y, 1f, 1f, 0.05f, 0.02f, Col.argb(140, 60, 110, 160))
+                }
                 T.FIELD_ION, T.FIELD_SPORE -> {
                     val c = if (t == T.FIELD_ION) Pal.ION else Pal.SPORE
                     g.fillRect(x, y, 1f, 1f, Fill.solid(Col.alpha(c, 0.16f + 0.05f * sin(time * 3 + cx + cy))))
@@ -1482,6 +1524,8 @@ class Renderer {
         }
         // teleports
         lv.teleports.forEach { o ->
+            if (o.kind == 3) return@forEach
+            if (o.kind == 1 || o.kind == 2) { drawFakeExit(g, o, time); return@forEach }
             val c = Pal.CHANNEL[(o.pair + 4) % Pal.CHANNEL.size]
             val cx = o.x + 0.5f; val by = o.y + 1f
             g.fillOval(cx - 0.45f, by - 0.16f, 0.9f, 0.2f, Fill.solid(Col.rgb(0x2A2A36)))
@@ -1494,6 +1538,85 @@ class Renderer {
             }
             g.fillOval(cx - 0.4f, by - 1.2f, 0.8f, 1.2f, Fill.radial(cx, by - 0.3f, 0.7f, Col.alpha(c, 0.35f), Col.withA(c, 0)))
             g.setAdditive(false)
+        }
+    }
+
+    /** A false exit: the same arch and vortex as the real one (only its spiral turns the other way). */
+    private fun drawFakeExit(g: Gfx, o: ObjDef, time: Float) {
+        val el = o.kind - 1
+        val col = if (el == ION) Pal.ION else Pal.SPORE
+        val ex = o.x; val ey = o.y - 1f
+        drawArch(g, ex, ey, Pal.THEMES[0], 7 + el, 1)
+        val cx = ex + 0.5f; val cy = ey + 1.15f; val rx = 0.46f; val ry = 0.82f
+        g.setAdditive(true)
+        g.fillOval(ex - 0.8f, ey - 0.4f, 2.6f, 3f, Fill.radial(cx, cy, 1.5f, Col.alpha(col, 0.18f), Col.withA(col, 0)))
+        g.setAdditive(false)
+        g.fillRoundRect(ex + 0.02f, ey + 0.05f, 0.96f, 1.95f, 0.48f, Fill.radial(cx, cy, 1f, Col.darken(col, 0.92f), Col.darken(col, 0.6f)))
+        g.setAdditive(true)
+        val dir = if (el == ION) -1f else 1f
+        for (arm in 0 until 3) {
+            val rot = time * 1.1f * dir + arm * 2.094f
+            for (q in 0 until 8) { val t = q / 7f; val r = 0.08f + t * 0.92f; val a = rot + dir * t * 3.4f; armX[q] = cx + cos(a) * rx * r; armY[q] = cy + sin(a) * ry * r }
+            g.strokePoly(armX, armY, 8, false, 0.05f, Col.alpha(Col.lighten(col, 0.4f), 0.32f))
+        }
+        g.strokeRoundRect(ex + 0.05f, ey + 0.08f, 0.9f, 1.89f, 0.45f, 0.025f, Col.alpha(Col.lighten(col, 0.6f), 0.6f))
+        g.setAdditive(false)
+        if (el == ION) bolt(g, cx, ey - 0.25f, 0.13f, Col.alpha(Col.lighten(col, 0.6f), 0.7f)) else leaf(g, cx, ey - 0.25f, 0.12f, Col.alpha(Col.lighten(col, 0.6f), 0.7f))
+    }
+
+    /** Stalactites, saws on rails and swinging blades. */
+    private fun drawTraps(g: Gfx, sim: Sim, time: Float) {
+        val lv = sim.level
+        // stalactites: shake, drop, smash, then slowly grow back
+        lv.fallers.forEachIndexed { i, f ->
+            val st = sim.fallState[i]
+            val shake = if (st > 0) sin(time * 90f) * 0.03f else 0f
+            val grow = if (st < -1) ((st + 242) / 240f).coerceIn(0f, 1f).let { if (it > 0.75f) (it - 0.75f) / 0.25f else 0f } else 1f
+            val y0 = if (st == -1) sim.fallY[i] else f.y
+            if (grow <= 0f) return@forEachIndexed
+            val cx = f.x + 0.5f + shake; val len = 0.95f * grow
+            xs[0] = cx - 0.3f; ys[0] = y0; xs[1] = cx + 0.32f; ys[1] = y0; xs[2] = cx + 0.08f; ys[2] = y0 + len * 0.6f; xs[3] = cx; ys[3] = y0 + len; xs[4] = cx - 0.1f; ys[4] = y0 + len * 0.55f
+            g.fillPoly(xs, ys, 5, Fill.linear(cx - 0.3f, y0, Col.rgb(0x8A8A98), cx + 0.3f, y0 + len, Col.rgb(0x2E2E3A)))
+            g.line(cx - 0.18f, y0 + 0.05f, cx - 0.04f, y0 + len * 0.7f, 0.025f, Col.argb(110, 255, 255, 255))
+            g.strokePoly(xs, ys, 5, true, 0.02f, Col.argb(150, 10, 10, 16))
+            if (st > 0) for (k in 0 until 2) { val dx = (hash(k, (time * 30).toInt(), i) - 0.5f) * 0.4f; g.fillOval(cx + dx - 0.02f, y0 - 0.02f + k * 0.05f, 0.04f, 0.04f, Fill.solid(Col.rgb(0x9A968C))) }
+        }
+        // saws: a rail and a spinning toothed blade
+        lv.saws.forEachIndexed { i, o ->
+            g.line(o.x, o.y, o.x + o.dx, o.y + o.dy, 0.08f, Col.rgb(0x22242A))
+            g.line(o.x, o.y, o.x + o.dx, o.y + o.dy, 0.025f, Col.rgb(0x6A707C))
+            for (e in 0..1) g.fillOval(o.x + o.dx * e - 0.07f, o.y + o.dy * e - 0.07f, 0.14f, 0.14f, Fill.radial(o.x + o.dx * e, o.y + o.dy * e, 0.07f, Col.rgb(0xA0A6B0), Col.rgb(0x30343C)))
+            val sx = sim.sawX(i); val sy = sim.sawY(i)
+            g.save(); g.translate(sx, sy); g.rotate(time * 22f)
+            val n = 14
+            for (k in 0 until n) {
+                val a0 = k * 6.2831855f / n; val a1 = a0 + 6.2831855f / n * 0.55f
+                xs[0] = cos(a0) * 0.36f; ys[0] = sin(a0) * 0.36f; xs[1] = cos(a0 + 0.12f) * 0.46f; ys[1] = sin(a0 + 0.12f) * 0.46f; xs[2] = cos(a1) * 0.36f; ys[2] = sin(a1) * 0.36f
+                g.fillPoly(xs, ys, 3, Fill.solid(Col.rgb(0xC8CED8)))
+            }
+            g.fillOval(-0.38f, -0.38f, 0.76f, 0.76f, Fill.radial(-0.1f, -0.12f, 0.45f, Col.rgb(0xE8ECF2), Col.rgb(0x5A606C)))
+            for (k in 0 until 6) { val a = k * 1.047f; g.line(cos(a) * 0.1f, sin(a) * 0.1f, cos(a + 0.6f) * 0.3f, sin(a + 0.6f) * 0.3f, 0.02f, Col.argb(120, 40, 44, 52)) }
+            g.fillOval(-0.08f, -0.08f, 0.16f, 0.16f, Fill.radial(0f, 0f, 0.08f, Col.rgb(0x8A909A), Col.rgb(0x2A2E36)))
+            g.restore()
+            g.strokeOval(sx - 0.44f, sy - 0.44f, 0.88f, 0.88f, 0.03f, Col.argb(70, 255, 255, 255))   // motion blur of the teeth
+        }
+        // pendulums: a chain from the anchor and a heavy crescent blade
+        lv.pendulums.forEachIndexed { i, o ->
+            val bx = sim.pendX(i); val by = sim.pendY(i); val a = sim.pendAngle(i)
+            g.fillOval(o.x - 0.12f, o.y - 0.12f, 0.24f, 0.24f, Fill.radial(o.x, o.y, 0.12f, Col.rgb(0xA0A6B0), Col.rgb(0x2A2E36)))
+            val links = (o.range / 0.16f).toInt()
+            for (k in 0 until links) {
+                val t0 = k / links.toFloat(); val t1 = (k + 1) / links.toFloat()
+                val x0 = o.x + (bx - o.x) * t0; val y0 = o.y + (by - o.y) * t0; val x1 = o.x + (bx - o.x) * t1; val y1 = o.y + (by - o.y) * t1
+                if (k % 2 == 0) g.line(x0, y0, x1, y1, 0.05f, Col.rgb(0x4A4E56)) else { g.strokeOval((x0 + x1) / 2 - 0.05f, (y0 + y1) / 2 - 0.05f, 0.1f, 0.1f, 0.022f, Col.rgb(0x8A909A)) }
+            }
+            g.save(); g.translate(bx, by); g.rotate(-a)
+            for (q in 0..10) { val t = q / 10f; val an = 3.14159f * (0.15f + 0.7f * t); xs[q] = cos(an) * 0.48f; ys[q] = sin(an) * 0.36f - 0.06f }
+            for (q in 0..10) { val t = 1f - q / 10f; val an = 3.14159f * (0.15f + 0.7f * t); xs[11 + q] = cos(an) * 0.3f; ys[11 + q] = sin(an) * 0.16f - 0.06f }
+            g.fillPoly(xs, ys, 22, Fill.linear(-0.4f, 0f, Col.rgb(0xDDE2EA), 0.4f, 0.3f, Col.rgb(0x5A606A)))
+            g.strokePoly(xs, ys, 22, true, 0.015f, Col.argb(160, 20, 22, 28))
+            g.fillRect(-0.06f, -0.12f, 0.12f, 0.14f, Fill.solid(Col.rgb(0x3A3E46)))
+            g.restore()
         }
     }
 
@@ -2081,6 +2204,9 @@ class Renderer {
             Ev.JUMP -> particles.dust(x, y, 7, 1.2f)
             Ev.LAND -> { particles.dust(x, y, 6, 1.8f, -1f); particles.dust(x, y, 6, 1.8f, 1f); if (who in 0..1) vis[who].squash = 0.3f }
             Ev.DIE -> { particles.burst(x, y, 70, 9f, 1.1f, 0.12f, if (who < 0) Pal.LASER else c, 6f); particles.burst(x, y, 30, 4f, 1.4f, 0.2f, Col.WHITE, 0f) }
+            Ev.TRAP -> particles.burst(x, y, 6, 2f, 0.3f, 0.04f, Col.rgb(0xFFE0B0), 6f)
+            Ev.CRACK -> particles.dust(x, y, 4, 0.3f)
+            Ev.SHATTER -> { particles.burst(x, y, 24, 4f, 0.7f, 0.06f, Col.rgb(0x9A98A6), 14f); particles.dust(x, y, 10, 1.6f); shake = max(shake, 0.4f) }
             Ev.SAVE -> repeat(30) { val a = particles.rnd() * 6.28f; particles.add(x + cos(a) * 0.6f, y + sin(a) * 0.3f, cos(a) * 0.6f, -0.8f - particles.rnd(), 1.2f, 0.035f, Col.rgb(0x9AF8C0), -0.3f) }
             Ev.RESPAWN -> { particles.burst(x, y, 40, 4f, 0.8f, 0.06f, Col.rgb(0xBFF8FF), 0f); particles.burst(x, y, 6, 0.3f, 0.3f, 0.5f, Col.alpha(Col.WHITE, 0.7f), 0f) }
             Ev.GEM -> {

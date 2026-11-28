@@ -65,6 +65,7 @@ object Sfx {
         Ev.UNLOCK -> UNLOCK; Ev.CRUMBLE -> CRUMBLE; Ev.WIN -> WIN; Ev.BUTTON -> BUTTON; Ev.DOOR -> DOOR
         Ev.BEEP -> BEEP; Ev.BOOM -> BOOM
         Ev.SAVE -> SAVE; Ev.RESPAWN -> RESPAWN; Ev.CHAIN -> CHAIN
+        Ev.TRAP -> LEVER; Ev.CRACK -> CRUMBLE; Ev.SHATTER -> CRUMBLE
         else -> -1
     }
 

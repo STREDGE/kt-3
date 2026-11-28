@@ -25,7 +25,7 @@ class ReachabilityTest {
             for (cy in 0 until H) for (cx in 0 until W) {
                 val i = cy * W + cx
                 blocked[i] = when (l.tiles[i]) {
-                    T.SOLID, T.CONV_L, T.CONV_R, T.CRUMBLE, T.SPRING, T.PLASMA, T.GOO, T.VOID -> true
+                    T.SOLID, T.CONV_L, T.CONV_R, T.CRUMBLE, T.SPRING, T.PLASMA, T.GOO, T.VOID, T.ICE -> true
                     T.FIELD_ION -> el != ION
                     T.FIELD_SPORE -> el != SPORE
                     else -> false
@@ -39,7 +39,7 @@ class ReachabilityTest {
                 val b = l.tile(cx, cy + 1)
                 val bi = (cy + 1) * W + cx
                 support[i] = when (b) {
-                    T.SOLID, T.CONV_L, T.CONV_R, T.CRUMBLE, T.LOCK, T.ONEWAY, T.SPRING -> true
+                    T.SOLID, T.CONV_L, T.CONV_R, T.CRUMBLE, T.LOCK, T.ONEWAY, T.SPRING, T.ICE -> true
                     T.PLASMA -> el == ION
                     T.GOO -> el == SPORE
                     T.FIELD_ION -> el != ION

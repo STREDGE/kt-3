@@ -357,7 +357,8 @@ object Materials {
  * wall with contact shadows.
  */
 object TileBaker {
-    private fun solidish(t: Int) = t == T.SOLID || t == T.CONV_L || t == T.CONV_R
+    // fake floors are baked exactly like rock: that is the trick
+    private fun solidish(t: Int) = t == T.SOLID || t == T.CONV_L || t == T.CONV_R || t == T.FAKE
 
     fun bake(level: Level, ppt: Int): IntArray {
         val W = Level.W * ppt; val H = Level.H * ppt

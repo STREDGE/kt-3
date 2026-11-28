@@ -18,6 +18,10 @@ object T {
     const val LOCK = 13
     const val CEIL_SPIKE = 14
     const val HSPIKE = 15     // floor spikes that exist only on Hard and Nightmare
+    const val ICE = 16        // solid, but slippery
+    const val FAKE = 17       // looks exactly like rock — and is not there
+    const val TRAP = 18       // a grate in the floor: spikes shoot up a moment after you step on it
+    const val SHOCK = 19      // an electrified floor plate, live in pulses
 
     fun isPool(t: Int) = t == PLASMA || t == GOO || t == VOID
 }
@@ -40,6 +44,9 @@ object O {
     const val DRONE = 14
     const val MINE = 15
     const val CHECKPOINT = 16
+    const val FALLER = 17      // a stalactite that drops when someone walks below
+    const val SAW = 18         // a spinning blade running on a rail
+    const val PENDULUM = 19    // a blade swinging on a chain
 }
 
 const val ION = 0
@@ -63,6 +70,8 @@ class ObjDef(
     val blinkOn: Float = 0f,
     val blinkOff: Float = 0f,
     val phase: Float = 0f,
+    /** Teleport look: 0 pad, 1/2 a fake Ion/Spore exit, 3 hidden. */
+    var kind: Int = 0,
 )
 
 /** A legend entry: how to build an object at a grid cell. */
@@ -102,6 +111,12 @@ class Level(
     val drones = objs.filter { it.type == O.DRONE }
     val mines = objs.filter { it.type == O.MINE }
     val checkpoints = objs.filter { it.type == O.CHECKPOINT }
+    val fallers = objs.filter { it.type == O.FALLER }
+    val saws = objs.filter { it.type == O.SAW }
+    val pendulums = objs.filter { it.type == O.PENDULUM }
+    /** Pop-up spike traps and shock plates in grid order. */
+    val traps: IntArray = tiles.indices.filter { tiles[it] == T.TRAP }.toIntArray()
+    val trapIndex = IntArray(W * H) { -1 }.also { arr -> traps.forEachIndexed { i, c -> arr[c] = i } }
     val exits = Array(2) { e -> objs.first { it.type == O.EXIT && it.element == e } }
 
     /** Crumble cells in grid order. */
@@ -184,6 +199,20 @@ fun drone(dx: Float = 0f, dy: Float = 0f, speed: Float = 2f, phase: Float = 0f) 
 fun receiver(ch: Int) = Spec { x, y -> ObjDef(O.RECEIVER, x.toFloat(), y.toFloat(), 1f, 1f, ch = ch) }
 fun teleport() = Spec { x, y -> ObjDef(O.TELEPORT, x.toFloat(), y.toFloat(), 1f, 1f) }
 
+/** A portal that looks exactly like the real exit of [element] — and throws you to its partner (same char, appearing later in the map, hidden). */
+fun fakeExit(element: Int) = Spec { x, y -> ObjDef(O.TELEPORT, x.toFloat(), y.toFloat(), 1f, 1f, kind = 1 + element) }
+
+/** Like [fakeExit], but the visible arch is the one appearing later in the map and the earlier one is hidden. */
+fun fakeExitLow(element: Int) = Spec { x, y -> ObjDef(O.TELEPORT, x.toFloat(), y.toFloat(), 1f, 1f, kind = 5 + element) }
+
+/** A blade on a rail: runs back and forth by (dx, dy). Always active, on every difficulty. */
+fun saw(dx: Float = 0f, dy: Float = 0f, speed: Float = 3f, phase: Float = 0f) =
+    Spec { x, y -> ObjDef(O.SAW, x + 0.5f, y + 0.5f, 0f, 0f, dx = dx, dy = dy, speed = speed, phase = phase) }
+
+/** A blade on a chain hanging from this cell: swings by [amp] radians either side, [period] seconds a full swing. */
+fun pendulum(len: Float = 3f, amp: Float = 1f, period: Float = 2.4f, phase: Float = 0f) =
+    Spec { x, y -> ObjDef(O.PENDULUM, x + 0.5f, y + 0.5f, 0f, 0f, range = len, time = amp, speed = period, phase = phase) }
+
 class LevelBuilder(val index: Int) {
     var name = ""
     var hint = ""
@@ -206,6 +235,7 @@ class LevelBuilder(val index: Int) {
         val spawn = Array(2) { FloatArray(2) }
         val found = BooleanArray(4)
         val pairs = HashMap<Char, Int>()
+        val firstOf = HashMap<Char, ObjDef>()
         var pairId = 0
         for (cy in 0 until Level.H) for (cx in 0 until Level.W) {
             val c = rows[cy][cx]
@@ -225,12 +255,17 @@ class LevelBuilder(val index: Int) {
                 'J' -> T.SPRING
                 'L' -> T.LOCK
                 '!' -> T.HSPIKE
+                'Z' -> T.ICE
+                '?' -> T.FAKE
+                '%' -> T.TRAP
+                'W' -> T.SHOCK
                 else -> T.EMPTY
             }
             tiles[cy * Level.W + cx] = t
             val fx = cx.toFloat(); val fy = cy.toFloat()
             when (c) {
-                '.', ' ', '#', 'I', 'G', 'X', '^', 'v', 'i', 's', '=', 'C', '<', '>', 'J', 'L', '!' -> {}
+                '.', ' ', '#', 'I', 'G', 'X', '^', 'v', 'i', 's', '=', 'C', '<', '>', 'J', 'L', '!', 'Z', '?', '%', 'W' -> {}
+                'Y' -> objs += ObjDef(O.FALLER, fx, fy, 1f, 1f)
                 'P' -> { spawn[ION][0] = fx + 0.5f; spawn[ION][1] = fy + 1f; found[0] = true }
                 'Q' -> { spawn[SPORE][0] = fx + 0.5f; spawn[SPORE][1] = fy + 1f; found[1] = true }
                 'A' -> { objs += ObjDef(O.EXIT, fx, fy - 1f, 1f, 2f, element = ION); found[2] = true }
@@ -246,7 +281,8 @@ class LevelBuilder(val index: Int) {
                     val o = spec.build(cx, cy)
                     if (o.type == O.TELEPORT) {
                         val p = pairs[c]
-                        if (p == null) { pairs[c] = pairId; o.pair = pairId; pairId++ } else o.pair = p
+                        if (p == null) { pairs[c] = pairId; o.pair = pairId; pairId++; firstOf[c] = o; if (o.kind in 5..6) o.kind = 3 }
+                        else { o.pair = p; if (o.kind in 1..2) o.kind = 3 else if (o.kind in 5..6) o.kind -= 4 }
                     }
                     objs += o
                 }
