@@ -50,6 +50,8 @@ object Ev {
     const val WIN = 12
     const val BUTTON = 13
     const val DOOR = 14
+    const val BEEP = 15
+    const val BOOM = 16
 
     /** Events that only the authoritative simulation reports. */
     fun authoritative(t: Int) = t == DIE || t == GEM || t == WIN || t == KEY || t == UNLOCK || t == TELEPORT
@@ -64,6 +66,7 @@ object Cause {
     const val TETHER = 5
     const val DRONE = 6
     const val TIME = 7
+    const val MINE = 8
 }
 
 object Diff {
@@ -74,6 +77,9 @@ object Diff {
     fun coyote(d: Int) = when (d) { NORMAL -> 6; HARD -> 3; else -> 2 }
     fun buffer(d: Int) = when (d) { NORMAL -> 7; HARD -> 5; else -> 3 }
     fun crumble(d: Int) = when (d) { NORMAL -> 32; HARD -> 22; else -> 16 }
+    /** Mine fuse in ticks and blast radius in tiles. */
+    fun mineFuse(d: Int) = when (d) { NORMAL -> 60; HARD -> 27; else -> 18 }
+    fun mineRadius(d: Int) = when (d) { NORMAL -> 1.2f; HARD -> 1.5f; else -> 1.7f }
     fun droneSpeed(d: Int) = when (d) { NORMAL -> 0f; HARD -> 1.3f; else -> 1.7f }
     /** Seconds allowed per level, or 0 for no limit (currently always 0). */
     fun timeLimit(d: Int, par: Int) = 0 // no time limit on any difficulty
@@ -155,6 +161,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
     var locksOpen = 0L
     val crumbleT = IntArray(level.crumbles.size) // 0 intact, >0 shaking ticks, <0 broken ticks remaining
     val plateDown = BooleanArray(level.plates.size)
+    val mineT = IntArray(level.mines.size) // 0 idle, >0 fuse ticks left, -1 exploded
 
     // ------------------------------------------------------------ derived/static
     val chCount = IntArray(16)
@@ -175,7 +182,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
         level.platforms.forEachIndexed { i, _ -> platT[i] = 0f; platDir[i] = 1 }
         level.doors.forEachIndexed { i, d -> doorOpen[i] = if (d.invert) 1f else 0f }
         level.levers.forEachIndexed { i, l -> leverOn[i] = l.initial }
-        buttonT.fill(0); recvHit.fill(false); laserLen.fill(0f); keyState.fill(-1); locksOpen = 0; crumbleT.fill(0); plateDown.fill(false)
+        buttonT.fill(0); recvHit.fill(false); laserLen.fill(0f); keyState.fill(-1); locksOpen = 0; crumbleT.fill(0); plateDown.fill(false); mineT.fill(0)
         events.clear()
     }
 
@@ -200,6 +207,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
         o.writeLong(locksOpen)
         for (v in crumbleT) o.writeShort(v)
         for (v in plateDown) o.writeBoolean(v)
+        for (v in mineT) o.writeShort(v)
         o.flush()
         return bo.toByteArray()
     }
@@ -223,6 +231,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
         locksOpen = i.readLong()
         for (k in crumbleT.indices) crumbleT[k] = i.readShort().toInt()
         for (k in plateDown.indices) plateDown[k] = i.readBoolean()
+        for (k in mineT.indices) mineT[k] = i.readShort().toInt()
     }
 
     // ------------------------------------------------------------ geometry helpers
@@ -397,6 +406,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
         for (p in 0..1) updatePlayer(p, pin[p])
         updateBoxes()
         interactions()
+        updateMines()
         updateLasers()
         hazards()
         checkExit()
@@ -770,6 +780,32 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
                         px[p] = nx; py[p] = ny; pvx[p] = 0f; pvy[p] = 0f
                         ptpLock[p] = dstI
                         emit(Ev.TELEPORT, nx + Phys.PW / 2, ny + Phys.PH / 2, p)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun updateMines() {
+        level.mines.forEachIndexed { i, m ->
+            val t = mineT[i]
+            if (t == 0) {
+                var hit = false
+                for (p in 0..1) if (playerAlive(p) && overlap(px[p], py[p], Phys.PW, Phys.PH, m.x + 0.2f, m.y + 0.72f, 0.6f, 0.28f)) hit = true
+                for (b in 0 until nb) if (overlap(bx[b], by[b], level.boxes[b].w, level.boxes[b].h, m.x + 0.2f, m.y + 0.72f, 0.6f, 0.28f)) hit = true
+                if (hit) { mineT[i] = Diff.mineFuse(diff); emit(Ev.BEEP, m.x + 0.5f, m.y + 0.85f) }
+            } else if (t > 0) {
+                mineT[i] = t - 1
+                if (t - 1 > 0 && (t - 1) % 9 == 0) emit(Ev.BEEP, m.x + 0.5f, m.y + 0.85f)
+                if (t - 1 == 0) {
+                    mineT[i] = -1
+                    val cx = m.x + 0.5f; val cy = m.y + 0.85f
+                    emit(Ev.BOOM, cx, cy)
+                    val r = Diff.mineRadius(diff)
+                    for (p in 0..1) {
+                        if (!playerAlive(p)) continue
+                        val nx = cx.coerceIn(px[p] + 0.06f, px[p] + Phys.PW - 0.06f); val ny = cy.coerceIn(py[p] + 0.06f, py[p] + Phys.PH)
+                        if ((cx - nx) * (cx - nx) + (cy - ny) * (cy - ny) < r * r) { kill(p, Cause.MINE); break }
                     }
                 }
             }

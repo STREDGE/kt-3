@@ -38,6 +38,7 @@ object O {
     const val GEM = 12
     const val EXIT = 13
     const val DRONE = 14
+    const val MINE = 15
 }
 
 const val ION = 0
@@ -95,6 +96,7 @@ class Level(
     val keys = objs.filter { it.type == O.KEY }
     val gems = objs.filter { it.type == O.GEM }
     val drones = objs.filter { it.type == O.DRONE }
+    val mines = objs.filter { it.type == O.MINE }
     val exits = Array(2) { e -> objs.first { it.type == O.EXIT && it.element == e } }
 
     /** Crumble cells in grid order. */
@@ -166,6 +168,9 @@ fun fan(ch: Int = -1, range: Float = 7f, invert: Boolean = false) =
 /** dir: 0 right, 1 down, 2 left, 3 up. */
 fun laser(dir: Int, ch: Int = -1, invert: Boolean = false, on: Float = 0f, off: Float = 0f, phase: Float = 0f) =
     Spec { x, y -> ObjDef(O.LASER, x.toFloat(), y.toFloat(), 1f, 1f, ch = ch, dir = dir, invert = invert, blinkOn = on, blinkOff = off, phase = phase) }
+
+/** A floor mine: stepping on it starts a short fuse, then it explodes. */
+fun mine() = Spec { x, y -> ObjDef(O.MINE, x.toFloat(), y.toFloat(), 1f, 1f) }
 
 /** A patrolling guard that kills on touch (Hard and Nightmare). Moves back and forth by (dx, dy) tiles. */
 fun drone(dx: Float = 0f, dy: Float = 0f, speed: Float = 2f, phase: Float = 0f) =

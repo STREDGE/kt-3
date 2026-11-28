@@ -25,7 +25,9 @@ object Sfx {
     const val DOOR = 13
     const val CLICK = 14
     const val PING = 15
-    const val COUNT = 16
+    const val BEEP = 16
+    const val BOOM = 17
+    const val COUNT = 18
 
     const val RATE = 22050
 
@@ -33,6 +35,7 @@ object Sfx {
         Ev.JUMP -> JUMP; Ev.LAND -> LAND; Ev.DIE -> DIE; Ev.GEM -> GEM; Ev.LEVER -> LEVER
         Ev.PLATE -> PLATE; Ev.SPRING -> SPRING; Ev.TELEPORT -> TELEPORT; Ev.KEY -> KEY
         Ev.UNLOCK -> UNLOCK; Ev.CRUMBLE -> CRUMBLE; Ev.WIN -> WIN; Ev.BUTTON -> BUTTON; Ev.DOOR -> DOOR
+        Ev.BEEP -> BEEP; Ev.BOOM -> BOOM
         else -> -1
     }
 
@@ -86,6 +89,8 @@ object Sfx {
         DOOR -> buf(0.45f).also { tone(it, 90f, 70f, 0.35f, decay = 5f, shape = 2); noise(it, 0.15f, 6f, 0.1f, 11) }
         CLICK -> buf(0.06f).also { tone(it, 900f, 700f, 0.25f, decay = 50f) }
         PING -> buf(0.5f).also { tone(it, 1200f, 1200f, 0.25f, decay = 7f); tone(it, 1800f, 1800f, 0.12f, decay = 9f) }
+        BEEP -> buf(0.09f).also { tone(it, 1760f, 1760f, 0.3f, decay = 20f, shape = 1) }
+        BOOM -> buf(1.2f).also { noise(it, 0.9f, 3.5f, 0.06f, 13); tone(it, 110f, 35f, 0.6f, decay = 3f); noise(it, 0.4f, 9f, 0.5f, 17) }
         else -> buf(0.05f)
     }
 

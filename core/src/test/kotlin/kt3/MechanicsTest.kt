@@ -454,4 +454,27 @@ class MechanicsTest {
         assertEquals(Sim.PLAY, s2.phase, "timed jump over the jet")
         assertTrue(s2.px[ION] > 12f, "Ion got past: ${s2.px[ION]}")
     }
+
+    @Test
+    fun minesExplode() {
+        val rows = droneRoom.replace("#.P.Q.....r..............A..B..#", "#.P.Q.....o..............A..B..#")
+        val l = room(rows) { 'o' to mine() }
+        // walking onto the mine and stopping is fatal
+        val s1 = Sim(l, Diff.HARD)
+        var cause = -1
+        var t = 0
+        while (t < 300 && cause < 0) { s1.step(if (s1.mineT[0] == 0) In.RIGHT else 0, 0); if (s1.phase == Sim.DEAD) cause = s1.cause; t++ }
+        assertEquals(Cause.MINE, cause, "standing next to an armed mine kills")
+        // running on through the trigger escapes the blast on Hard
+        val s2 = Sim(l, Diff.HARD)
+        repeat(160) { s2.step(In.RIGHT, 0) }
+        assertEquals(-1, s2.mineT[0], "mine went off")
+        assertEquals(Sim.PLAY, s2.phase, "outran the blast")
+        // jumping over does not trigger it at all
+        val s3 = Sim(l, Diff.NIGHTMARE)
+        var jumped = false
+        repeat(160) { s3.step(if (!jumped && s3.px[ION] > 8.1f) { jumped = true; In.RIGHT or In.JUMP } else if (jumped && s3.pground[ION] == 0) In.RIGHT or In.JUMP else In.RIGHT, 0) }
+        assertEquals(0, s3.mineT[0], "jumped clean over the mine")
+        assertEquals(Sim.PLAY, s3.phase)
+    }
 }

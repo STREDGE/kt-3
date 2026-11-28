@@ -146,6 +146,8 @@ class Renderer {
     val vis = arrayOf(PlayerVis(), PlayerVis())
     val particles = Particles()
     val pings = ArrayList<Ping>()
+    var shake = 0f
+    private var shakeT = 0f
     /** Selected look for each team (index into [Skins]). */
     val skins = IntArray(2)
     /** Debug/preview: draw dark levels fully lit. */
@@ -349,7 +351,10 @@ class Renderer {
     }
 
     // ------------------------------------------------------------------ world
-    fun beginWorld(g: Gfx) { g.save(); g.translate(ox, oy); g.scale(scale, scale) }
+    fun beginWorld(g: Gfx) {
+        g.save(); g.translate(ox, oy); g.scale(scale, scale)
+        if (shake > 0f) g.translate(sin(shakeT * 83f) * shake * 0.3f, cos(shakeT * 71f) * shake * 0.3f)
+    }
     fun endWorld(g: Gfx) { g.restore() }
 
     fun drawWorld(g: Gfx, sim: Sim, time: Float, local: Int, dtFrame: Float) {
@@ -367,6 +372,8 @@ class Renderer {
         drawKeys(g, sim, time)
         drawPools(g, sim, time)
         val dark = sim.dark && !noDark
+        shakeT += dtFrame; shake = (shake - dtFrame * 1.6f).coerceAtLeast(0f)
+        drawMines(g, sim, time, false)
         if (!dark) { drawLasers(g, sim, time); drawDrones(g, sim, time) }
         particles.update(dtFrame)
         particles.draw(g)
@@ -375,6 +382,7 @@ class Renderer {
             drawDarkness(g, sim, local, time)
             drawLasers(g, sim, time) // beams and guards glow through the dark
             drawDrones(g, sim, time)
+            drawMines(g, sim, time, true)
         }
         drawPings(g, dtFrame)
         endWorld(g)
@@ -690,6 +698,36 @@ class Renderer {
             if (particles.rnd() < 0.3f) particles.add(ex, ey, (particles.rnd() - 0.5f) * 3f, (particles.rnd() - 0.5f) * 3f, 0.3f, 0.05f, Pal.LASER)
         }
         g.setAdditive(false)
+    }
+
+    /** Mines; lightsOnly draws just the blinking lamps (over the darkness). */
+    private fun drawMines(g: Gfx, sim: Sim, time: Float, lightsOnly: Boolean) {
+        sim.level.mines.forEachIndexed { i, m ->
+            val t = sim.mineT[i]
+            val cx = m.x + 0.5f; val by = m.y + 1f
+            if (t < 0) {
+                if (!lightsOnly) g.fillOval(cx - 0.55f, by - 0.12f, 1.1f, 0.2f, Fill.radial(cx, by - 0.02f, 0.55f, Col.argb(200, 20, 14, 10), Col.argb(0, 20, 14, 10)))
+                return@forEachIndexed
+            }
+            val armed = t > 0
+            val lamp = if (armed) ((t / 4) % 2 == 0) else (time * 1.5f + i) % 1f < 0.2f
+            if (!lightsOnly) {
+                if (armed) {
+                    val k = 1f - t / Diff.mineFuse(sim.diff).toFloat()
+                    val r = Diff.mineRadius(sim.diff)
+                    g.strokeOval(cx - r, by - 0.15f - r, r * 2, r * 2, 0.05f, Col.alpha(Pal.LASER, 0.3f + 0.5f * k))
+                    g.fillOval(cx - r, by - 0.15f - r, r * 2, r * 2, Fill.radial(cx, by - 0.15f, r, Col.argb((60 * k).toInt(), 255, 60, 40), Col.argb(0, 255, 60, 40)))
+                }
+                g.fillRoundRect(cx - 0.36f, by - 0.12f, 0.72f, 0.12f, 0.04f, Fill.solid(Col.rgb(0x2A2A30)))
+                g.fillOval(cx - 0.3f, by - 0.32f, 0.6f, 0.4f, Fill.linear(cx, by - 0.32f, Col.rgb(0x6A6A78), cx, by, Col.rgb(0x26262E)))
+                for (k in -1..1) g.line(cx + k * 0.2f, by - 0.2f, cx + k * 0.26f, by - 0.36f, 0.04f, Col.rgb(0x9A9AA8))
+            }
+            g.setAdditive(true)
+            val lc = if (lamp) Col.rgb(0xFF3030) else Col.rgb(0x501010)
+            g.fillOval(cx - 0.07f, by - 0.38f, 0.14f, 0.14f, Fill.solid(lc))
+            if (lamp) g.fillOval(cx - 0.45f, by - 0.76f, 0.9f, 0.9f, Fill.radial(cx, by - 0.31f, 0.45f, Col.argb(150, 255, 40, 40), Col.argb(0, 255, 40, 40)))
+            g.setAdditive(false)
+        }
     }
 
     private fun drawDrones(g: Gfx, sim: Sim, time: Float) {
@@ -1072,6 +1110,12 @@ class Renderer {
             Ev.CRUMBLE -> particles.burst(x, y, 20, 3f, 0.8f, 0.09f, Col.rgb(0xC09868), 9f)
             Ev.WIN -> { particles.burst(x, y, 80, 8f, 1.5f, 0.1f, Pal.ION_GLOW, 1f); particles.burst(x, y, 80, 8f, 1.5f, 0.1f, Pal.SPORE_GLOW, 1f) }
             Ev.LEVER, Ev.PLATE, Ev.BUTTON -> particles.burst(x, y, 8, 2f, 0.3f, 0.05f, Col.alpha(Col.WHITE, 0.8f), 0f)
+            Ev.BOOM -> {
+                particles.burst(x, y, 90, 11f, 0.8f, 0.14f, Col.rgb(0xFFB040), 8f)
+                particles.burst(x, y, 50, 6f, 0.6f, 0.22f, Col.rgb(0xFFF0A0), 0f)
+                particles.burst(x, y - 0.3f, 40, 2.5f, 1.6f, 0.3f, Col.argb(160, 90, 80, 80), -1.5f)
+                shake = 1f
+            }
         }
     }
 }

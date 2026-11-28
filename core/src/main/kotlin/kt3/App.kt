@@ -174,6 +174,7 @@ class App(val platform: Platform) {
             val vol = if (type == Ev.JUMP || type == Ev.LAND) (if (s.localIdx < 0 || who == s.localIdx) 0.6f else 0.35f) else 1f
             sfx(Sfx.forEvent(type), vol)
             if (type == Ev.DIE && vibrateOn) platform.vibrate(120)
+            if (type == Ev.BOOM && vibrateOn) platform.vibrate(250)
         }
         if (sim.phase == Sim.DEAD && lastPhase != Sim.DEAD) deathFlash = 1f
         if (sim.phase == Sim.WIN && lastPhase != Sim.WIN) onWin(sim)
@@ -966,6 +967,7 @@ class App(val platform: Platform) {
                 Cause.LASER -> "$who — под лазером"
                 Cause.TETHER -> "Нить порвалась — держитесь ближе!"
                 Cause.DRONE -> "$who — пойман стражем"
+                Cause.MINE -> "$who — на мине!"
                 Cause.TIME -> "Время вышло!"
                 else -> "Попробуйте ещё раз"
             }
