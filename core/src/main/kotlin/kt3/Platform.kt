@@ -53,10 +53,5 @@ interface Platform {
     fun setGlow(level: Int) {}
     /** Short description of the active graphics pipeline, for the FPS overlay. */
     fun graphicsStatus(): String = ""
-    /**
-     * How the phone is tilted relative to the screen: out[0] left/right, out[1] towards/away,
-     * radians (0 when lying flat). Left untouched when there is no sensor.
-     */
-    fun tilt(out: FloatArray) {}
     val tailscale: Tailscale?
 }

@@ -17,7 +17,7 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
 object Proto {
-    const val VERSION = 9
+    const val VERSION = 10
     const val GAME_PORT = 47800
     const val DISCOVERY_PORT = 47801
 
@@ -39,7 +39,6 @@ object Proto {
     const val SKIN = 16      // a player picks a look for their role
     const val SHOP = 17      // host: everyone to the shop before level N
     const val PERKS = 18     // client: what I bought, and I am ready
-    const val AIM = 19       // where my lantern points (cosmetic)
 }
 
 class Msg(val type: Int, val data: ByteArray) {

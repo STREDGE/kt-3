@@ -54,20 +54,6 @@ class Shadows(val level: Level) {
         return n
     }
 
-    /** A cone of light (a lantern beam) towards angle [a], [half] radians either side: origin first, then the lit arc. */
-    fun cone(x: Float, y: Float, r: Float, a: Float, half: Float, out: FloatArray, rays: Int = out.size / 2 - 1, bleed: Float = 0.3f): Int {
-        val n = min(rays, out.size / 2 - 1)
-        out[0] = x; out[1] = y
-        for (k in 0 until n) {
-            val an = a - half + 2f * half * k / (n - 1)
-            val dx = cos(an); val dy = sin(an)
-            val d = cast(x, y, dx, dy, r)
-            val e = if (d >= r) r else min(r, d + bleed)
-            out[k * 2 + 2] = x + dx * e; out[k * 2 + 3] = y + dy * e
-        }
-        return n + 1
-    }
-
     /** True when nothing opaque lies between the two points. */
     fun clear(x0: Float, y0: Float, x1: Float, y1: Float): Boolean {
         val dx = x1 - x0; val dy = y1 - y0

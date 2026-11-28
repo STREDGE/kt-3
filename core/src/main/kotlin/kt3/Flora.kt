@@ -91,8 +91,15 @@ class Flora(val level: Level) {
         if (world != 2) for (i in 0 until 3 * ((level.cols + 31) / 32)) { sx += 4f + (level.cols - 8f) * hash(i, 33, world + 7 * level.index); sw += 0.8f + 1.2f * hash(i, 34, world) }
     }
 
-    private fun addBlade(x: Float, y: Float, h: Float, c: Int, seed: Int) { bx += x; by += y; bh += h; bc += c; bp += hash(seed, 5) * 6.28f }
-    private fun addFlower(x: Float, y: Float, h: Float, c: Int) { fx += x; fy += y; fh += h; fc += Col.rgb(c) }
+    // 2.5D: plants grow all over the floor's top face, not just on its front edge; far ones are smaller and in shade
+    private fun addBlade(x: Float, y: Float, h: Float, c: Int, seed: Int) {
+        val d = hash(seed, 11) * 0.9f
+        bx += x; by += y - d * TileBaker.FACE; bh += h * (1f - 0.3f * d); bc += Col.darken(c, d * 0.35f); bp += hash(seed, 5) * 6.28f
+    }
+    private fun addFlower(x: Float, y: Float, h: Float, c: Int) {
+        val d = hash((x * 97f).toInt(), (y * 31f).toInt(), 12) * 0.8f
+        fx += x; fy += y - d * TileBaker.FACE; fh += h * (1f - 0.25f * d); fc += Col.darken(Col.rgb(c), d * 0.3f)
+    }
 
     private val xs = FloatArray(8); private val ys = FloatArray(8)
 

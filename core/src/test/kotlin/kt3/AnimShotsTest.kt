@@ -32,29 +32,3 @@ class AnimShotsTest {
     }
 }
 
-/** The phone as a window and a lantern: the same frame tilted both ways, lanterns aimed. */
-class TiltShotsTest {
-    @Test
-    fun tilted() {
-        val out = File(System.getProperty("kt3.out") ?: "build/shots").apply { mkdirs() }
-        for ((name, lvl) in listOf("tilt_a" to 2, "tilt_b" to 33)) {
-            val sim = Sim(Levels.all[lvl])
-            repeat(40) { sim.step(In.RIGHT, In.RIGHT) }
-            val sheet = BufferedImage(1280, 720 * 2, BufferedImage.TYPE_INT_ARGB)
-            val sg = sheet.createGraphics()
-            for ((k, tilt) in listOf(-0.3f, 0.3f).withIndex()) {
-                val r = Renderer()
-                val img = BufferedImage(1280, 720, BufferedImage.TYPE_INT_ARGB)
-                val g2 = img.createGraphics(); val g = AwtGfx(g2, 1280f, 720f)
-                r.layout(g)
-                r.tiltX = tilt; r.tiltY = tilt * 0.5f
-                r.aim[0] = -0.45f; r.aim[1] = 0.35f
-                repeat(30) { r.drawBackground(g, Pal.THEMES[sim.level.world], sim.level.world, 1f + it / 60f); r.drawWorld(g, sim, 1f + it / 60f, -1, 1 / 60f) }
-                g2.dispose()
-                sg.drawImage(img, 0, k * 720, null)
-            }
-            sg.dispose()
-            ImageIO.write(sheet, "png", File(out, "$name.png"))
-        }
-    }
-}

@@ -93,18 +93,6 @@ class Session(val mode: Int, val conn: Connection?, var hostRole: Int = ION, var
         }
     }
 
-    /** The partner's lantern direction (radians), NaN until known. */
-    var remoteAim = Float.NaN
-    private var lastAimSent = Float.NaN
-    private var lastAimAt = 0L
-    /** Sends where my lantern points, at most ~12 times a second and only when it moved. */
-    fun sendAim(a: Float, now: Long) {
-        if (mode == LOCAL || !connected) return
-        if (now - lastAimAt < 80 || (!lastAimSent.isNaN() && abs(a - lastAimSent) < 0.03f)) return
-        lastAimAt = now; lastAimSent = a
-        send(msg(Proto.AIM) { writeShort((a * 1000f).toInt().coerceIn(-32000, 32000)) })
-    }
-
     fun sendMark(x: Float, y: Float, who: Int) {
         send(msg(Proto.MARK) { writeFloat(x); writeFloat(y); writeByte(who) })
     }
@@ -147,7 +135,6 @@ class Session(val mode: Int, val conn: Connection?, var hostRole: Int = ION, var
                 }
                 Proto.PING -> send(msg(Proto.PONG) { writeLong(r.readLong()) })
                 Proto.PONG -> rttMs = (now - r.readLong()).toInt()
-                Proto.AIM -> remoteAim = r.readShort() / 1000f
                 Proto.MARK -> marks.add(floatArrayOf(r.readFloat(), r.readFloat(), r.readByte().toFloat()))
                 Proto.RESTART -> if (mode == HOST) restartLevel()
                 Proto.TO_LOBBY -> toLobby = true

@@ -115,6 +115,13 @@ object PropArt {
         s.bump = 0.0003f * fbm(x * 80f, y * 80f, seed + 1)
     }
 
+    /** A top face seen from above: u 0 (far) .. 1 (near) darkens away from the viewer. */
+    fun face(inner: Mat) = Mat { s, x, y, u, v, w ->
+        inner.eval(s, x, y * 3f, u, v, w)
+        s.mul(0.55f + 0.55f * u * u); if (u > 0.88f) s.mul(1f + (u - 0.88f) * 2f)
+        s.bump *= 0.3f
+    }
+
     /** Dark void (holes, slots). */
     val hole = Mat { s, _, _, _, _, _ -> s.set(0x08090C); s.rough = 0.9f; s.spec = 0.1f }
 
@@ -129,6 +136,7 @@ object PropArt {
     fun platform(g: Gfx, w: Int): Sprite = get(g, "plat$w") {
         val p = ArrayList<Prim>()
         val W = w.toFloat()
+        p += box(W / 2, -TileBaker.FACE / 2 + 0.04f, W / 2 - 0.03f, TileBaker.FACE / 2, 0.02f, 0.01f, -0.01f, face(tread()), depth = 0.2f)
         p += box(W / 2, 0.27f, W / 2, 0.23f, 0.07f, 0.07f, 0f, paint(0x3E4652, 3))
         p += box(W / 2, 0.075f, W / 2 - 0.02f, 0.065f, 0.035f, 0.035f, 0.075f, tread())
         for (e in 0..1) p += box(if (e == 0) 0.13f else W - 0.13f, 0.3f, 0.1f, 0.15f, 0.03f, 0.03f, 0.075f, hazard(80 + e))
@@ -142,6 +150,7 @@ object PropArt {
     fun crate(g: Gfx): Sprite = get(g, "crate") {
         val p = ArrayList<Prim>()
         val s = 0.48f
+        p += box(s, -0.1f + 0.03f, s - 0.02f, 0.1f, 0.02f, 0.01f, -0.01f, face(wood(0xA87440, 30, 2f)), depth = 0.2f)
         p += box(s, s, s, s, 0.03f, 0.04f, 0f, wood(0x9A6838, 31, 3f))
         val fr = wood(0x7A4E26, 33, 1f)
         p += box(s, 0.075f, s, 0.07f, 0.02f, 0.03f, 0.03f, fr)
@@ -160,6 +169,7 @@ object PropArt {
     /** A heavy steel crate: needs both of you. Riveted frame, cross ribs, two painted figures. */
     fun heavyCrate(g: Gfx): Sprite = get(g, "heavy") {
         val p = ArrayList<Prim>()
+        p += box(0.48f, -0.1f + 0.04f, 0.46f, 0.1f, 0.02f, 0.01f, -0.01f, face(tread(0x6A727E, 72)), depth = 0.2f)
         p += box(0.48f, 0.48f, 0.48f, 0.48f, 0.05f, 0.06f, 0f, paint(0x4A525C, 14, 0.8f, 0.38f))
         p += box(0.48f, 0.46f, 0.36f, 0.34f, 0.03f, 0.03f, 0.065f, paint(0x5A626C, 15, 0.6f, 0.4f), depth = 0.6f)
         p += box(0.48f, 0.87f, 0.4f, 0.05f, 0.02f, 0.03f, 0.07f, hazard(84))

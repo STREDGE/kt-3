@@ -422,6 +422,9 @@ object Materials {
  * wall with contact shadows.
  */
 object TileBaker {
+    /** How deep floors reach "into" the screen (their visible top face, in tiles) — the 2.5D camera. */
+    const val FACE = 0.26f
+    private fun ss(e0: Float, e1: Float, x: Float): Float { val t = ((x - e0) / (e1 - e0)).coerceIn(0f, 1f); return t * t * (3 - 2 * t) }
     // fake floors are baked exactly like rock: that is the trick
     private fun solidish(t: Int) = t == T.SOLID || t == T.CONV_L || t == T.CONV_R || t == T.FAKE
 
@@ -526,8 +529,7 @@ object TileBaker {
                 if (rockPx && ed < 9f) cover = min(cover, (ed * ppt + 0.5f).coerceIn(0f, 1f))
                 // ---- back wall (also behind the anti-aliased rim); only computed where it shows
                 var back = 0
-                // the back wall is also needed just behind rock faces: parallax uncovers a strip of it
-                if (!rockPx || cover < 1f || !isSolid || up || dn || lf || rt) {
+                if (!rockPx || cover < 1f) {
                     var c = wall.sample(gx * texScale * 0.6f, gy * texScale * 0.6f)
                     val big = grid(bigW, wx, wy)
                     c = if (big > 0.5f) Col.lighten(c, (big - 0.5f) * 0.2f) else Col.darken(c, (0.5f - big) * 0.3f)
@@ -540,6 +542,43 @@ object TileBaker {
                     val sh = (1f - (field(air, wx - 0.22f, wy - 0.3f, 0f) - 0.5f) / 0.8f).coerceIn(0f, 1f) * 0.35f
                     c = Col.darken(c, max(occ, sh))
                     back = Col.withA(c, 175)
+                }
+                // ---- 2.5D: the top face of the floor, seen from slightly above, receding to the back wall
+                val faceT = when {
+                    !isSolid && !rockPx && solid(cx, cy + 1) && fy > 1f - FACE -> (fy - (1f - FACE)) / FACE
+                    isSolid && up && !rockPx && edUp < 0f && fy < 0.15f -> 1f
+                    else -> -1f
+                }
+                if (faceT >= 0f) {
+                    val t = faceT
+                    // open ends: the face stops where the floor below it stops, slightly narrower far away
+                    val lOpen = !solid(cx - 1, cy + (if (isSolid) 0 else 1)); val rOpen = !solid(cx + 1, cy + (if (isSolid) 0 else 1))
+                    val lE = 0.015f + 0.06f * edgeNoise(cy + 1f, cx, 2) + (1f - t) * 0.07f
+                    val rE = 0.015f + 0.06f * edgeNoise(cy + 1f, cx + 1, 3) + (1f - t) * 0.07f
+                    val inL = if (lOpen) fx - lE else 9f; val inR = if (rOpen) (1f - fx) - rE else 9f
+                    val side = min(inL, inR)
+                    if (side > 0f) {
+                        val dep = 1f - t
+                        var c = Col.lighten(rock.sample(gx * texScale, ((cy + 1) * ppt + dep * ppt * 2.4f) * texScale + 41f), 0.08f + 0.1f * t)
+                        val big = grid(bigR, wx, cy + 1f - dep * 0.5f)
+                        c = if (big > 0.5f) Col.lighten(c, (big - 0.5f) * 0.25f) else Col.darken(c, (0.5f - big) * 0.35f)
+                        // what lies on the floor: moss and damp in the caves, ash in the forge, grass in the garden…
+                        val cov = Noise.value(wx * 3.1f, dep * 3f + cy * 7.3f, 4096, 507) * 0.6f + Noise.value(wx * 9f, dep * 7f + cy * 3.1f, 4096, 508) * 0.4f
+                        val (cc, ck) = when (world) { 0 -> Col.rgb(0x2E5A48) to 0.45f; 1 -> Col.rgb(0x3E3632) to 0.55f; 3 -> Col.rgb(0x3E7034) to 0.75f; 4 -> Col.rgb(0x3A2E52) to 0.4f; else -> Col.rgb(0x5A6E78) to 0.15f }
+                        c = Col.mix(c, cc, ss(0.35f, 0.75f, cov) * ck)
+                        // grit and pebbles
+                        val hsh = hash(gx / 2, gy / 2, 509)
+                        if (hsh > 0.994f) c = Col.lighten(c, 0.35f) else if (hsh < 0.006f) c = Col.darken(c, 0.4f)
+                        // perspective light: far away is darker (the back wall's shadow), the near lip catches the light
+                        c = Col.darken(c, dep * dep * 0.5f)
+                        if (t > 0.88f) c = Col.lighten(c, (t - 0.88f) / 0.12f * 0.2f)
+                        // the ends of the face are bevelled and slightly shaded
+                        if (side < 0.06f) c = Col.darken(c, (1f - side / 0.06f) * 0.3f)
+                        val fa = min(((fy - (1f - FACE)) * ppt + 0.5f).coerceIn(0f, 1f).let { if (isSolid) 1f else it }, (side * ppt + 0.5f).coerceIn(0f, 1f))
+                        rk[gy * W + gx] = if (fa >= 1f) c else Col.withA(c, (fa * 255).toInt())
+                        px[gy * W + gx] = back
+                        continue
+                    }
                 }
                 if (!rockPx || cover <= 0f) { px[gy * W + gx] = back; continue }
                 if (back == 0) px[gy * W + gx] = 0 else px[gy * W + gx] = back
