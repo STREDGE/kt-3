@@ -21,7 +21,7 @@ class CharPosesTest {
             val row = who * 3 + sk
             for (c in 0 until cols) {
                 when (c) {
-                    0 -> CharArt.pose(pose, 0f, 0f, true, 0f, false, 1f, 0)
+                    0 -> CharArt.pose(pose, 0f, 0f, true, 0f, false, 1f, 0, CharArt.rig(who, sk).style)
                     1, 2, 3 -> CharArt.pose(pose, Phys.RUN, (c - 1) * 1.05f, true, 0f, false, 1f, 0)
                     4 -> CharArt.pose(pose, 2f, 0f, false, -8f, false, 1f, 0)
                     5 -> CharArt.pose(pose, 2f, 0f, false, 8f, false, 1f, 0)

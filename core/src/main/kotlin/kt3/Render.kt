@@ -131,7 +131,7 @@ object Skins {
     val NAMES = arrayOf(arrayOf("Ион", "Нова", "Вольт"), arrayOf("Спора", "Лиана", "Желе"))
     val ABOUT = arrayOf(
         arrayOf("Энергоинженер в керамическом экзокостюме", "Рыцарь в доспехах из живого льда", "Сервисный андроид с гидравликой"),
-        arrayOf("Существо из грибницы со светящейся шляпкой", "Дриада из коры, лоз и листьев", "Гелевое существо с живым ядром"),
+        arrayOf("Девочка-грибочек в платье с оборками", "Дриада из коры, лоз и листьев", "Гелевое существо с живым ядром"),
     )
     fun name(who: Int, skin: Int) = NAMES[who][skin.coerceIn(0, COUNT - 1)]
 }
@@ -1380,7 +1380,7 @@ class Renderer {
             val sx = 1f + v.squash - stretch * 0.6f
             val sy = 1f - v.squash + stretch
             // skeletal pose, eased between states so limbs never snap
-            CharArt.pose(tmpPose, sim.pvx[p], v.walk, grounded, sim.pvy[p], sim.ppush[p], time, p)
+            CharArt.pose(tmpPose, sim.pvx[p], v.walk, grounded, sim.pvy[p], sim.ppush[p], time, p, CharArt.rig(p, skins[p].coerceIn(0, Skins.COUNT - 1)).style)
             if (!v.poseInit) { tmpPose.copyInto(v.pose); v.poseInit = true }
             val k = 1f - kotlin.math.exp(-dt * 22f)
             for (i in 0 until CharArt.POSE) v.pose[i] += (tmpPose[i] - v.pose[i]) * k
@@ -1468,7 +1468,7 @@ class Renderer {
     fun drawCharacter(g: Gfx, who: Int, fx: Float, fy: Float, sx: Float, sy: Float, face: Int, vx: Float, walk: Float, time: Float, seed: Int, skinOverride: Int = -1, pose: FloatArray? = null) {
         val skin = (if (skinOverride >= 0) skinOverride else skins[who]).coerceIn(0, Skins.COUNT - 1)
         val rig = CharArt.rig(who, skin)
-        val p = pose ?: tmpPose.also { CharArt.pose(it, vx, walk, true, 0f, false, time, seed) }
+        val p = pose ?: tmpPose.also { CharArt.pose(it, vx, walk, true, 0f, false, time, seed, rig.style) }
         val glow = if (who == ION) Pal.ION_GLOW else Pal.SPORE_GLOW
         // the soft light the character casts around itself
         g.setAdditive(true)
@@ -1485,6 +1485,11 @@ class Renderer {
         drawPart(g, who, skin, CharArt.TORSO, false); partGlows(g, rig, CharArt.TORSO, time, seed)
         g.restore()
         drawLeg(g, who, skin, rig, hx + CharArt.HIP_NEAR[0], hy + CharArt.HIP_NEAR[1], p[CharArt.P_THN], p[CharArt.P_KNN], false, time, seed)
+        if (rig.parts[CharArt.OVER].isNotEmpty()) {
+            g.save(); g.translate(hx, hy); g.rotate(p[CharArt.P_TORSO])
+            drawPart(g, who, skin, CharArt.OVER, false); partGlows(g, rig, CharArt.OVER, time, seed)
+            g.restore()
+        }
         g.save(); g.translate(hx, hy); g.rotate(p[CharArt.P_TORSO])
         g.translate(CharArt.NECK[0], CharArt.NECK[1]); g.rotate(p[CharArt.P_HEAD])
         drawPart(g, who, skin, CharArt.HEAD, false); partGlows(g, rig, CharArt.HEAD, time, seed)

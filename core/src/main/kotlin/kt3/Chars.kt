@@ -54,13 +54,16 @@ private fun ell(cx: Float, cy: Float, rx: Float, ry: Float, z: Float, mat: Mat, 
 /** Additive light drawn over a part at runtime (cores, visors, eyes). */
 class Glow(val part: Int, val x: Float, val y: Float, val r: Float, val color: Int, val pulse: Float, val kind: Int = 0)
 
-class Rig(val parts: Array<List<Prim>>, val rim: Int, val glows: List<Glow>)
+/** style 1 = cute (head tilt, hands together when idle). */
+class Rig(val parts: Array<List<Prim>>, val rim: Int, val glows: List<Glow>, val style: Int = 0)
 
 class Baked(val w: Int, val h: Int, val left: Float, val top: Float, val ppt: Int, val px: IntArray)
 
 object CharArt {
     const val TORSO = 0; const val HEAD = 1; const val UARM = 2; const val FARM = 3; const val THIGH = 4; const val SHIN = 5
-    const val PARTS = 6
+    /** Drawn over the legs, attached to the hips (skirts). */
+    const val OVER = 6
+    const val PARTS = 7
 
     // skeleton (tiles); facing +x, y down, origin at the feet
     const val THIGH_L = 0.225f
@@ -115,7 +118,7 @@ object CharArt {
     // ------------------------------------------------------------------ pose
 
     /** Fills [out] with the target pose for the given movement state. */
-    fun pose(out: FloatArray, vx: Float, walk: Float, grounded: Boolean, vy: Float, push: Boolean, time: Float, seed: Int) {
+    fun pose(out: FloatArray, vx: Float, walk: Float, grounded: Boolean, vy: Float, push: Boolean, time: Float, seed: Int, style: Int = 0) {
         val a = (abs(vx) / Phys.RUN).coerceIn(0f, 1f)
         out[P_HX] = 0f
         if (!grounded) {
@@ -145,6 +148,12 @@ object CharArt {
                 out[P_THN] = -0.1f; out[P_KNN] = 0.1f; out[P_THF] = 0.13f; out[P_KNF] = 0.06f
                 out[P_SHN] = -0.08f + 0.02f * br; out[P_ELN] = -0.2f - 0.03f * br; out[P_SHF] = 0.1f - 0.02f * br; out[P_ELF] = -0.16f
                 out[P_TORSO] = 0.015f + 0.012f * br; out[P_HEAD] = -0.02f + 0.02f * sin(time * 0.7f + seed)
+                if (style == 1) {
+                    // shy and sweet: hands together in front, one knee bent inwards, head tilted
+                    out[P_THN] = -0.04f; out[P_KNN] = 0.22f; out[P_THF] = 0.06f; out[P_KNF] = 0.04f
+                    out[P_SHN] = -0.22f + 0.02f * br; out[P_ELN] = -0.42f; out[P_SHF] = -0.16f - 0.02f * br; out[P_ELF] = -0.5f
+                    out[P_HEAD] = 0.1f + 0.04f * sin(time * 0.8f + seed)
+                }
             }
             if (push) {
                 out[P_TORSO] += 0.3f; out[P_HEAD] -= 0.25f
@@ -211,6 +220,7 @@ object CharArt {
     private fun norm(x: Float, y: Float, z: Float): FloatArray { val l = sqrt(x * x + y * y + z * z); return floatArrayOf(x / l, y / l, z / l) }
 
     fun bake(prims: List<Prim>, ppt: Int, rim: Int): Baked {
+        if (prims.isEmpty()) return Baked(1, 1, 0f, 0f, ppt, IntArray(1))
         var x0 = 9f; var y0 = 9f; var x1 = -9f; var y1 = -9f
         for (p in prims) {
             val r = if (p.ell) max(p.bx, p.by) else max(p.r0, p.r1)
@@ -428,7 +438,8 @@ object CharArt {
         return arrayOf(torso, arrayListOf(), uarm, farm, thigh, shin)
     }
 
-    private fun rig(p: Array<ArrayList<Prim>>, rim: Int, glows: List<Glow>) = Rig(Array(PARTS) { p[it] }, rim, glows)
+    private fun rig(p: Array<ArrayList<Prim>>, rim: Int, glows: List<Glow>, style: Int = 0) =
+        Rig(Array(PARTS) { if (it < p.size) p[it] else emptyList() }, rim, glows, style)
 
     // ------------------------------------------------------------------ Ion: energy engineer in a ceramic exosuit
 
@@ -616,69 +627,178 @@ object CharArt {
         ))
     }
 
-    // ------------------------------------------------------------------ Spore: mycelium being with a bioluminescent cap
+    // ------------------------------------------------------------------ Spore: a sweet mushroom girl
+
+    /** A realistic, cute eye painted on the face: lash line, glossy sclera, layered iris, two catch-lights. */
+    private fun paintEye(s: Surf, x: Float, y: Float, ex: Float, ey: Float, rx: Float, ry: Float): Boolean {
+        val dx = (x - ex) / rx; val dy = (y - ey) / ry
+        val d = sqrt(dx * dx + dy * dy)
+        // upper lid lash line, thicker towards the outer corner
+        if (dy < 0.15f && d > 0.86f && d < 1.14f + 0.18f * max(0f, dx)) { s.set(0x2E1C18); s.rough = 0.6f; s.spec = 0.3f; s.sss = 0f; return true }
+        if (d >= 1f) return false
+        s.set(0xFDFBFF); s.mul(1f - 0.3f * sm(-0.1f, -0.95f, dy)); s.sss = 0f
+        val ix = (x - (ex + 0.22f * rx)) / rx; val iy = (y - (ey + 0.06f * ry)) / ry
+        val di = sqrt(ix * ix + iy * iy)
+        if (di < 0.7f) {
+            val t = di / 0.7f
+            s.set(0x34A27C)
+            s.mix(0xA8F0C8, (1f - t) * 0.35f * sm(-0.2f, 0.6f, iy))
+            s.mix(0x0C3426, t * t * 0.85f)
+            s.mix(0x0C3426, sm(0f, -0.7f, iy) * 0.45f)
+            s.mul(0.82f + 0.3f * vn(ix * 9f + 40f, iy * 9f + 40f, 91))
+            if (di < 0.3f) s.set(0x060A08)
+        }
+        if ((ix + 0.27f) * (ix + 0.27f) + (iy + 0.3f) * (iy + 0.3f) < 0.055f) { s.set(0xFFFFFF); s.emit(0xFFFFFF, 0.9f) }
+        if ((ix - 0.26f) * (ix - 0.26f) + (iy - 0.3f) * (iy - 0.3f) < 0.014f) { s.set(0xFFFFFF); s.emit(0xFFFFFF, 0.6f) }
+        s.rough = 0.06f; s.spec = 1.3f
+        return true
+    }
 
     private fun spore(): Rig {
-        val lime = 0xD8FF7A
-        val stem = Mat { s, x, y, u, v, _ ->
-            s.set(0xD6CBA2)
-            val fib = vn(x * 160f, y * 9f, 41) * 0.6f + vn(x * 320f, y * 18f, 42) * 0.4f
-            s.mul(0.8f + 0.28f * fib)
-            s.bump = 0.0016f * fib + 0.002f * fbm(x * 12f, y * 30f, 43)
-            val moss = fbm(x * 11f, y * 11f, 44)
-            if (moss > 0.6f) { val k = sm(0.6f, 0.68f, moss); s.mix(0x4E6E2A, k); s.mul(1f - 0.2f * k * vn(x * 200f, y * 200f, 45)); s.bump += 0.002f * k * vn(x * 150f, y * 150f, 46) }
-            s.mul(1f - 0.25f * sm(0.5f, 1f, u) * sm(0.3f, 1f, abs(v)))
-            s.rough = 0.75f; s.spec = 0.35f; s.sss = 0.7f
+        val mint = 0x7FDCC0
+        val skin = Mat { s, x, y, _, _, _ ->
+            s.set(0xFFCDB4)
+            val f = vn(x * 140f, y * 12f, 81)
+            s.mul(0.95f + 0.07f * f); s.bump = 0.0003f * f
+            s.rough = 0.5f; s.spec = 0.45f; s.sss = 0.85f
         }
-        val root = Mat { s, x, y, u, _, _ ->
-            s.set(0x6A5438); val r = ridge(x * 20f, y * 60f, 47)
-            s.mul(0.7f + 0.4f * r); s.bump = 0.003f * r
-            s.rough = 0.8f; s.spec = 0.25f; s.sss = 0.2f
+        val dress = Mat { s, x, y, u, v, w ->
+            s.set(0xF2A5C0)
+            s.mul(0.88f + 0.18f * fbm(x * 50f, y * 50f, 82))
+            val weave = sin(x * 700f) * sin(y * 700f) * 0.5f + 0.5f
+            s.mul(0.96f + 0.06f * weave)
+            // tiny cream polka dots
+            val c = worley(x, y, 70f, 83)
+            if (c[0] < 0.17f) s.mix(0xFFF2E6, (1f - c[0] / 0.17f) * 1.6f)
+            s.bump = 0.0035f * fbm(x * 10f, y * 24f, 84)
+            s.rough = 0.62f; s.spec = 0.45f; s.sss = 0.25f
         }
-        val shelf = Mat { s, x, y, u, v, _ ->
-            // bracket fungus on the shoulders
-            s.set(0xB06A3A); val band = sin(u * 40f + fbm(x * 30f, y * 30f, 48) * 4f) * 0.5f + 0.5f
-            s.mix(0xE8C890, band * 0.5f * u); s.bump = 0.0015f * band
-            s.rough = 0.6f; s.spec = 0.4f; s.sss = 0.4f
+        val skirt = Mat { s, x, y, u, v, w ->
+            dress.eval(s, x, y, u, v, w)
+            val pleat = sin(v * 15f)
+            s.bump += 0.0012f * pleat * u; s.mul(0.95f + 0.07f * pleat * u)
         }
-        val nodule = emissive(lime, 0.9f, 0xF6FFD0)
-        val p = body(Slots(stem, stem, null, root, root, root, root, root))
-        p[UARM] += ell(-0.01f, 0.0f, 0.06f, 0.024f, 0.02f, shelf, rot = -0.15f)
-        p[UARM] += ell(-0.016f, 0.026f, 0.045f, 0.018f, 0.015f, shelf, rot = -0.1f)
-        p[TORSO] += ell(0.06f, -0.17f, 0.011f, 0.011f, 0.072f, nodule)
-        p[TORSO] += ell(0.035f, -0.235f, 0.008f, 0.008f, 0.085f, nodule)
-        p[TORSO] += ell(0.07f, -0.11f, 0.007f, 0.007f, 0.06f, nodule)
-        p[THIGH] += ell(0.03f, 0.1f, 0.007f, 0.007f, 0.04f, nodule)
-        p[FARM] += cap(0.0f, 0.165f, -0.012f, 0.2f, 0.007f, 0.003f, 0.0f, root)
-        p[SHIN] += cap(0.07f, 0.23f, 0.11f, 0.242f, 0.008f, 0.003f, 0.02f, root)
-        p[SHIN] += cap(-0.04f, 0.228f, -0.07f, 0.243f, 0.008f, 0.003f, 0.02f, root)
-        // head: shadowed face bulb, glowing eyes, gills and a broad cap
-        val cap = Mat { s, x, y, u, v, w ->
-            s.set(0x2E7A63); s.mix(0x5FB89A, (1f - u) * 0.45f * w)
-            val c = worley(x, y, 34f, 49)
-            val scale = sm(0.0f, 0.12f, c[1] - c[0])
-            s.mul(0.78f + 0.25f * scale); s.bump = 0.0016f * scale + 0.0008f * fbm(x * 90f, y * 90f, 50)
-            if (c[2] > 0.72f && c[0] < 0.2f) { val k = 1f - c[0] / 0.2f; s.mix(lime, k); s.emit(lime, k * 0.95f) }
-            s.mul(1f - 0.35f * sm(0.75f, 1f, u))
-            s.rough = 0.42f; s.spec = 0.6f; s.sss = 0.5f
+        val frill = Mat { s, x, y, _, _, _ ->
+            s.set(0xFFF1E4); val l = 0.5f + 0.5f * sin(x * 420f)
+            s.mul(0.82f + 0.2f * l); s.bump = 0.0009f * l
+            s.rough = 0.55f; s.spec = 0.45f; s.sss = 0.8f
         }
-        val gills = Mat { s, x, _, _, _, _ ->
-            s.set(0xBDB28C); val l = 0.5f + 0.5f * sin(x * 520f); s.mul(0.55f + 0.5f * l); s.bump = 0.0012f * l
-            s.rough = 0.85f; s.spec = 0.2f; s.sss = 0.5f
+        val ribbon = Mat { s, _, _, u, v, _ ->
+            s.set(mint); s.mul(0.82f + 0.3f * abs(v)); s.mix(0xFFFFFF, max(0f, 0.5f - abs(v - 0.25f)) * 0.5f)
+            s.rough = 0.2f; s.spec = 0.9f; s.sss = 0.3f
         }
-        val faceM = Mat { s, x, y, u, v, w -> stem.eval(s, x, y, u, v, w); s.mul(0.55f + 0.45f * u) }
-        val eye = emissive(0xE8FF9A, 1.2f)
-        p[HEAD] += cap(0f, 0f, 0.004f, -0.04f, 0.036f, 0.04f, 0f, stem)
-        p[HEAD] += ell(0.02f, -0.045f, 0.056f, 0.05f, 0f, faceM)
-        p[HEAD] += ell(0.052f, -0.05f, 0.009f, 0.012f, 0.052f, eye)
-        p[HEAD] += ell(0.022f, -0.05f, 0.008f, 0.011f, 0.05f, eye)
-        p[HEAD] += ell(0f, -0.075f, 0.152f, 0.022f, -0.01f, gills)
-        p[HEAD] += ell(0f, -0.1f, 0.165f, 0.09f, 0.0f, cap, depth = 0.8f, cut = -0.078f)
-        return rig(p, 0x9BEA6C, listOf(
-            Glow(HEAD, 0.02f, -0.13f, 0.17f, lime, 1.3f),
-            Glow(HEAD, 0.037f, -0.05f, 0.05f, 0xE8FF9A, 0.9f),
-            Glow(TORSO, 0.06f, -0.17f, 0.05f, lime, 2.2f),
-        ))
+        val boot = Mat { s, x, y, u, _, _ ->
+            s.set(0xC27C68); s.mul(0.85f + 0.2f * fbm(x * 90f, y * 90f, 85))
+            s.rough = 0.82f; s.spec = 0.3f
+        }
+        val sole = Mat { s, x, y, _, _, _ -> s.set(0x6A4034); s.mul(0.9f + 0.15f * fbm(x * 80f, y * 80f, 86)); s.rough = 0.7f; s.spec = 0.3f }
+        val glowDot = emissive(0xC8FFE8, 0.9f, 0xFFFFFF)
+        val torso = arrayListOf(
+            ell(0f, -0.03f, 0.068f, 0.05f, 0f, dress, depth = 0.9f),
+            cap(0f, -0.05f, 0.004f, -0.15f, 0.05f, 0.06f, 0f, dress),
+            cap(0.004f, -0.14f, 0.01f, -0.222f, 0.06f, 0.07f, 0.004f, dress, depth = 0.9f),
+            cap(0.012f, -0.27f, 0.012f, -0.322f, 0.025f, 0.024f, -0.005f, skin),
+            ell(0.012f, -0.284f, 0.052f, 0.02f, 0.03f, frill),
+            ell(0.058f, -0.2f, 0.008f, 0.008f, 0.062f, glowDot),
+            ell(0.06f, -0.165f, 0.007f, 0.007f, 0.06f, glowDot),
+        )
+        // skirt with a scalloped frill hem, sash and a bow at the back
+        val hem = 0.115f
+        val over = arrayListOf(
+            cap(0.004f, -0.095f, 0.01f, 0.1f, 0.054f, 0.112f, 0f, skirt, depth = 0.55f, cut = hem),
+            cap(-0.062f, -0.082f, 0.066f, -0.086f, 0.013f, 0.013f, 0.05f, ribbon, depth = 0.9f),
+        )
+        for (k in 0 until 7) {
+            val fx = -0.105f + k * 0.035f
+            over += ell(fx, hem - 0.004f, 0.024f, 0.017f, 0.05f, frill, depth = 0.7f)
+        }
+        over += ell(-0.088f, -0.1f, 0.03f, 0.018f, 0.075f, ribbon, rot = -0.7f)
+        over += ell(-0.09f, -0.066f, 0.028f, 0.017f, 0.075f, ribbon, rot = 0.6f)
+        over += cap(-0.072f, -0.08f, -0.1f, -0.01f, 0.009f, 0.006f, 0.07f, ribbon)
+        over += cap(-0.07f, -0.078f, -0.075f, 0.0f, 0.008f, 0.006f, 0.072f, ribbon)
+        over += ell(-0.072f, -0.083f, 0.012f, 0.012f, 0.085f, ribbon)
+        // slender limbs with puff sleeves and round little boots
+        val uarm = arrayListOf(
+            cap(0f, 0f, 0f, UARM_L, 0.026f, 0.022f, 0f, skin),
+            ell(0f, 0.012f, 0.044f, 0.04f, 0.012f, dress),
+            cap(-0.036f, 0.044f, 0.036f, 0.044f, 0.008f, 0.008f, 0.04f, frill),
+        )
+        val farm = arrayListOf(
+            cap(0f, 0f, 0f, 0.122f, 0.022f, 0.019f, 0f, skin),
+            ell(0.004f, 0.146f, 0.02f, 0.026f, 0.004f, skin),
+            cap(0.018f, 0.13f, 0.024f, 0.152f, 0.007f, 0.006f, 0.016f, skin),
+        )
+        val thigh = arrayListOf(cap(0f, 0f, 0f, THIGH_L, 0.04f, 0.031f, 0f, skin))
+        val shin = arrayListOf(
+            cap(0f, 0f, 0f, 0.165f, 0.031f, 0.026f, 0f, skin),
+            cap(-0.008f, 0.16f, 0f, 0.2f, 0.034f, 0.036f, -0.002f, boot),
+            cap(-0.018f, 0.205f, 0.068f, 0.21f, 0.033f, 0.03f, 0.004f, boot),
+            ell(-0.002f, 0.163f, 0.04f, 0.014f, 0.03f, frill),
+            cap(-0.042f, 0.235f, 0.092f, 0.235f, 0.01f, 0.01f, 0.012f, sole),
+        )
+        // head: soft face with big glossy eyes, blush and a smile; gill bangs; a polka-dot cap with a baby mushroom
+        val face = Mat { s, x, y, u, v, w ->
+            skin.eval(s, x, y, u, v, w)
+            // rosy cheeks
+            for ((cx, cy) in arrayOf(0.062f to -0.05f, 0.004f to -0.052f)) {
+                val d = sqrt((x - cx) * (x - cx) + (y - cy) * (y - cy)) / 0.021f
+                if (d < 1f) s.mix(0xF4889E, 0.55f * (1f - d) * (1f - d))
+            }
+            // button nose: a soft highlight with a hint of shade below
+            val nd = sqrt((x - 0.052f) * (x - 0.052f) + (y + 0.054f) * (y + 0.054f)) / 0.006f
+            if (nd < 1f) { s.mix(0xFFF0E6, 0.35f * (1f - nd)); s.bump += 0.0012f * (1f - nd * nd) }
+            // little smile
+            val mdx = x - 0.036f; val my = -0.0385f - 70f * mdx * mdx
+            if (abs(mdx) < 0.008f && abs(y - my) < 0.0017f) { s.set(0xB4466A); s.rough = 0.35f }
+            // thin arched brows
+            for ((bx, bw) in arrayOf(0.047f to 0.017f, 0.008f to 0.013f)) {
+                val dx = x - bx; val by = -0.1f + 45f * dx * dx
+                if (abs(dx) < bw && abs(y - by) < 0.0016f * (1f - abs(dx) / bw * 0.6f)) { s.set(0x9A6458); s.rough = 0.7f }
+            }
+            if (!paintEye(s, x, y, 0.046f, -0.074f, 0.017f, 0.021f)) paintEye(s, x, y, 0.008f, -0.074f, 0.0135f, 0.0205f)
+        }
+        val gill = Mat { s, x, y, u, _, _ ->
+            s.set(0xF2AFC0); s.mix(0xFFE0E8, (1f - u) * 0.4f)
+            val l = 0.5f + 0.5f * sin(x * 380f); s.mul(0.8f + 0.22f * l); s.bump = 0.0008f * l
+            s.rough = 0.5f; s.spec = 0.5f; s.sss = 0.85f
+        }
+        val hair = Mat { s, x, y, u, v, _ ->
+            s.set(0xEFA6B8); val l = 0.5f + 0.5f * sin(v * 22f + u * 3f); s.mul(0.8f + 0.25f * l); s.bump = 0.0007f * l
+            s.rough = 0.35f; s.spec = 0.7f; s.sss = 0.7f
+        }
+        val capM = Mat { s, x, y, u, v, w ->
+            s.set(0x5CC8A2); s.mix(0xB8F4DC, (1f - u) * 0.55f * w); s.mix(0x2E8A70, sm(0.7f, 1f, u) * 0.5f)
+            s.mul(0.94f + 0.08f * fbm(x * 40f, y * 40f, 87))
+            val c = worley(x, y, 30f, 88)
+            if (c[0] < 0.22f) {
+                // raised cream dots; some of them glow softly
+                val k = 1f - c[0] / 0.22f
+                s.mix(0xFFF6E8, sm(0f, 0.35f, k)); s.bump = 0.0012f * sm(0f, 0.5f, k)
+                if (c[2] > 0.6f) s.emit(0xC8FFE8, sm(0.2f, 1f, k) * 0.55f)
+            }
+            s.rough = 0.28f; s.spec = 0.8f; s.sss = 0.45f
+        }
+        val lash = Mat { s, _, _, _, _, _ -> s.set(0x2E1C18); s.rough = 0.6f; s.spec = 0.3f }
+        val head = arrayListOf(
+            cap(0f, 0f, 0.004f, -0.025f, 0.023f, 0.025f, 0f, skin),
+            cap(-0.058f, -0.118f, -0.086f, 0.005f, 0.03f, 0.012f, -0.03f, hair),
+            cap(-0.07f, -0.06f, -0.094f, 0.02f, 0.016f, 0.008f, -0.02f, hair),
+            ell(0.01f, -0.072f, 0.078f, 0.076f, 0f, face),
+            cap(0.061f, -0.084f, 0.072f, -0.094f, 0.0028f, 0.0018f, 0.072f, lash),
+            cap(0.063f, -0.079f, 0.076f, -0.083f, 0.0028f, 0.0018f, 0.072f, lash),
+            cap(-0.004f, -0.086f, -0.012f, -0.095f, 0.0025f, 0.0016f, 0.072f, lash),
+            ell(0.005f, -0.124f, 0.13f, 0.017f, -0.004f, gill),
+            ell(0.012f, -0.13f, 0.08f, 0.026f, 0.044f, gill),
+        )
+        for (k in 0 until 5) head += ell(-0.04f + k * 0.026f, -0.116f + abs(k - 2f) * -0.002f, 0.019f, 0.014f, 0.05f, gill)
+        head += ell(0.0f, -0.148f, 0.138f, 0.09f, 0f, capM, rot = -0.1f, depth = 0.75f, cut = -0.124f)
+        head += cap(-0.064f, -0.21f, -0.07f, -0.238f, 0.0075f, 0.0065f, 0.02f, skin)
+        head += ell(-0.071f, -0.241f, 0.022f, 0.015f, 0.024f, capM, cut = -0.237f)
+        val parts = arrayOf(torso, head, uarm, farm, thigh, shin, over)
+        return rig(parts, 0xB8F0D8, listOf(
+            Glow(HEAD, 0.0f, -0.17f, 0.16f, 0xA8FFD8, 1.2f),
+            Glow(TORSO, 0.059f, -0.183f, 0.04f, 0xC8FFE8, 2.2f),
+        ), style = 1)
     }
 
     // ------------------------------------------------------------------ Liana: woodland dryad
