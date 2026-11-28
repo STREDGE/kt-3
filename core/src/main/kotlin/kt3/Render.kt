@@ -408,18 +408,47 @@ class Renderer {
     }
 
     // ------------------------------------------------------------------ static tiles
+    /** Bake the detailed rock layer on a background thread (the app turns this on; tests bake inline). */
+    var asyncBake = false
+    private var staticFull = false
+    @Volatile private var bakedPx: IntArray? = null
+    @Volatile private var bakedFor: Level? = null
+    @Volatile private var bakedPpt = 0
+    private var bakingFor: Level? = null
+    private var bakingPpt = 0
+
     private fun ensureStatic(g: Gfx, level: Level) {
-        if (staticImg != null && staticLevel === level && staticScale == scale) return
+        val ppt = scale.toInt().coerceIn(16, 96)
+        if (staticImg != null && staticLevel === level && staticScale == scale && staticFull) return
+        if (!asyncBake) { buildStatic(g, level, TileBaker.bake(level, ppt), ppt); return }
+        val px = bakedPx
+        if (px != null && bakedFor === level && bakedPpt == ppt) { bakedPx = null; buildStatic(g, level, px, ppt); return }
+        if (staticImg == null || staticLevel !== level || staticScale != scale) {
+            // a quick painted stand-in for the moment the detailed rock is still being baked
+            val iw = (Level.W * scale).toInt().coerceAtLeast(1); val ih = (Level.H * scale).toInt().coerceAtLeast(1)
+            val img = g.createImage(iw, ih); val ig = g.imageGfx(img)
+            ig.save(); ig.scale(scale, scale); paintStatic(ig, level, textured = false); ig.restore()
+            staticImg = img; staticLevel = level; staticScale = scale; staticFull = false
+        }
+        if (bakingFor !== level || bakingPpt != ppt) {
+            bakingFor = level; bakingPpt = ppt
+            Thread {
+                val out = TileBaker.bake(level, ppt)
+                bakedPpt = ppt; bakedFor = level; bakedPx = out
+            }.apply { isDaemon = true; start() }
+        }
+    }
+
+    private fun buildStatic(g: Gfx, level: Level, pixels: IntArray, ppt: Int) {
         val iw = (Level.W * scale).toInt().coerceAtLeast(1); val ih = (Level.H * scale).toInt().coerceAtLeast(1)
         val img = g.createImage(iw, ih)
         val ig = g.imageGfx(img)
-        val ppt = scale.toInt().coerceIn(16, 48)
-        val baked = g.imageFromPixels(Level.W * ppt, Level.H * ppt, TileBaker.bake(level, ppt))
+        val baked = g.imageFromPixels(Level.W * ppt, Level.H * ppt, pixels)
         ig.drawImage(baked, 0f, 0f, iw.toFloat(), ih.toFloat())
         ig.save(); ig.scale(scale, scale)
         paintStatic(ig, level, textured = true)
         ig.restore()
-        staticImg = img; staticLevel = level; staticScale = scale
+        staticImg = img; staticLevel = level; staticScale = scale; staticFull = true
     }
 
     private fun isSolidish(t: Int) = t == T.SOLID || t == T.CONV_L || t == T.CONV_R
@@ -539,7 +568,7 @@ class Renderer {
             if (!solid(cx, cy) || solid(cx, cy + 1)) continue
             val x = cx.toFloat(); val y = cy + 1f
             val n = hash(cx, cy, 77)
-            if ((world == 0 || world == 3) && n > 0.55f) {
+            if ((world == 0 || world == 3) && n > 0.55f && !textured) {
                 val len = 0.25f + 0.6f * hash(cx, cy, 78)
                 val vx = x + 0.2f + 0.6f * hash(cx, cy, 79)
                 g.line(vx, y, vx + 0.06f, y + len * 0.5f, 0.04f, Col.darken(th.top, 0.25f))
@@ -570,7 +599,7 @@ class Renderer {
                     if (dn > 0.35f) {
                         val mx = x + 0.1f + 0.5f * hash(cx, cy, 125); val mw = 0.25f + 0.35f * hash(cx, cy, 126)
                         g.fillOval(mx, y - 0.04f, mw, 0.1f, Fill.solid(Col.argb(210, 38, 74, 52)))
-                        for (k in 0 until 5) {
+                        if (!textured) for (k in 0 until 5) {
                             val bx = mx + mw * hash(cx, cy, 130 + k); val bh = 0.05f + 0.1f * hash(cx, cy, 140 + k)
                             g.line(bx, y, bx + (hash(cx, cy, 150 + k) - 0.5f) * 0.06f, y - bh, 0.018f, Col.argb(220, 70, 120, 80))
                         }
@@ -598,8 +627,8 @@ class Renderer {
                     g.fillRect(x + 0.06f, y + 0.03f, 0.88f, 0.025f, Fill.solid(Col.argb(230, 150, 240, 255)))
                     g.fillRect(x, y - 0.12f, 1f, 0.2f, Fill.linear(x, y - 0.12f, Col.argb(0, 80, 220, 255), x, y + 0.04f, Col.argb(70, 80, 220, 255)))
                 }
-                3 -> {
-                    // dense grass with the odd flower
+                3 -> if (!textured) {
+                    // dense grass with the odd flower (animated in Flora when textured)
                     for (k in 0 until 9) {
                         val bx = x + (k + hash(cx, cy, 180 + k)) / 9f; val bh = 0.07f + 0.14f * hash(cx, cy, 190 + k)
                         val gc = Col.mix(Col.rgb(0x2E6A34), Col.rgb(0x7AB84A), hash(cx, cy, 200 + k))
@@ -625,11 +654,13 @@ class Renderer {
             val x = cx.toFloat(); val y = cy.toFloat()
             when (level.tile(cx, cy)) {
                 T.ONEWAY -> {
-                    g.fillRoundRect(x - 0.02f, y, 1.04f, 0.26f, 0.08f, Fill.linear(x, y, Col.rgb(0xB0864E), x, y + 0.26f, Col.rgb(0x6A4A26)))
-                    g.line(x, y + 0.05f, x + 1, y + 0.05f, 0.03f, Col.rgb(0xE0B878))
-                    g.line(x + 0.5f, y + 0.26f, x + 0.5f, y + 0.5f, 0.06f, Col.alpha(Col.rgb(0x4A3218), 0.8f))
-                    g.fillOval(x + 0.1f, y + 0.09f, 0.08f, 0.08f, Fill.solid(Col.rgb(0x3A2410)))
-                    g.fillOval(x + 0.82f, y + 0.09f, 0.08f, 0.08f, Fill.solid(Col.rgb(0x3A2410)))
+                    // iron bracket holding the plank, its shadow, then the textured plank itself
+                    g.fillRect(x + 0.08f, y + 0.27f, 0.9f, 0.08f, Fill.linear(x, y + 0.27f, Col.argb(90, 0, 0, 0), x, y + 0.35f, Col.argb(0, 0, 0, 0)))
+                    g.line(x + 0.5f, y + 0.24f, x + 0.5f, y + 0.46f, 0.05f, Col.rgb(0x2A2C32))
+                    g.line(x + 0.5f, y + 0.46f, x + 0.36f, y + 0.26f, 0.035f, Col.rgb(0x3A3C44))
+                    val v = (hash(cx, cy, 401) * 3).toInt()
+                    val img = plankImgs[v] ?: g.imageFromPixels(160, 40, TileBaker.plankPixels(160, 40, v + level.index * 3)).also { plankImgs[v] = it }
+                    g.drawImage(img, x - 0.02f, y, 1.04f, 0.26f)
                 }
                 T.SPIKE -> for (k in 0 until 3) {
                     val sx = x + 0.05f + k * 0.3f
@@ -674,6 +705,18 @@ class Renderer {
         beginWorld(g)
         focusX = ((sim.px[0] + sim.px[1]) / 2f / Level.W).coerceIn(0f, 1f)
         focusY = ((sim.py[0] + sim.py[1]) / 2f / Level.H).coerceIn(0f, 1f)
+        // living layer: light shafts, drips, swaying plants
+        val fl = flora.takeIf { it?.level === level } ?: Flora(level).also { flora = it }
+        fl.drawBack(g, time, th)
+        for (d in fl.landed) {
+            if (d[2] > 0f) { ripple(d[0], d[1].toInt(), time, 0.25f); particles.droplets(d[0], d[1], 3, 1.6f, Col.argb(220, 200, 230, 255)) }
+            else particles.droplets(d[0], d[1], 4, 1.8f, Col.argb(200, 190, 215, 240))
+        }
+        for (p in 0..1) {
+            val dead = sim.phase == Sim.DEAD && sim.deadWho == p
+            plantX[p] = if (dead) Float.NaN else ipx(sim, p) + Phys.PW / 2; plantY[p] = ipy(sim, p) + Phys.PH
+        }
+        fl.draw(g, time, plantX, plantY)
         drawDynamicTiles(g, sim, time)
         drawObjects(g, sim, time)
         drawExitsGlow(g, sim, time)
@@ -737,7 +780,7 @@ class Renderer {
         for (t in lv.teleports) light(t.x + 0.5f, t.y + 0.6f, 1.6f)
         lv.fans.forEachIndexed { i, f -> if (sim.active(f)) light(f.x + 0.5f, f.y + 0.5f, 1.4f) }
         lv.receivers.forEachIndexed { i, o -> if (sim.recvHit[i]) light(o.x + 0.5f, o.y + 0.5f, 2f) }
-        val amb = when (lv.world) { 1 -> 92; 2 -> 100; else -> 108 }
+        val amb = when (lv.world) { 1 -> 70; 2 -> 78; else -> 82 }
         g.darkness(-2f, -2f, Level.W + 4f, Level.H + 4f, Col.argb(amb, 4, 5, 18), lightBuf, n)
         scatter(g, sim, time)
     }
@@ -1458,6 +1501,12 @@ class Renderer {
         }
     }
 
+    /** The animated plants, drips and light shafts of the current level. */
+    var flora: Flora? = null
+        private set
+    private val plantX = FloatArray(2); private val plantY = FloatArray(2)
+
+    private val plankImgs = arrayOfNulls<GImage>(3)
     private val charImgs = arrayOfNulls<GImage>(512)
     private val charBaked = arrayOfNulls<Baked>(512)
     private val tmpPose = FloatArray(CharArt.POSE)

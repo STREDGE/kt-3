@@ -47,12 +47,13 @@ object Sfx {
     const val LASER_ON = 24
     const val FAN = 25         // loop
     const val DRONE = 26       // loop
-    const val COUNT = 27
+    const val DRIP = 27
+    const val COUNT = 28
 
     fun isLoop(id: Int) = id == LASER_HUM || id == FAN || id == DRONE
 
     /** Bumped whenever the synthesis changes so cached WAVs are regenerated. */
-    const val VERSION = 3
+    const val VERSION = 4
     const val RATE = 44100
 
     fun forEvent(ev: Int): Int = when (ev) {
@@ -399,6 +400,12 @@ object Sfx {
                 it[i] = lp.p(saw) * 0.5f * (0.8f + 0.2f * sin(2f * PI.toFloat() * 30f * t)) + nz.p(r.nextFloat() * 2f - 1f) * 0.25f
             }
         }.let { loopify(finish(it, 0.45f, 0f), idx(0.15f)) }
+        DRIP -> buf(1.2f).also {
+            // a water drop hitting a puddle: a tiny tick and a rising "plink" in a big cave
+            burst(it, 0f, 0.004f, HP, 3000f, 0.7f, 800f, 0.3f, 56)
+            bubble(it, 0.002f, 1500f, 0.6f, rise = 0.9f)
+            bubble(it, 0.05f, 1050f, 0.2f, rise = 0.7f)
+        }.let { finish(it, 0.4f, 0.55f, 1f) }
         else -> buf(0.05f)
     }
 

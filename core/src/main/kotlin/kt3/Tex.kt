@@ -77,6 +77,20 @@ class Material(val size: Int) {
     val glow = FloatArray(size * size)
 
     fun at(x: Int, y: Int) = color[Math.floorMod(y, size) * size + Math.floorMod(x, size)]
+
+    /** Bilinear sample at fractional texel coordinates (smooth when magnified or slightly minified). */
+    fun sample(x: Float, y: Float): Int {
+        val x0 = floor(x).toInt(); val y0 = floor(y).toInt(); val tx = x - x0; val ty = y - y0
+        val xa = Math.floorMod(x0, size); val xb = if (xa + 1 == size) 0 else xa + 1
+        val ya = Math.floorMod(y0, size) * size; val yb = if (ya + size == size * size) 0 else ya + size
+        val a = color[ya + xa]; val b = color[ya + xb]; val c = color[yb + xa]; val d = color[yb + xb]
+        val w00 = (1f - tx) * (1f - ty); val w10 = tx * (1f - ty); val w01 = (1f - tx) * ty; val w11 = tx * ty
+        val r = (((a shr 16) and 255) * w00 + ((b shr 16) and 255) * w10 + ((c shr 16) and 255) * w01 + ((d shr 16) and 255) * w11).toInt()
+        val g = (((a shr 8) and 255) * w00 + ((b shr 8) and 255) * w10 + ((c shr 8) and 255) * w01 + ((d shr 8) and 255) * w11).toInt()
+        val bl = ((a and 255) * w00 + (b and 255) * w10 + (c and 255) * w01 + (d and 255) * w11).toInt()
+        return (255 shl 24) or (r.coerceIn(0, 255) shl 16) or (g.coerceIn(0, 255) shl 8) or bl.coerceIn(0, 255)
+    }
+    fun glowSample(x: Float, y: Float): Float = glowAt(floor(x + 0.5f).toInt(), floor(y + 0.5f).toInt())
     fun glowAt(x: Int, y: Int) = glow[Math.floorMod(y, size) * size + Math.floorMod(x, size)]
 }
 
@@ -85,8 +99,10 @@ object Materials {
     private fun ss(e0: Float, e1: Float, x: Float): Float { val t = ((x - e0) / (e1 - e0)).coerceIn(0f, 1f); return t * t * (3 - 2 * t) }
 
     /** Bakes lambert + specular lighting from the height map into the colour. */
-    private fun light(m: Material, albedo: IntArray, strength: Float, spec: Float = 0f, shininess: Float = 24f) {
+    private fun light(m: Material, albedo: IntArray, strength: Float, spec: Float = 0f, shininess: Float = 24f, specMap: FloatArray? = null, cavity: Float = 0f) {
         val n = m.size
+        // cavity occlusion: darker where the surface sits below its blurred surroundings
+        val blur = if (cavity > 0f) boxBlur(m.height, n, max(2, n / 64)) else null
         // light from the upper left, slightly in front
         val lx = -0.45f; val ly = -0.62f; val lz = 0.64f
         for (y in 0 until n) for (x in 0 until n) {
@@ -97,19 +113,110 @@ object Materials {
             val len = sqrt(nx * nx + ny * ny + nz * nz); nx /= len; ny /= len; nz /= len
             val lam = max(0f, nx * lx + ny * ly + nz * lz)
             var s = 0.42f + 0.78f * lam
+            if (blur != null) s *= (1f - ((blur[i] - m.height[i]) * cavity).coerceIn(0f, 0.6f))
             val c = albedo[i]
             var r = Col.r(c) * s; var g = Col.g(c) * s; var b = Col.b(c) * s
-            if (spec > 0f) {
+            val spk = if (specMap != null) spec * specMap[i] else spec
+            if (spk > 0f) {
                 // Blinn half-vector with the viewer straight ahead
                 val hx = lx; val hy = ly; val hz = lz + 1f
                 val hlen = sqrt(hx * hx + hy * hy + hz * hz)
-                val sp = max(0f, (nx * hx + ny * hy + nz * hz) / hlen).pow(shininess) * spec * 255f
+                val sp = max(0f, (nx * hx + ny * hy + nz * hz) / hlen).pow(shininess) * spk * 255f
                 r += sp; g += sp; b += sp
             }
             val gl = m.glow[i]
             if (gl > 0f) { r = r + (Col.r(c) * 1.3f - r) * gl; g = g + (Col.g(c) * 1.3f - g) * gl; b = b + (Col.b(c) * 1.3f - b) * gl }
             m.color[i] = Col.argb(255, r.toInt(), g.toInt(), b.toInt())
         }
+    }
+
+    private fun boxBlur(src: FloatArray, n: Int, r: Int): FloatArray {
+        val tmp = FloatArray(n * n); val out = FloatArray(n * n); val k = 1f / (2 * r + 1)
+        for (y in 0 until n) { var acc = 0f; for (d in -r..r) acc += src[y * n + Math.floorMod(d, n)]
+            for (x in 0 until n) { tmp[y * n + x] = acc * k; acc += src[y * n + Math.floorMod(x + r + 1, n)] - src[y * n + Math.floorMod(x - r, n)] } }
+        for (x in 0 until n) { var acc = 0f; for (d in -r..r) acc += tmp[Math.floorMod(d, n) * n + x]
+            for (y in 0 until n) { out[y * n + x] = acc * k; acc += tmp[Math.floorMod(y + r + 1, n) * n + x] - tmp[Math.floorMod(y - r, n) * n + x] } }
+        return out
+    }
+
+    /**
+     * Natural cave rock: large masses split by irregular joints, sedimentary
+     * layers with small ledges, fractures, pores, grit and mineral flecks,
+     * iron stains and damp streaks running down, moss or volcanic glass by world.
+     */
+    private fun naturalRock(m: Material, alb: IntArray, n: Int, world: Int, wall: Boolean): FloatArray {
+        val base = Pal.THEMES[world].stone
+        val sd = world * 100 + (if (wall) 50 else 0)
+        val w = FloatArray(3); val w2 = FloatArray(3)
+        val specMap = FloatArray(n * n)
+        val PI2 = 6.2831855f
+        for (y in 0 until n) for (x in 0 until n) {
+            val u = x / n.toFloat(); val v = y / n.toFloat(); val i = y * n + x
+            val wu = u + 0.05f * (Noise.fbm(u, v, 3, 3, sd + 1) - 0.5f)
+            val wv = v + 0.05f * (Noise.fbm(u, v, 3, 3, sd + 2) - 0.5f)
+            Noise.worley(wu, wv, if (wall) 3 else 4, sd + 3, w)
+            // joints only show in places (real fractures are intermittent), never on the far wall
+            val jmask = if (wall) 0f else ss(0.5f, 0.62f, Noise.fbm(wu, wv, 6, 3, sd + 18))
+            val joint = 1f - (1f - ss(0f, 0.022f, w[1] - w[0])) * jmask
+            val mid = Noise.fbm(u, v, 8, 4, sd + 7)
+            val grit = Noise.fbm(u, v, 48, 2, sd + 6)
+            val layerP = wv * (if (wall) 6f else 9f) + 0.7f * Noise.fbm(wu, wv, 2, 3, sd + 4)
+            val lf = layerP - floor(layerP)
+            val layerMask = ss(0.42f, 0.6f, Noise.fbm(u, v, 4, 3, sd + 5))
+            val groove = if (wall) 0f else (1f - ss(0f, 0.05f, lf)) * layerMask
+            val band = 0.5f + 0.5f * kotlin.math.sin(layerP * PI2)
+            val crack = Noise.ridged(wu, wv, 5, 3, sd + 8)
+            Noise.worley(u, v, 56, sd + 9, w2)
+            val pit = (1f - ss(0.03f, 0.1f, w2[0])) * ss(0.6f, 0.72f, mid) * 0.7f
+            // height
+            var h = (1f - w[0] * 0.6f) * 0.3f + mid * 0.36f + grit * 0.1f + (if (wall) 0f else ss(0f, 0.12f, lf) * 0.1f + band * 0.06f)
+            h -= (1f - joint) * 0.32f + groove * 0.1f + pit * 0.12f
+            if (crack > 0.88f) h -= (crack - 0.88f) * (if (wall) 1.2f else 2.6f)
+            m.height[i] = h
+            // colour
+            var c = mix(Col.darken(base, 0.32f), Col.lighten(base, 0.16f), mid * 0.65f + grit * 0.35f)
+            c = mix(c, if (w[2] > 0.5f) Col.lighten(base, 0.1f) else Col.darken(base, 0.12f), abs(w[2] - 0.5f) * 0.5f)
+            c = mix(c, Col.lighten(c, 0.16f), band * (if (wall) 0.15f else 0.45f))
+            // broad colour blotches: warmer ochre and cooler grey areas, like real rock
+            val blot = Noise.fbm(u, v, 2, 3, sd + 19)
+            c = mix(c, mix(base, Col.rgb(0x8A7458), 0.45f), ss(0.55f, 0.75f, blot) * 0.35f)
+            c = mix(c, mix(base, Col.rgb(0x48566A), 0.5f), ss(0.45f, 0.25f, blot) * 0.3f)
+            c = mix(Col.darken(base, 0.6f), c, 0.4f + 0.6f * joint)
+            c = mix(c, Col.darken(c, 0.5f), groove * 0.6f + pit * 0.5f)
+            if (crack > 0.88f) c = Col.darken(c, ((crack - 0.88f) * 5f).coerceAtMost(0.7f))
+            // stains and damp streaks running down from joints
+            val streak = ss(0.62f, 0.86f, Noise.value(u * 24f, 0.5f, 24, sd + 10)) * ss(0.3f, 0.75f, Noise.fbm(u, v, 3, 3, sd + 11))
+            var spec = 0.15f + streak * 0.6f
+            when (world) {
+                0 -> {
+                    c = mix(c, Col.rgb(0x5A4A3A), ss(0.62f, 0.8f, Noise.fbm(u, v, 5, 3, sd + 12)) * 0.35f)   // iron oxide
+                    c = mix(c, Col.darken(c, 0.35f), streak * 0.6f)
+                    c = mix(c, Col.rgb(0x2E4A5E), ss(0.6f, 0.78f, Noise.fbm(u, v, 3, 3, sd + 13)) * 0.25f)    // damp blue-grey
+                }
+                3 -> {
+                    // moss in the joints and over the upper faces of the rock masses
+                    val moss = ss(0.5f, 0.68f, Noise.fbm(u, v, 6, 4, sd + 14)) * (0.35f + 0.65f * (1f - joint) + 0.4f * ss(0.6f, 0.2f, w[0]))
+                    val mc = mix(Col.rgb(0x2C4A2E), Col.rgb(0x6A9A4A), grit * 0.6f + mid * 0.4f)
+                    c = mix(c, mc, moss.coerceIn(0f, 1f) * 0.75f)
+                    h += moss * 0.05f * grit; m.height[i] = h
+                    c = mix(c, Col.darken(c, 0.3f), streak * 0.4f)
+                    spec *= 1f - moss.coerceIn(0f, 1f) * 0.8f
+                }
+                4 -> {
+                    // basalt with patches of volcanic glass and violet crystal veins
+                    val glass = ss(0.58f, 0.66f, Noise.fbm(wu, wv, 4, 4, sd + 15))
+                    c = mix(c, Col.rgb(0x120E18), glass * 0.85f); spec = max(spec, glass * 1.4f)
+                    val vein = Noise.ridged(u, v, 3, 4, sd + 16)
+                    if (vein > 0.92f) { val k = ss(0.92f, 0.985f, vein); c = mix(c, Col.rgb(0xA77AFF), k * 0.8f); m.glow[i] = k * 0.55f }
+                }
+            }
+            // mica / quartz flecks
+            if (!wall && hash(x, y, sd + 17) > 0.9965f) { c = Col.lighten(c, 0.55f); spec = 1.5f }
+            if (wall) c = mix(Col.darken(c, 0.22f), Col.darken(base, 0.4f), 0.22f)
+            specMap[i] = spec
+            alb[i] = c
+        }
+        return specMap
     }
 
     private val cache = HashMap<String, Material>()
@@ -124,36 +231,11 @@ object Materials {
         val w = FloatArray(3)
         val th = { k: Int -> Pal.THEMES[k] }
         when (name) {
-            "rock0", "rock3", "wall0", "wall3" -> {
+            "rock0", "rock3", "rock4", "wall0", "wall3", "wall4" -> {
                 val world = name.last() - '0'
                 val wall = name.startsWith("wall")
-                val base = th(world).stone
-                for (y in 0 until n) for (x in 0 until n) {
-                    val u = x / n.toFloat(); val v = y / n.toFloat(); val i = y * n + x
-                    Noise.worley(u, v, if (wall) 5 else 7, 11 + world, w)
-                    val edge = w[1] - w[0]
-                    val cob = ss(0.02f, 0.16f, edge)
-                    val f = Noise.fbm(u, v, 8, 5, 3 + world)
-                    val crack = Noise.ridged(u, v, 4, 3, 7 + world)
-                    var hgt = cob * (0.55f + 0.45f * w[0].let { 1f - it }) * 0.7f + f * 0.3f
-                    if (crack > 0.9f) hgt -= (crack - 0.9f) * 3f
-                    m.height[i] = hgt
-                    var c = mix(Col.darken(base, 0.25f), Col.lighten(base, 0.18f), f)
-                    c = mix(c, Col.lighten(base, 0.1f), (w[2] - 0.5f).coerceAtLeast(0f))
-                    c = mix(Col.darken(base, 0.7f), c, 0.3f + 0.7f * cob)
-                    if (crack > 0.9f) c = Col.darken(c, ((crack - 0.9f) * 6f).coerceAtMost(0.6f))
-                    if (world == 3) {
-                        // moss growing in the gaps and on top of stones
-                        val moss = ss(0.55f, 0.7f, Noise.fbm(u, v, 4, 4, 41)) * (0.4f + 0.6f * (1f - cob))
-                        c = mix(c, mix(Col.rgb(0x3A6A3A), Col.rgb(0x7AA84A), f), moss * 0.8f)
-                    } else {
-                        val wet = ss(0.6f, 0.75f, Noise.fbm(u, v, 3, 3, 51))
-                        c = mix(c, Col.rgb(0x2A4A6A), wet * 0.25f)
-                    }
-                    if (wall) c = Col.darken(c, 0.35f)
-                    alb[i] = c
-                }
-                light(m, alb, if (wall) 4f else 7f, if (world == 0) 0.12f else 0.05f)
+                val spec = naturalRock(m, alb, n, world, wall)
+                light(m, alb, if (wall) 5f else 12f, if (world == 4) 0.5f else 0.25f, if (world == 4) 60f else 30f, spec, cavity = if (wall) 3f else 5f)
             }
             "rock1", "wall1" -> {
                 // forge: soot-covered bricks with glowing lava cracks
@@ -215,23 +297,6 @@ object Materials {
                     alb[i] = c
                 }
                 light(m, alb, if (wall) 3f else 5f, 0.35f, 40f)
-            }
-            "rock4", "wall4" -> {
-                // obsidian with violet veins and glossy highlights
-                val wall = name.startsWith("wall")
-                for (y in 0 until n) for (x in 0 until n) {
-                    val u = x / n.toFloat(); val v = y / n.toFloat(); val i = y * n + x
-                    Noise.worley(u, v, 4, 61, w)
-                    val facet = w[0]
-                    val f = Noise.fbm(u, v, 6, 4, 63)
-                    val vein = Noise.ridged(u, v, 3, 4, 65)
-                    m.height[i] = (1f - facet) * 0.6f + f * 0.25f
-                    var c = mix(Col.rgb(0x15111E), Col.rgb(0x3A3048), f * 0.8f + w[2] * 0.2f)
-                    if (vein > 0.9f) { val k = ss(0.9f, 0.98f, vein); c = mix(c, Col.rgb(0xA070FF), k * 0.8f); m.glow[i] = k * 0.6f }
-                    if (wall) c = Col.darken(c, 0.4f)
-                    alb[i] = c
-                }
-                light(m, alb, if (wall) 3f else 6f, 0.55f, 60f)
             }
             "wood" -> {
                 // crate planks: grain, knots, nails and worn edges
@@ -298,90 +363,198 @@ object TileBaker {
         val W = Level.W * ppt; val H = Level.H * ppt
         val px = IntArray(W * H)
         val world = level.world.coerceIn(0, 4)
-        val rock = Materials.get("rock$world")
-        val wall = Materials.get("wall$world")
+        val th = Pal.THEMES[world]
+        val rock = Materials.get("rock$world", TEX)
+        val wall = Materials.get("wall$world", TEX)
         val tex = rock.size
-        var ar = 0L; var ag = 0L; var ab = 0L
-        for (c in wall.color) { ar += Col.r(c); ag += Col.g(c); ab += Col.b(c) }
-        val cnt = wall.color.size
-        val wallAvg = Col.argb(255, (ar / cnt).toInt(), (ag / cnt).toInt(), (ab / cnt).toInt())
-        val texScale = tex / (ppt * 4f) // one texture repeat spans 4 tiles
+        val texScale = tex / (ppt * 5f) // one texture repeat spans 5 tiles
         fun solid(cx: Int, cy: Int) = if (cx < 0 || cy < 0 || cx >= Level.W || cy >= Level.H) true else solidish(level.tiles[cy * Level.W + cx])
-        // depth from open air for occlusion
-        val depth = IntArray(Level.W * Level.H) { 9 }
-        val q = ArrayDeque<Int>()
-        for (i in depth.indices) if (!solidish(level.tiles[i])) { depth[i] = 0; q.add(i) }
-        while (q.isNotEmpty()) {
-            val c = q.removeFirst(); val cx = c % Level.W; val cy = c / Level.W
-            for (d in 0..3) {
-                val nx = cx + intArrayOf(1, -1, 0, 0)[d]; val ny = cy + intArrayOf(0, 0, 1, -1)[d]
-                if (nx !in 0 until Level.W || ny !in 0 until Level.H) continue
-                val n = ny * Level.W + nx
-                if (depth[n] > depth[c] + 1) { depth[n] = depth[c] + 1; q.add(n) }
+        // distance into the rock (for occlusion) and out into the air (for soft shadows on the back wall)
+        fun bfs(seedSolid: Boolean): IntArray {
+            val d = IntArray(Level.W * Level.H) { 9 }
+            val q = ArrayDeque<Int>()
+            for (i in d.indices) if (solidish(level.tiles[i]) == seedSolid) { d[i] = 0; q.add(i) }
+            while (q.isNotEmpty()) {
+                val c = q.removeFirst(); val cx = c % Level.W; val cy = c / Level.W
+                for (k in 0..3) {
+                    val nx = cx + DX[k]; val ny = cy + DY[k]
+                    if (nx !in 0 until Level.W || ny !in 0 until Level.H) continue
+                    val n = ny * Level.W + nx
+                    if (d[n] > d[c] + 1) { d[n] = d[c] + 1; q.add(n) }
+                }
             }
+            return d
         }
-        fun depthAt(fx: Float, fy: Float): Float {
-            // bilinear depth for smooth occlusion
-            val x = fx - 0.5f; val y = fy - 0.5f
-            val x0 = floor(x).toInt(); val y0 = floor(y).toInt(); val tx = x - x0; val ty = y - y0
-            fun d(cx: Int, cy: Int) = if (cx < 0 || cy < 0 || cx >= Level.W || cy >= Level.H) 4f else min(depth[cy * Level.W + cx], 4).toFloat()
-            val a = d(x0, y0); val b = d(x0 + 1, y0); val c = d(x0, y0 + 1); val e = d(x0 + 1, y0 + 1)
-            return a + (b - a) * tx + (c - a) * ty + (a - b - c + e) * tx * ty
+        val depth = bfs(false)
+        val air = bfs(true)
+        fun field(f: IntArray, fx: Float, fy: Float, outside: Float): Float = fieldAt(f, fx, fy, outside)
+        // irregular natural outline: a smooth 1D noise along every rock edge
+        fun edgeNoise(t: Float, line: Int, side: Int): Float =
+            Noise.value(t * 2.3f, (line * 4 + side).toFloat(), 4096, 501) * 0.65f + Noise.value(t * 7.1f, (line * 4 + side).toFloat(), 4096, 502) * 0.35f
+        val fog = Col.mix(th.bgBottom, th.far, 0.5f)
+        // low-frequency variation fields, sampled on a coarse grid and interpolated
+        val GS = 4; val gw = Level.W * GS + 2; val gh = Level.H * GS + 2
+        val bigR = FloatArray(gw * gh); val bigW = FloatArray(gw * gh)
+        for (j in 0 until gh) for (i in 0 until gw) {
+            val wx = i / GS.toFloat(); val wy = j / GS.toFloat()
+            bigR[j * gw + i] = Noise.value(wx * 0.35f, wy * 0.35f, 4096, 504) * 0.6f + Noise.value(wx * 0.9f, wy * 0.9f, 4096, 505) * 0.4f
+            bigW[j * gw + i] = Noise.value(wx * 0.25f, wy * 0.25f, 4096, 506)
+        }
+        fun grid(f: FloatArray, wx: Float, wy: Float): Float {
+            val x = wx * GS; val y = wy * GS; val i = x.toInt(); val j = y.toInt(); val tx = x - i; val ty = y - j
+            val k = j * gw + i
+            return f[k] * (1 - tx) * (1 - ty) + f[k + 1] * tx * (1 - ty) + f[k + gw] * (1 - tx) * ty + f[k + gw + 1] * tx * ty
         }
         val r = 0.24f
-        for (cy in 0 until Level.H) for (cx in 0 until Level.W) {
+        val lightTop = Col.argb(255, 255, 250, 240)
+        // rows of tiles are independent: bake them on all cores
+        java.util.stream.IntStream.range(0, Level.H).parallel().forEach { cy -> for (cx in 0 until Level.W) {
             val isSolid = solid(cx, cy)
             val up = !solid(cx, cy - 1); val dn = !solid(cx, cy + 1); val lf = !solid(cx - 1, cy); val rt = !solid(cx + 1, cy)
+            // neighbours of air tiles for outward bulges (ceilings and walls, never floors)
+            val ceil = !isSolid && solid(cx, cy - 1) && cy > 0
+            val wallL = !isSolid && solid(cx - 1, cy) && cx > 0
+            val wallR = !isSolid && solid(cx + 1, cy) && cx < Level.W - 1
             for (py in 0 until ppt) for (pxl in 0 until ppt) {
                 val gx = cx * ppt + pxl; val gy = cy * ppt + py
                 val fx = (pxl + 0.5f) / ppt; val fy = (py + 0.5f) / ppt
-                val tu = (gx * texScale).toInt(); val tv = (gy * texScale).toInt()
+                val wx = cx + fx; val wy = cy + fy
+                // distance to the free side(s), measured from the displaced outline
+                var ed = 9f; var edUp = 9f; var edDn = 9f; var edL = 9f; var edR = 9f
+                var rockPx = isSolid
                 if (isSolid) {
-                    // rounded outer corners (anti-aliased)
-                    var cover = 1f
-                    fun corner(ccx: Float, ccy: Float) {
-                        val dx = fx - ccx; val dy = fy - ccy
-                        val d = sqrt(dx * dx + dy * dy)
-                        cover = min(cover, ((r - d) * ppt + 0.5f).coerceIn(0f, 1f))
-                    }
-                    if (up && lf && fx < r && fy < r) corner(r, r)
-                    if (up && rt && fx > 1 - r && fy < r) corner(1 - r, r)
-                    if (dn && lf && fx < r && fy > 1 - r) corner(r, 1 - r)
-                    if (dn && rt && fx > 1 - r && fy > 1 - r) corner(1 - r, 1 - r)
-                    if (cover <= 0f) continue
-                    var c = Col.lighten(rock.at(tu, tv), 0.08f)
-                    val glow = rock.glowAt(tu, tv)
-                    // occlusion deeper inside the rock mass
-                    val dep = depthAt(cx + fx, cy + fy)
-                    val occ = ((dep - 1f) / 3f).coerceIn(0f, 1f) * 0.55f * (1f - glow)
-                    c = Col.darken(c, occ)
-                    // bevels along exposed edges
-                    val bw = 0.13f
-                    if (up && fy < bw) c = Col.lighten(c, 0.35f * (1f - fy / bw))
-                    if (lf && fx < bw * 0.7f) c = Col.lighten(c, 0.15f * (1f - fx / (bw * 0.7f)))
-                    if (rt && fx > 1f - bw * 0.7f) c = Col.darken(c, 0.3f * ((fx - (1f - bw * 0.7f)) / (bw * 0.7f)))
-                    if (dn && fy > 1f - bw) c = Col.darken(c, 0.45f * ((fy - (1f - bw)) / bw))
-                    // thin dark outline at exposed borders
-                    val o = 1.2f / ppt
-                    if ((up && fy < o) || (dn && fy > 1 - o) || (lf && fx < o) || (rt && fx > 1 - o)) c = Col.darken(c, 0.5f)
-                    px[gy * W + gx] = Col.withA(c, (255 * cover).toInt())
+                    if (up) { edUp = fy - 0.02f * edgeNoise(wx, cy, 0); ed = min(ed, edUp) }
+                    if (dn) { edDn = (1f - fy) - (0.02f + 0.06f * edgeNoise(wx, cy + 1, 1)); ed = min(ed, edDn) }
+                    if (lf) { edL = fx - (0.015f + 0.06f * edgeNoise(wy, cx, 2)); ed = min(ed, edL) }
+                    if (rt) { edR = (1f - fx) - (0.015f + 0.06f * edgeNoise(wy, cx + 1, 3)); ed = min(ed, edR) }
+                    if (ed < 0f) rockPx = false
                 } else {
-                    // textured back wall: farther away (bigger, calmer, darker) so the rock reads clearly
-                    var c = wall.at((tu * 0.7f).toInt(), (tv * 0.7f).toInt())
-                    c = Col.darken(Col.mix(c, wallAvg, 0.45f), 0.25f)
-                    var sh = 0f
-                    if (solid(cx, cy - 1)) sh = max(sh, 0.55f * (1f - fy / 0.7f).coerceIn(0f, 1f))
-                    if (solid(cx - 1, cy)) sh = max(sh, 0.4f * (1f - fx / 0.55f).coerceIn(0f, 1f))
-                    if (solid(cx + 1, cy)) sh = max(sh, 0.25f * ((fx - 0.6f) / 0.4f).coerceIn(0f, 1f))
-                    // drop shadow cast down-right by rock
-                    if (solid(cx - 1, cy - 1) && fx < 0.2f && fy < 0.25f) sh = max(sh, 0.35f)
-                    c = Col.darken(c, sh)
-                    px[gy * W + gx] = Col.withA(c, 130)
+                    // rock bulging out of ceilings and side walls
+                    if (ceil) { val b = 0.07f * edgeNoise(wx, cy, 1) - 0.03f; if (fy < b) { rockPx = true; edDn = b - fy; ed = min(ed, edDn) } }
+                    if (wallL) { val b = 0.06f * edgeNoise(wy, cx, 3) - 0.025f; if (fx < b) { rockPx = true; edR = b - fx; ed = min(ed, edR) } }
+                    if (wallR) { val b = 0.06f * edgeNoise(wy, cx + 1, 2) - 0.025f; if (1f - fx < b) { rockPx = true; edL = b - (1f - fx); ed = min(ed, edL) } }
                 }
+                var cover = 1f
+                if (rockPx && isSolid) {
+                    // rounded outer corners (anti-aliased)
+                    var ccx = -1f; var ccy = -1f
+                    if (up && lf && fx < r && fy < r) { ccx = r; ccy = r }
+                    else if (up && rt && fx > 1 - r && fy < r) { ccx = 1 - r; ccy = r }
+                    else if (dn && lf && fx < r && fy > 1 - r) { ccx = r; ccy = 1 - r }
+                    else if (dn && rt && fx > 1 - r && fy > 1 - r) { ccx = 1 - r; ccy = 1 - r }
+                    if (ccx >= 0f) { val ddx = fx - ccx; val ddy = fy - ccy; cover = ((r - sqrt(ddx * ddx + ddy * ddy)) * ppt + 0.5f).coerceIn(0f, 1f) }
+                }
+                // anti-aliased outline
+                if (rockPx && ed < 9f) cover = min(cover, (ed * ppt + 0.5f).coerceIn(0f, 1f))
+                // ---- back wall (also behind the anti-aliased rim); only computed where it shows
+                var back = 0
+                if (!rockPx || cover < 1f) {
+                    var c = wall.sample(gx * texScale * 0.6f, gy * texScale * 0.6f)
+                    val big = grid(bigW, wx, wy)
+                    c = if (big > 0.5f) Col.lighten(c, (big - 0.5f) * 0.2f) else Col.darken(c, (0.5f - big) * 0.3f)
+                    c = Col.mix(c, fog, 0.3f)
+                    // light from above fades with depth into the cave
+                    c = Col.mix(c, Col.lighten(c, 0.15f), (1f - wy / Level.H) * 0.4f)
+                    // soft contact occlusion near rock, and a shadow cast down-right
+                    val near = field(air, wx, wy, 0f)
+                    val occ = (1f - (near - 0.5f) / 1.4f).coerceIn(0f, 1f) * 0.5f
+                    val sh = (1f - (field(air, wx - 0.22f, wy - 0.3f, 0f) - 0.5f) / 0.8f).coerceIn(0f, 1f) * 0.35f
+                    c = Col.darken(c, max(occ, sh))
+                    back = Col.withA(c, 175)
+                }
+                if (!rockPx || cover <= 0f) { px[gy * W + gx] = back; continue }
+                // ---- rock face
+                var c = Col.lighten(rock.sample(gx * texScale, gy * texScale), 0.06f)
+                // large-scale variation hides the texture repeat
+                val big = grid(bigR, wx, wy)
+                c = if (big > 0.5f) Col.lighten(c, (big - 0.5f) * 0.25f) else Col.darken(c, (0.5f - big) * 0.35f)
+                val glow = rock.glowSample(gx * texScale, gy * texScale)
+                val dep = field(depth, wx, wy, 4f)
+                c = Col.darken(c, ((dep - 1f) / 3f).coerceIn(0f, 1f) * 0.55f * (1f - glow))
+                // rounded rims catch the light from above; undersides fall into shadow
+                if (edUp < 0.14f) c = Col.mix(c, lightTop, 0.22f * (1f - edUp / 0.14f).let { it * it })
+                if (edUp < 0.07f && world != 2) {
+                    // what settles on top: damp moss in caves, soil in the garden, ash in the forge
+                    val k = (1f - edUp / 0.07f) * (0.4f + 0.6f * Noise.value(wx * 6f, 0.5f, 4096, 503))
+                    val cover2 = when (world) { 0 -> Col.rgb(0x2E5A48); 1 -> Col.rgb(0x2A2420); 3 -> Col.rgb(0x3A6A34); else -> Col.rgb(0x3A2E52) }
+                    c = Col.mix(c, cover2, k * 0.55f)
+                }
+                if (edL < 0.1f) c = Col.lighten(c, 0.1f * (1f - edL / 0.1f))
+                if (edR < 0.12f) c = Col.darken(c, 0.28f * (1f - edR / 0.12f))
+                if (edDn < 0.16f) c = Col.darken(c, 0.45f * (1f - edDn / 0.16f))
+                if (ed < 1.4f / ppt) c = Col.darken(c, 0.3f)
+                val a = (255 * cover).toInt()
+                px[gy * W + gx] = if (a >= 255) c else blend(back, c, cover)
             }
-        }
+        } }
         return px
     }
+
+    private fun fieldAt(f: IntArray, fx: Float, fy: Float, outside: Float): Float {
+        val x = fx - 0.5f; val y = fy - 0.5f
+        val x0 = floor(x).toInt(); val y0 = floor(y).toInt(); val tx = x - x0; val ty = y - y0
+        val a = cell(f, x0, y0, outside); val b = cell(f, x0 + 1, y0, outside); val c = cell(f, x0, y0 + 1, outside); val e = cell(f, x0 + 1, y0 + 1, outside)
+        return a + (b - a) * tx + (c - a) * ty + (a - b - c + e) * tx * ty
+    }
+    private fun cell(f: IntArray, cx: Int, cy: Int, outside: Float): Float =
+        if (cx < 0 || cy < 0 || cx >= Level.W || cy >= Level.H) outside else min(f[cy * Level.W + cx], 4).toFloat()
+
+    private fun blend(under: Int, over: Int, k: Float): Int {
+        val ua = ((under ushr 24) and 255) / 255f
+        val a = k + ua * (1f - k)
+        if (a <= 0f) return 0
+        fun ch(sh: Int): Int { val o = (over shr sh) and 255; val u = (under shr sh) and 255; return ((o * k + u * ua * (1f - k)) / a).toInt().coerceIn(0, 255) }
+        return ((a * 255).toInt() shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
+    }
+
+    /** A weathered wooden plank (one tile long): grain, growth rings, a knot, worn top, nails and bevels. */
+    fun plankPixels(w: Int, h: Int, seed: Int): IntArray {
+        val out = IntArray(w * h)
+        val knotX = 0.25f + 0.5f * hash(seed, 1); val knotY = 0.35f + 0.3f * hash(seed, 2)
+        for (y in 0 until h) for (x in 0 until w) {
+            val fu = (x + 0.5f) / w; val fv = (y + 0.5f) / h
+            // grain flows around the knot
+            val kdx = (fu - knotX) * 4f; val kdy = (fv - knotY) * 1.2f
+            val kd = sqrt(kdx * kdx + kdy * kdy)
+            val warp = 0.25f / (0.3f + kd * 3f)
+            val grain = Noise.fbm(fu * 0.3f + seed * 0.13f, fv * 0.9f, 16, 3, 700 + seed)
+            val rings = 0.5f + 0.5f * kotlin.math.sin((fv * 34f + grain * 9f + warp * 12f))
+            var c = Col.mix(Col.rgb(0x5E3C1E), Col.rgb(0xB0804A), rings * 0.45f + grain * 0.55f)
+            c = Col.mix(c, Col.rgb(0x7A5A3A), Noise.fbm(fu, fv, 4, 3, 710 + seed) * 0.3f)
+            // the knot
+            if (kd < 0.18f) c = Col.mix(c, Col.rgb(0x3A2410), (1f - kd / 0.18f) * 0.85f)
+            // fine fibres and pores
+            c = Col.darken(c, Noise.value(fu * 220f, fv * 14f, 4096, 720 + seed) * 0.18f)
+            // worn, lighter top where feet rub; dark weathered ends
+            if (fv < 0.3f) c = Col.lighten(c, 0.12f * (1f - fv / 0.3f))
+            val endD = min(fu, 1f - fu)
+            if (endD < 0.04f) c = Col.darken(c, 0.4f * (1f - endD / 0.04f))
+            // bevels: light top edge, shadowed underside
+            if (fv < 0.12f) c = Col.lighten(c, 0.25f * (1f - fv / 0.12f))
+            if (fv > 0.78f) c = Col.darken(c, 0.5f * ((fv - 0.78f) / 0.22f))
+            // two nails with a rusty halo
+            for (nx in floatArrayOf(0.09f, 0.91f)) {
+                val ndx = (fu - nx) * w; val ndy = (fv - 0.42f) * h
+                val nd = sqrt(ndx * ndx + ndy * ndy) / (h * 0.11f)
+                if (nd < 2.2f) c = Col.mix(c, Col.rgb(0x5A3418), (1f - nd / 2.2f) * 0.5f)
+                if (nd < 1f) { c = Col.mix(Col.rgb(0x8A8E96), Col.rgb(0x3A3C42), nd); if (nd < 0.45f && ndx < 0f && ndy < 0f) c = Col.rgb(0xD8DCE4) }
+            }
+            // rounded ends (anti-aliased)
+            var a = 1f
+            val rr = h * 0.18f
+            for ((cx0, cy0) in arrayOf(rr to rr, w - rr to rr, rr to h - rr, w - rr to h - rr)) {
+                val px = x + 0.5f; val py = y + 0.5f
+                if ((px < rr && cx0 < w / 2 || px > w - rr && cx0 > w / 2) && (py < rr && cy0 < h / 2 || py > h - rr && cy0 > h / 2)) {
+                    val d = sqrt((px - cx0) * (px - cx0) + (py - cy0) * (py - cy0)); a = min(a, (rr - d + 0.5f).coerceIn(0f, 1f))
+                }
+            }
+            out[y * w + x] = Col.withA(c, (a * 255).toInt())
+        }
+        return out
+    }
+
+    const val TEX = 512
+    private val DX = intArrayOf(1, -1, 0, 0); private val DY = intArrayOf(0, 0, 1, -1)
 
     private val objCache = HashMap<String, IntArray>()
 

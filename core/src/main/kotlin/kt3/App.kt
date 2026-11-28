@@ -97,6 +97,7 @@ class App(val platform: Platform) {
     private var messageT = 0f
 
     init {
+        renderer.asyncBake = true
         platform.music(musicOn)
         platform.setGraphics(gfxQuality)
         platform.setGlow(glowLevel)
@@ -105,7 +106,7 @@ class App(val platform: Platform) {
             // the chosen characters first (they appear on the main menu), then the rest
             for (who in 0..1) { val sk = (platform.prefGet("skin$who")?.toIntOrNull() ?: 0).coerceIn(0, Skins.COUNT - 1); bakeChar(who, sk) }
             for (who in 0..1) for (sk in 0 until Skins.COUNT) bakeChar(who, sk)
-            for (w in 0..4) { Materials.get("rock$w"); Materials.get("wall$w") }
+            for (w in 0..4) { Materials.get("rock$w", TileBaker.TEX); Materials.get("wall$w", TileBaker.TEX) }
             for (n in listOf("wood", "steel", "plate")) TileBaker.objectPixels(n, 96)
         }.apply { isDaemon = true; priority = Thread.MIN_PRIORITY; start() }
         lobbyLevel = unlocked.coerceIn(0, 29)
@@ -170,6 +171,7 @@ class App(val platform: Platform) {
         renderer.alpha = if (paused && session?.mode == Session.LOCAL) 1f else (acc / Phys.DT).coerceIn(0f, 1f)
         handleTaps()
         render(g, ui, d)
+        dripSounds()
         updateLoops(d)
     }
 
@@ -245,6 +247,18 @@ class App(val platform: Platform) {
             if (v > best) { best = v; loopPanT[2] = panAt(sim.droneX(i) + 0.5f) }
         }
         loopTarget[2] = best
+    }
+
+    private fun dripSounds() {
+        val sim = session?.sim ?: return
+        val fl = renderer.flora ?: return
+        if (screen != Screen.GAME || fl.level !== sim.level || fl.landed.isEmpty()) return
+        listener(sim, lis)
+        for (d in fl.landed) {
+            val dist = kotlin.math.sqrt((d[0] - lis[0]) * (d[0] - lis[0]) + (d[1] - lis[1]) * (d[1] - lis[1]))
+            val v = 0.08f + 0.35f * near(dist, 14f)
+            sfx(Sfx.DRIP, v, 0.85f + 0.3f * sndRnd.nextFloat(), panAt(d[0]))
+        }
     }
 
     private fun updateLoops(dt: Float) {
