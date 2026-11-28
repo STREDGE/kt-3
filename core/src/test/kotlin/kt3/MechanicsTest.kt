@@ -366,9 +366,8 @@ class MechanicsTest {
     fun timeLimitAndBlinkingLaser() {
         val l = room(droneRoom.replace("r", ".")) { par = 5 }
         val s = Sim(l, Diff.NIGHTMARE)
-        var cause = -1
-        repeat(60 * 30) { s.step(0, 0); if (s.phase == Sim.DEAD && cause < 0) cause = s.cause }
-        assertEquals(Cause.TIME, cause)
+        repeat(60 * 30) { s.step(0, 0) }
+        assertEquals(Sim.PLAY, s.phase, "no time limit")
         val lz = room(droneRoom.replace("#.P.Q.....r..............A..B..#", "#.P.Q.......................AB5#")) { '5' to laser(2, on = 1f, off = 1f) }
         val b = Sim(lz, Diff.HARD)
         val seen = HashSet<Boolean>()
@@ -425,5 +424,34 @@ class MechanicsTest {
         repeat(40) { sim.step(In.DOWN, 0) }
         assertTrue(sim.py[ION] > 15.9f, "Ion dropped through: y=${sim.py[ION]}")
         assertTrue(sim.py[SPORE] < 14f, "Spore stays on the board")
+    }
+
+    @Test
+    fun floorJetIsDeadlyButJumpable() {
+        val rows = droneRoom.replace("#.P.Q.....r..............A..B..#", "#.P.Q.....j..............A..B..#")
+        val l = room(rows) { 'j' to laser(3, on = 1.2f, off = 1.8f) }
+        // walking into the beam while it is on kills
+        val s1 = Sim(l, Diff.HARD)
+        repeat(5) { s1.step(0, 0) }
+        assertTrue(s1.laserLen[0] > 0f, "jet starts on")
+        s1.px[ION] = 10.14f; s1.py[ION] = 14f // in mid-air right above the emitter
+        var died = -1
+        repeat(10) { s1.step(0, 0); if (s1.phase == Sim.DEAD && died < 0) died = s1.cause }
+        assertEquals(Cause.LASER, died, "the jet beam kills")
+        // waiting for the off phase and jumping over works
+        val s2 = Sim(l, Diff.HARD)
+        var t = 0
+        while (t < 900 && s2.px[ION] < 13f && s2.phase == Sim.PLAY) {
+            val near = s2.px[ION] > 8.6f
+            val beam = s2.laserLen[0] > 0f
+            val inp = when {
+                !near -> In.RIGHT
+                s2.px[ION] < 9.2f && (beam || s2.blinkWarn(l.lasers[0]) > 0f) -> 0      // wait at the jet
+                else -> In.RIGHT or In.JUMP
+            }
+            s2.step(inp, 0); t++
+        }
+        assertEquals(Sim.PLAY, s2.phase, "timed jump over the jet")
+        assertTrue(s2.px[ION] > 12f, "Ion got past: ${s2.px[ION]}")
     }
 }

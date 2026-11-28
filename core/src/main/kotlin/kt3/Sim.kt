@@ -71,12 +71,12 @@ object Diff {
     const val HARD = 1
     const val NIGHTMARE = 2
     val NAMES = arrayOf("Норма", "Сложно", "Кошмар")
-    fun coyote(d: Int) = when (d) { NORMAL -> 6; HARD -> 4; else -> 2 }
+    fun coyote(d: Int) = when (d) { NORMAL -> 6; HARD -> 3; else -> 2 }
     fun buffer(d: Int) = when (d) { NORMAL -> 7; HARD -> 5; else -> 3 }
-    fun crumble(d: Int) = when (d) { NORMAL -> 32; HARD -> 26; else -> 20 }
-    fun droneSpeed(d: Int) = when (d) { NORMAL -> 0f; HARD -> 1.15f; else -> 1.5f }
-    /** Seconds allowed per level, or 0 for no limit. */
-    fun timeLimit(d: Int, par: Int) = when (d) { NORMAL -> 0; HARD -> (par * 1.6f).toInt() + 20; else -> (par * 1.15f).toInt() + 10 }
+    fun crumble(d: Int) = when (d) { NORMAL -> 32; HARD -> 22; else -> 16 }
+    fun droneSpeed(d: Int) = when (d) { NORMAL -> 0f; HARD -> 1.3f; else -> 1.7f }
+    /** Seconds allowed per level, or 0 for no limit (currently always 0). */
+    fun timeLimit(d: Int, par: Int) = 0 // no time limit on any difficulty
 }
 
 class Sim(val level: Level, val diff: Int = Diff.HARD) {
@@ -894,6 +894,6 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
         const val DEAD = 1
         const val WIN = 2
         const val TILE_REF = 100000
-        const val DRONE_R = 0.3f
+        const val DRONE_R = 0.36f
     }
 }

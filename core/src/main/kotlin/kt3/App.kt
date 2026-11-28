@@ -186,8 +186,8 @@ class App(val platform: Platform) {
     private fun onWin(sim: Sim) {
         val i = sim.level.index
         val allGems = sim.gemCount() == sim.level.gems.size
-        val fast = sim.tick / 60f <= sim.level.par
-        val st = 1 + (if (allGems) 1 else 0) + (if (fast) 1 else 0)
+        val clean = (session?.deaths ?: 0) == 0
+        val st = 1 + (if (allGems) 1 else 0) + (if (clean) 1 else 0)
         if (st > stars[i]) { stars[i] = st; platform.prefPut("stars$i", "$st") }
         if (sim.diff == Diff.NIGHTMARE && !nightmare[i]) { nightmare[i] = true; platform.prefPut("nm$i", "1") }
         if (bestTime[i] == 0 || sim.tick < bestTime[i]) { bestTime[i] = sim.tick; platform.prefPut("time$i", "${sim.tick}") }
@@ -876,9 +876,9 @@ class App(val platform: Platform) {
         val s = session ?: return
         if (s.mode != Session.CLIENT) { s.diff = difficulty; if (s.mode == Session.HOST) s.sendLobby(lobbyLevel) }
         toastMsg(when (difficulty) {
-            Diff.NORMAL -> "Норма: без стражей и лимита времени"
-            Diff.HARD -> "Сложно: стражи, мигающие лазеры, лимит времени"
-            else -> "Кошмар: вечная тьма, быстрые стражи, времени впритык"
+            Diff.NORMAL -> "Норма: без стражей и мигающих лазеров"
+            Diff.HARD -> "Сложно: стражи, мигающие лазеры, красные шипы"
+            else -> "Кошмар: вечная тьма и быстрые стражи"
         })
     }
 
@@ -909,15 +909,8 @@ class App(val platform: Platform) {
         val fs = topBar * 0.45f
         button(g, topBar * 0.15f, topBar * 0.12f, topBar * 1.6f, topBar * 0.76f, "II", Col.rgb(0x34407A)) { paused = !paused }
         g.text("${lv.index + 1}. ${lv.name}", topBar * 2.0f, topBar * 0.66f, fs, Col.WHITE, 0, true)
-        val secs = sim.tick / 60
         val tx = g.width * 0.52f
-        if (sim.timeLimitTicks > 0) {
-            val left = ((sim.timeLimitTicks - sim.tick) / 60).coerceAtLeast(0)
-            val warn = left < 15
-            val c = if (warn && (time * 4).toInt() % 2 == 0) Pal.LASER else if (warn) Col.rgb(0xFFB070) else Col.WHITE
-            g.text("%d:%02d".format(left / 60, left % 60), tx, topBar * 0.66f, fs, c, 1, true)
-        } else g.text("%d:%02d".format(secs / 60, secs % 60), tx, topBar * 0.66f, fs, if (sim.tick / 60f <= lv.par) Col.WHITE else Col.rgb(0xFFB070), 1, true)
-        g.text(Diff.NAMES[sim.diff], tx, topBar * 0.95f, fs * 0.5f, diffColor(sim.diff), 1, true)
+        g.text(Diff.NAMES[sim.diff], tx, topBar * 0.62f, fs * 0.8f, diffColor(sim.diff), 1, true)
         // gem counters
         var gx = g.width * 0.64f
         for (e in 0..1) {
@@ -1021,12 +1014,11 @@ class App(val platform: Platform) {
         title(g, "Уровень пройден!", py + h * 0.09f, h * 0.06f)
         val lv = sim.level
         val allGems = sim.gemCount() == lv.gems.size
-        val fast = sim.tick / 60f <= lv.par
-        val st = 1 + (if (allGems) 1 else 0) + (if (fast) 1 else 0)
+        val clean = s.deaths == 0
+        val st = 1 + (if (allGems) 1 else 0) + (if (clean) 1 else 0)
         for (i in 0 until 3) star(g, w / 2 + (i - 1) * h * 0.09f, py + h * 0.19f, h * 0.035f, if (i < st) Pal.GOLD else Col.argb(70, 255, 255, 255))
         val fs = h * 0.03f
-        val secs = sim.tick / 60
-        g.text("Время %d:%02d (норматив %d:%02d)".format(secs / 60, secs % 60, lv.par / 60, lv.par % 60), w / 2, py + h * 0.28f, fs, if (fast) Col.rgb(0x8BEA8B) else Col.WHITE, 1)
+        g.text(if (clean) "Без единой смерти!" else "Звезда за прохождение без смертей", w / 2, py + h * 0.28f, fs, if (clean) Col.rgb(0x8BEA8B) else Col.WHITE, 1)
         g.text("Кристаллы ${sim.gemCount()} из ${lv.gems.size}", w / 2, py + h * 0.33f, fs, if (allGems) Col.rgb(0x8BEA8B) else Col.WHITE, 1)
         g.text("Попыток: ${s.deaths + 1}", w / 2, py + h * 0.38f, fs, Col.WHITE, 1)
         val bh = h * 0.08f; val bw = pw * 0.28f
