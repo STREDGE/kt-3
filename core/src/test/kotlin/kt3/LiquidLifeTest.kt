@@ -12,7 +12,7 @@ class LiquidLifeTest {
     fun splashAndSlosh() {
         val played = ArrayList<Int>()
         val p = object : Platform by FakePlatform() {
-            override fun playSound(id: Int, volume: Float, pitch: Float) { played += id }
+            override fun playSound(id: Int, volume: Float, pitch: Float, pan: Float) { played += id }
         }
         val app = App(p)
         App::class.java.getDeclaredMethod("startLocal").apply { isAccessible = true }.invoke(app)

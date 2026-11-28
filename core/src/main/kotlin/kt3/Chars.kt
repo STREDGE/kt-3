@@ -649,6 +649,9 @@ object CharArt {
             s.mix(0x0C3426, t * t * 0.85f)
             s.mix(0x0C3426, sm(0f, -0.7f, iy) * 0.45f)
             s.mul(0.82f + 0.3f * vn(ix * 9f + 40f, iy * 9f + 40f, 91))
+            val ang = kotlin.math.atan2(iy, ix)
+            s.mul(0.88f + 0.2f * vn(ang * 6f + 30f, di * 3f, 93))                 // radial fibres
+            if (t > 0.86f) s.mix(0x0A2018, (t - 0.86f) / 0.14f * 0.8f)            // dark limbal ring
             if (di < 0.3f) s.set(0x060A08)
         }
         if ((ix + 0.27f) * (ix + 0.27f) + (iy + 0.3f) * (iy + 0.3f) < 0.055f) { s.set(0xFFFFFF); s.emit(0xFFFFFF, 0.9f) }
@@ -729,7 +732,17 @@ object CharArt {
             ell(0.062f, -0.19f, 0.0065f, 0.0065f, 0.064f, pearl),
             ell(0.062f, -0.165f, 0.0065f, 0.0065f, 0.062f, pearl),
             ell(0.028f, -0.236f, 0.007f, 0.007f, 0.07f, glowDot),
+            // crossbody strap of the little purse
+            cap(0.05f, -0.255f, -0.055f, -0.07f, 0.0045f, 0.0045f, 0.074f, Mat { s, x, y, u, _, _ -> s.set(0xB45A6C); s.mul(0.9f + 0.1f * sin(u * 80f)); s.rough = 0.25f; s.spec = 0.9f }),
         )
+        // a fine gold chain with a glowing mushroom pendant
+        for (k in 0..10) {
+            val t = k / 10f
+            val cxk = -0.005f + 0.06f * t; val cyk = -0.282f + 0.03f * kotlin.math.sin(t * PI.toFloat()) + 0.004f * t
+            torso += ell(cxk, cyk, 0.0028f, 0.0022f, 0.074f, gold)
+        }
+        torso += ell(0.034f, -0.246f, 0.006f, 0.0045f, 0.08f, emissive(0xB8FFE0, 0.9f), cut = -0.244f)
+        torso += cap(0.034f, -0.246f, 0.034f, -0.238f, 0.0022f, 0.0022f, 0.078f, gold)
         // skirt with a scalloped frill hem, sash and a bow at the back
         val hem = 0.115f
         val over = arrayListOf(
@@ -745,10 +758,15 @@ object CharArt {
         over += cap(-0.072f, -0.08f, -0.1f, -0.01f, 0.009f, 0.006f, 0.07f, ribbon)
         over += cap(-0.07f, -0.078f, -0.075f, 0.0f, 0.008f, 0.006f, 0.072f, ribbon)
         over += ell(-0.072f, -0.083f, 0.012f, 0.012f, 0.085f, ribbon)
+        val purse = Mat { s, x, y, u, v, w -> s.set(0xE86C94); s.mix(0xFFC0D4, (1f - u) * 0.3f * w); s.mul(0.92f + 0.1f * fbm(x * 120f, y * 120f, 95)); s.rough = 0.18f; s.spec = 1.1f }
+        over += ell(-0.064f, -0.03f, 0.016f, 0.016f, 0.09f, purse, rot = 0.6f)
+        over += ell(-0.046f, -0.03f, 0.016f, 0.016f, 0.09f, purse, rot = -0.6f)
+        over += cap(-0.055f, -0.026f, -0.055f, -0.002f, 0.021f, 0.003f, 0.09f, purse)
+        over += ell(-0.055f, -0.037f, 0.004f, 0.004f, 0.105f, gold)
         // slender limbs with puff sleeves and round little boots
         val uarm = arrayListOf(
             cap(0f, 0f, 0f, UARM_L, 0.026f, 0.022f, 0f, skin),
-            ell(0f, 0.012f, 0.044f, 0.04f, 0.012f, dress),
+            ell(0f, 0.012f, 0.044f, 0.04f, 0.012f, Mat { s, x, y, u, v, w -> dress.eval(s, x, y, u, v, w); val pl = sin(v * 14f); s.bump += 0.0012f * pl; s.mul(0.93f + 0.08f * pl) }),
             cap(-0.036f, 0.044f, 0.036f, 0.044f, 0.008f, 0.008f, 0.04f, frill),
         )
         val farm = arrayListOf(
@@ -779,6 +797,9 @@ object CharArt {
                 val d = sqrt((x - cx) * (x - cx) + (y - cy) * (y - cy)) / 0.021f
                 if (d < 1f) s.mix(0xF4889E, 0.55f * (1f - d) * (1f - d))
             }
+            // a light dusting of freckles over the nose and cheeks
+            val fr = worley(x, y, 900f, 94)
+            if (fr[0] < 0.1f && fr[2] > 0.55f && y > -0.066f && y < -0.044f && x > 0.0f && x < 0.072f) s.mix(0xC8806A, 0.4f * (1f - fr[0] / 0.1f))
             // button nose: a soft highlight with a hint of shade below
             val nd = sqrt((x - 0.052f) * (x - 0.052f) + (y + 0.054f) * (y + 0.054f)) / 0.006f
             if (nd < 1f) { s.mix(0xFFF0E6, 0.35f * (1f - nd)); s.bump += 0.0012f * (1f - nd * nd) }
@@ -837,6 +858,16 @@ object CharArt {
             ell(0.012f, -0.13f, 0.08f, 0.026f, 0.044f, gill),
         )
         for (k in 0 until 5) head += ell(-0.04f + k * 0.026f, -0.116f + abs(k - 2f) * -0.002f, 0.019f, 0.014f, 0.05f, gill)
+        // long wavy hair down the back and a pigtail with a mint scrunchie
+        head += cap(-0.04f, -0.12f, -0.08f, 0.02f, 0.042f, 0.03f, -0.06f, hair)
+        head += cap(-0.08f, 0.02f, -0.09f, 0.075f, 0.03f, 0.014f, -0.065f, hair)
+        head += cap(-0.02f, -0.11f, -0.045f, 0.03f, 0.03f, 0.02f, -0.05f, hair)
+        head += ell(-0.088f, -0.07f, 0.016f, 0.02f, 0.02f, Mat { s, x, y, u, v, w -> ribbon.eval(s, x, y, u, v, w); val r = sin(v * 18f); s.bump += 0.0009f * r; s.mul(0.9f + 0.12f * r) })
+        head += cap(-0.095f, -0.06f, -0.12f, 0.01f, 0.017f, 0.009f, 0.005f, hair)
+        head += ell(-0.121f, 0.016f, 0.01f, 0.012f, 0.01f, hair)
+        val petalM = Mat { s, x, y, u, v, w -> s.set(0xFFB8D0); s.mix(0xFFFFFF, (1f - u) * 0.4f); s.rough = 0.3f; s.spec = 0.6f; s.sss = 0.8f }
+        for (k in 0 until 5) { val a = k * 2f * PI.toFloat() / 5f; head += ell(0.06f + cos(a) * 0.008f, -0.118f + sin(a) * 0.008f, 0.0075f, 0.0048f, 0.075f, petalM, rot = a) }
+        head += ell(0.06f, -0.118f, 0.0042f, 0.0042f, 0.082f, emissive(0xFFE070, 0.4f))
         head += ell(0.0f, -0.148f, 0.138f, 0.09f, 0f, capM, rot = -0.1f, depth = 0.75f, cut = -0.124f)
         head += cap(-0.064f, -0.21f, -0.07f, -0.238f, 0.0075f, 0.0065f, 0.02f, skin)
         head += ell(-0.071f, -0.241f, 0.022f, 0.015f, 0.024f, capM, cut = -0.237f)

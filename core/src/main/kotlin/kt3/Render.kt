@@ -1448,7 +1448,9 @@ class Renderer {
                 CharArt.plant(v.pose)
             }
             val target = sim.pface[p].toFloat()
-            v.faceAnim = if (v.faceAnim.isNaN()) target else v.faceAnim + (target - v.faceAnim) * min(1f, dt * 16f)
+            // on a turn the skirt keeps swinging the old way for a moment
+            if (!v.faceAnim.isNaN() && target * v.faceAnim < 0f && abs(v.faceAnim) > 0.9f) v.pose[CharArt.P_SWAY] += 0.35f
+            v.faceAnim = if (v.faceAnim.isNaN()) target else v.faceAnim + (target - v.faceAnim) * min(1f, dt * 20f)
             drawCharacter(g, p, v.rx + Phys.PW / 2, v.ry + Phys.PH, 1f - stretch * 0.6f, 1f + stretch, sim.pface[p], sim.pvx[p], v.walk, time, p, pose = v.pose, faceF = v.faceAnim)
             if (sim.ppush[p]) {
                 if (particles.rnd() < 0.3f) particles.add(v.rx + Phys.PW / 2 - sim.pface[p] * 0.3f, v.ry + Phys.PH, -sim.pface[p] * 0.5f, -0.4f, 0.4f, 0.05f, Col.alpha(Col.WHITE, 0.5f))
@@ -1552,7 +1554,8 @@ class Renderer {
         g.setAdditive(false)
         g.save()
         g.translate(fx, fy)
-        val fs = if (faceF.isNaN()) face.toFloat() else faceF.let { if (abs(it) < 0.12f) (if (face > 0) 0.12f else -0.12f) else it }
+        // turning: flip to the new side straight away, with only a slight narrowing as the body swings round
+        val fs = if (faceF.isNaN()) face.toFloat() else face * (0.84f + 0.16f * abs(faceF))
         g.scale(fs * 1.12f * (1f + (sx - 1f) * 0.35f), 1.12f * (1f + (sy - 1f) * 0.35f))
         val hx = p[CharArt.P_HX]; val hy = -p[CharArt.P_HY]
         // far limbs (in shadow) behind the body

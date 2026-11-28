@@ -170,9 +170,96 @@ class App(val platform: Platform) {
         renderer.alpha = if (paused && session?.mode == Session.LOCAL) 1f else (acc / Phys.DT).coerceIn(0f, 1f)
         handleTaps()
         render(g, ui, d)
+        updateLoops(d)
     }
 
-    private fun sfx(id: Int, vol: Float = 1f, pitch: Float = 1f) { if (soundOn && id >= 0) platform.playSound(id, vol, pitch) }
+    private fun sfx(id: Int, vol: Float = 1f, pitch: Float = 1f, pan: Float = 0f) { if (soundOn && id >= 0) platform.playSound(id, vol, pitch, pan) }
+
+    // ------------------------------------------------------------------ positional / looping sound
+
+    /** Who we listen from: our own character online, the middle of the pair on one screen. */
+    private fun listener(sim: Sim, out: FloatArray) {
+        val me = session?.localIdx ?: -1
+        if (me in 0..1) { out[0] = sim.px[me] + Phys.PW / 2; out[1] = sim.py[me] + Phys.PH / 2 }
+        else { out[0] = (sim.px[0] + sim.px[1]) / 2 + Phys.PW / 2; out[1] = (sim.py[0] + sim.py[1]) / 2 + Phys.PH / 2 }
+    }
+    private val lis = FloatArray(2)
+
+    /** Stereo position of a world point: left/right of the listener, softened. */
+    private fun panAt(x: Float) = ((x - lis[0]) / 10f).coerceIn(-0.75f, 0.75f)
+
+    /** Distance attenuation: full within ~1.5 tiles, fading out by [range]. */
+    private fun near(d: Float, range: Float) = (1f - ((d - 1.5f) / range).coerceIn(0f, 1f)).let { it * it }
+
+    private val loopIds = intArrayOf(Sfx.LASER_HUM, Sfx.FAN, Sfx.DRONE)
+    private val loopHandle = intArrayOf(-1, -1, -1)
+    private val loopTarget = FloatArray(3); private val loopPanT = FloatArray(3)
+    private val loopVol = FloatArray(3); private val loopPan = FloatArray(3)
+    private var laserWas = BooleanArray(0)
+
+    private fun segDist(px: Float, py: Float, ax: Float, ay: Float, bx: Float, by: Float, out: FloatArray): Float {
+        val dx = bx - ax; val dy = by - ay; val l2 = dx * dx + dy * dy
+        val t = if (l2 < 1e-6f) 0f else (((px - ax) * dx + (py - ay) * dy) / l2).coerceIn(0f, 1f)
+        out[0] = ax + dx * t; out[1] = ay + dy * t
+        val ex = px - out[0]; val ey = py - out[1]
+        return kotlin.math.sqrt(ex * ex + ey * ey)
+    }
+    private val segTmp = FloatArray(2)
+
+    /** Sets the target loudness of the ambient loops from what is around the listener. */
+    private fun environmentSounds(sim: Sim) {
+        listener(sim, lis)
+        for (k in 0..2) { loopTarget[k] = 0f; loopPanT[k] = 0f }
+        // lasers: an electric hum near the beams, a zap when a beam switches on
+        if (laserWas.size != sim.level.lasers.size) laserWas = BooleanArray(sim.level.lasers.size)
+        var best = 0f
+        sim.level.lasers.forEachIndexed { i, o ->
+            val len = sim.laserLen[i]
+            val on = len > 0f
+            val ddx = when (o.dir) { 0 -> 1f; 2 -> -1f; else -> 0f }; val ddy = when (o.dir) { 1 -> 1f; 3 -> -1f; else -> 0f }
+            val ax = o.x + 0.5f + ddx * 0.5f; val ay = o.y + 0.5f + ddy * 0.5f
+            val d = segDist(lis[0], lis[1], ax, ay, ax + ddx * len, ay + ddy * len, segTmp)
+            if (on) {
+                val v = near(d, 9f) * 0.55f + near(abs(lis[0] - o.x) + abs(lis[1] - o.y), 12f) * 0.15f
+                if (v > best) { best = v; loopPanT[0] = panAt(segTmp[0]) }
+                if (!laserWas[i]) sfx(Sfx.LASER_ON, 0.15f + 0.7f * near(d, 10f), 0.95f + 0.1f * sndRnd.nextFloat(), panAt(segTmp[0]))
+            }
+            laserWas[i] = on
+        }
+        loopTarget[0] = best
+        // fans: rushing air
+        best = 0f
+        sim.level.fans.forEachIndexed { i, f ->
+            if (!sim.active(f)) return@forEachIndexed
+            val top = f.y + 0.6f - sim.level.fanReach[i]
+            val d = segDist(lis[0], lis[1], f.x + 0.5f, f.y + 0.6f, f.x + 0.5f, top, segTmp)
+            val v = near(d, 8f) * 0.6f
+            if (v > best) { best = v; loopPanT[1] = panAt(segTmp[0]) }
+        }
+        loopTarget[1] = best
+        // drones: hovering rotors
+        best = 0f
+        if (sim.dronesActive) for (i in sim.level.drones.indices) {
+            val dx = sim.droneX(i) + 0.5f - lis[0]; val dy = sim.droneY(i) + 0.5f - lis[1]
+            val v = near(kotlin.math.sqrt(dx * dx + dy * dy), 9f) * 0.5f
+            if (v > best) { best = v; loopPanT[2] = panAt(sim.droneX(i) + 0.5f) }
+        }
+        loopTarget[2] = best
+    }
+
+    private fun updateLoops(dt: Float) {
+        val inGame = soundOn && screen == Screen.GAME && !(paused && session?.mode == Session.LOCAL) && session?.sim != null
+        for (k in 0..2) {
+            if (!inGame) loopTarget[k] = 0f
+            loopVol[k] += (loopTarget[k] - loopVol[k]) * min(1f, dt * 6f)
+            loopPan[k] += (loopPanT[k] - loopPan[k]) * min(1f, dt * 6f)
+            if (loopVol[k] > 0.005f && loopHandle[k] < 0) loopHandle[k] = platform.loopStart(loopIds[k])
+            if (loopHandle[k] >= 0) {
+                platform.loopSet(loopHandle[k], loopVol[k], loopPan[k], 1f)
+                if (loopVol[k] <= 0.002f && loopTarget[k] <= 0f) { platform.loopStop(loopHandle[k]); loopHandle[k] = -1 }
+            }
+        }
+    }
 
     private fun fixedTick(g: Gfx) {
         val now = System.currentTimeMillis()
@@ -220,13 +307,18 @@ class App(val platform: Platform) {
             renderer.onEvent(type, e[1], e[2], e[3].toInt())
             val who = e[3].toInt()
             val vol = if (type == Ev.JUMP || type == Ev.LAND) (if (s.localIdx < 0 || who == s.localIdx) 0.6f else 0.35f) else 1f
-            // natural variation: no two jumps or landings sound exactly alike
-            sfx(Sfx.forEvent(type), vol, 0.93f + 0.14f * sndRnd.nextFloat())
-            if (type == Ev.DIE && sim.cause == Cause.POOL) sfx(Sfx.SPLASH, 0.9f, 0.9f)
+            // natural variation (no two jumps sound alike), stereo position and distance
+            listener(sim, lis)
+            val ex = e[1]; val ey = e[2]
+            val dist = kotlin.math.sqrt((ex - lis[0]) * (ex - lis[0]) + (ey - lis[1]) * (ey - lis[1]))
+            val far = if (type == Ev.WIN || type == Ev.DIE || type == Ev.BOOM) 1f else 0.35f + 0.65f * near(dist, 22f)
+            sfx(Sfx.forEvent(type), vol * far, 0.93f + 0.14f * sndRnd.nextFloat(), panAt(ex))
+            if (type == Ev.DIE && sim.cause == Cause.POOL) sfx(Sfx.SPLASH, 0.9f, 0.9f, panAt(ex))
             if (type == Ev.DIE && vibrateOn) platform.vibrate(120)
             if (type == Ev.BOOM && vibrateOn) platform.vibrate(250)
         }
         ambientSounds(s, sim)
+        environmentSounds(sim)
         if (sim.phase == Sim.DEAD && lastPhase != Sim.DEAD) deathFlash = 1f
         if (sim.phase == Sim.WIN && lastPhase != Sim.WIN) onWin(sim)
         lastPhase = sim.phase
@@ -250,7 +342,8 @@ class App(val platform: Platform) {
             val fx = sim.px[p] + Phys.PW / 2; val surf = cy + Phys.POOL_TOP
             val liqCol = when (liq) { T.PLASMA -> Pal.PLASMA_TOP; T.GOO -> Pal.GOO_TOP; else -> Pal.VOID_TOP }
             if (liq != 0 && liquidIn[p] == 0) {
-                sfx(Sfx.SPLASH, 0.85f * vol, thick * (0.92f + 0.16f * sndRnd.nextFloat())); sloshT[p] = 0.5f
+                listener(sim, lis)
+                sfx(Sfx.SPLASH, 0.85f * vol, thick * (0.92f + 0.16f * sndRnd.nextFloat()), panAt(fx)); sloshT[p] = 0.5f
                 renderer.particles.droplets(fx, surf, if (liq == T.GOO) 12 else 20, (if (liq == T.GOO) 3.5f else 5f) * (0.6f + 0.4f * min(1f, abs(sim.pvy[p]) / 10f)), liqCol)
                 renderer.ripple(fx, cy, time, 1.3f)
             }
@@ -260,7 +353,8 @@ class App(val platform: Platform) {
                 // wading or simply standing in the liquid: it laps and bubbles around the legs
                 sloshT[p] -= Phys.DT * (if (moving) 1.6f else 1f)
                 if (sloshT[p] <= 0f) {
-                    sfx(Sfx.SLOSH, (if (moving) 0.6f else 0.32f) * vol, thick * (0.85f + 0.3f * sndRnd.nextFloat()))
+                    listener(sim, lis)
+                    sfx(Sfx.SLOSH, (if (moving) 0.6f else 0.32f) * vol, thick * (0.85f + 0.3f * sndRnd.nextFloat()), panAt(fx))
                     renderer.ripple(fx, cy, time, if (moving) 0.7f else 0.35f)
                     if (moving) renderer.particles.droplets(fx, surf, 4, 2.2f, liqCol)
                     sloshT[p] = 0.45f + 0.45f * sndRnd.nextFloat()
@@ -270,7 +364,15 @@ class App(val platform: Platform) {
                 stepDist[p] += abs(sim.pvx[p]) * Phys.DT
                 if (stepDist[p] >= 0.95f) {
                     stepDist[p] = 0f
-                    sfx(Sfx.STEP, (0.35f + 0.15f * sndRnd.nextFloat()) * vol, 0.85f + 0.3f * sndRnd.nextFloat())
+                    val ref = sim.pground[p]
+                    val tile = if (ref >= 100000) sim.level.tiles[ref - 100000] else -1
+                    val surface = when {
+                        tile == T.ONEWAY || ref in 2000 until 3000 -> Sfx.STEP_WOOD
+                        tile == T.CONV_L || tile == T.CONV_R || ref in 1000 until 2000 || ref >= 5000 && ref < 100000 -> Sfx.STEP_METAL
+                        else -> Sfx.STEP
+                    }
+                    listener(sim, lis)
+                    sfx(surface, (0.35f + 0.15f * sndRnd.nextFloat()) * vol, 0.85f + 0.3f * sndRnd.nextFloat(), panAt(fx))
                     renderer.particles.dust(fx, sim.py[p] + Phys.PH, 2, 0.5f, -sim.pface[p].toFloat())
                 }
             } else stepDist[p] = 0.6f

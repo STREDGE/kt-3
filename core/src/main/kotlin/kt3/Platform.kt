@@ -36,7 +36,12 @@ interface Platform {
     fun networks(): List<NetIface>
     fun wifiName(): String?
     fun multicastLock(on: Boolean)
-    fun playSound(id: Int, volume: Float, pitch: Float = 1f)
+    /** pan: -1 = left .. 1 = right. */
+    fun playSound(id: Int, volume: Float, pitch: Float = 1f, pan: Float = 0f)
+    /** Starts a looping sound at zero volume; returns a handle or -1 if not ready yet. */
+    fun loopStart(id: Int): Int = -1
+    fun loopSet(handle: Int, volume: Float, pan: Float = 0f, pitch: Float = 1f) {}
+    fun loopStop(handle: Int) {}
     fun music(on: Boolean)
     fun vibrate(ms: Int)
     fun deviceName(): String

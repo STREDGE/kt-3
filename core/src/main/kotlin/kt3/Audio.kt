@@ -41,10 +41,18 @@ object Sfx {
     const val STEP = 18
     const val SPLASH = 19
     const val SLOSH = 20
-    const val COUNT = 21
+    const val STEP_WOOD = 21
+    const val STEP_METAL = 22
+    const val LASER_HUM = 23   // loop
+    const val LASER_ON = 24
+    const val FAN = 25         // loop
+    const val DRONE = 26       // loop
+    const val COUNT = 27
+
+    fun isLoop(id: Int) = id == LASER_HUM || id == FAN || id == DRONE
 
     /** Bumped whenever the synthesis changes so cached WAVs are regenerated. */
-    const val VERSION = 2
+    const val VERSION = 3
     const val RATE = 44100
 
     fun forEvent(ev: Int): Int = when (ev) {
@@ -139,7 +147,15 @@ object Sfx {
     private fun sm(e0: Float, e1: Float, x: Float): Float { if (e1 <= e0) return if (x >= e1) 1f else 0f; val t = ((x - e0) / (e1 - e0)).coerceIn(0f, 1f); return t * t * (3 - 2 * t) }
 
     /** Small cave: parallel damped combs into series all-passes (Schroeder/Freeverb). */
-    private fun reverb(x: FloatArray, wet: Float, size: Float, damp: Float = 0.35f): FloatArray {
+    private fun reverb(x0: FloatArray, wet: Float, size: Float, damp: Float = 0.35f): FloatArray {
+        // early reflections off the nearby cave walls, then the diffuse tail
+        val x = x0.copyOf()
+        val taps = floatArrayOf(0.0071f, 0.0119f, 0.0167f, 0.0233f, 0.0311f, 0.0397f)
+        val gains = floatArrayOf(0.42f, -0.33f, 0.28f, -0.22f, 0.17f, 0.12f)
+        for (k in taps.indices) {
+            val d = (taps[k] * size * RATE).toInt().coerceAtLeast(1); val gk = gains[k] * wet * 1.2f
+            for (i in x.size - 1 downTo d) x[i] += x0[i - d] * gk
+        }
         val combs = intArrayOf(1116, 1188, 1277, 1356, 1422, 1491).map { (it * size * RATE / 44100f).toInt().coerceAtLeast(8) }
         val fb = 0.74f + 0.1f * size
         val out = FloatArray(x.size)
@@ -163,6 +179,15 @@ object Sfx {
             }
         }
         for (i in x.indices) out[i] = x[i] + out[i] * wet
+        return out
+    }
+
+    /** Makes a buffer loop seamlessly by cross-fading its tail into its head. */
+    private fun loopify(x: FloatArray, fade: Int): FloatArray {
+        val n = x.size - fade
+        val out = FloatArray(n)
+        for (i in 0 until n) out[i] = x[i]
+        for (i in 0 until fade) { val k = i.toFloat() / fade; out[i] = x[i] * k + x[n + i] * (1f - k) }
         return out
     }
 
@@ -318,6 +343,62 @@ object Sfx {
                 for (i in 0 until idx(2.6f)) { val t = i.toFloat() / RATE; ph += 2 * PI * f / RATE; it[i] += (sin(ph) * 0.06f * sm(0f, 0.5f, t) * (1f - sm(1.6f, 2.6f, t))).toFloat() }
             }
         }.let { finish(it, 0.6f, 0.4f, 1f) }
+        STEP_WOOD -> buf(0.3f).also {
+            // hollow plank: knock with a woody resonance
+            burst(it, 0f, 0.03f, LP, 900f, 0.8f, 90f, 0.6f, 50)
+            mode(it, 0f, 210f, 0.09f, 0.5f); mode(it, 0f, 470f, 0.06f, 0.3f); mode(it, 0f, 980f, 0.035f, 0.15f)
+            burst(it, 0.01f, 0.05f, BP, 2200f, 1.2f, 60f, 0.12f, 51)
+        }.let { finish(it, 0.42f, 0.12f, 0.5f, lp = 4500f) }
+        STEP_METAL -> buf(0.45f).also {
+            // boot on a steel deck: a dull clank with ringing plate modes
+            burst(it, 0f, 0.02f, LP, 1500f, 0.8f, 120f, 0.6f, 52)
+            for ((k, f) in floatArrayOf(380f, 870f, 1460f, 2330f, 3410f).withIndex()) mode(it, 0f, f, 0.18f / (1f + k * 0.4f), 0.22f / (1f + k * 0.5f))
+        }.let { finish(it, 0.42f, 0.15f, 0.55f, lp = 6000f) }
+        LASER_HUM -> buf(1.15f).also {
+            // mains-like buzz of the emitter, a thin high whine and sparse crackle
+            val r = Random(53); var ph = 0.0
+            val whine = Biquad().set(BP, 3600f, 8f)
+            for (i in it.indices) {
+                val t = i.toFloat() / RATE
+                ph += 2 * PI * 120.0 / RATE
+                var v = 0.0
+                for (h in 1..9) v += sin(ph * h) / (h * (if (h % 2 == 0) 1.6 else 1.0))
+                val flutter = 1f + 0.12f * sin(2f * PI.toFloat() * 7f * t)
+                it[i] = (v * 0.22 * flutter).toFloat() + whine.p(r.nextFloat() * 2f - 1f) * 0.5f + sin(2.0 * PI * 3720.0 * t).toFloat() * 0.02f
+            }
+            for (k in 0 until 14) burst(it, r.nextFloat() * 1.1f, 0.006f, BP, 3000f + 3000f * r.nextFloat(), 2f, 500f, 0.25f, 60 + k)
+        }.let { loopify(finish(it, 0.5f, 0f, lp = 9000f), idx(0.15f)) }
+        LASER_ON -> buf(0.6f).also {
+            // capacitor charge whine, a hard click and the beam igniting
+            var ph = 0.0
+            for (i in 0 until idx(0.12f)) { val k = i / (0.12f * RATE); ph += 2 * PI * (800f + 5200f * k * k) / RATE; it[i] += (sin(ph) * 0.18f * k).toFloat() }
+            burst(it, 0.12f, 0.006f, HP, 2000f, 0.7f, 500f, 0.9f, 70)
+            mode(it, 0.12f, 2600f, 0.05f, 0.3f); mode(it, 0.12f, 4100f, 0.035f, 0.2f)
+            var ph2 = 0.0
+            for (i in idx(0.12f) until it.size) { val t = (i - idx(0.12f)).toFloat() / RATE; ph2 += 2 * PI * 120.0 / RATE; var v = 0.0; for (h in 1..7) v += sin(ph2 * h) / h; it[i] += (v * 0.35 * exp(-6.0 * t)).toFloat() }
+            burst(it, 0.12f, 0.3f, BP, 4500f, 3f, 12f, 0.3f, 71)
+        }.let { finish(it, 0.6f, 0.2f, 0.6f) }
+        FAN -> buf(1.2f).also {
+            // air rushing through a grate, chopped by the blades, over a motor hum
+            val r = Random(54); val lp = Biquad().set(LP, 1100f, 0.7f); val bp = Biquad().set(BP, 2400f, 1.5f)
+            for (i in it.indices) {
+                val t = i.toFloat() / RATE
+                val blade = 0.75f + 0.25f * sin(2f * PI.toFloat() * 24f * t)
+                val n = r.nextFloat() * 2f - 1f
+                it[i] = (lp.p(n) * 0.9f + bp.p(n) * 0.15f) * blade + sin(2f * PI.toFloat() * 50f * t) * 0.05f + sin(2f * PI.toFloat() * 100f * t) * 0.03f
+            }
+        }.let { loopify(finish(it, 0.5f, 0f), idx(0.2f)) }
+        DRONE -> buf(1.15f).also {
+            // hovering rotor: a buzzing blade-pass tone with harmonics and turbulence
+            val r = Random(55); val lp = Biquad().set(LP, 2200f, 0.7f); val nz = Biquad().set(BP, 900f, 1f)
+            var ph = 0.0
+            for (i in it.indices) {
+                val t = i.toFloat() / RATE
+                ph += 2 * PI * (180.0 + 4.0 * sin(2 * PI * 0.9 * t)) / RATE
+                val saw = ((ph / (2 * PI)) % 1.0 * 2 - 1).toFloat()
+                it[i] = lp.p(saw) * 0.5f * (0.8f + 0.2f * sin(2f * PI.toFloat() * 30f * t)) + nz.p(r.nextFloat() * 2f - 1f) * 0.25f
+            }
+        }.let { loopify(finish(it, 0.45f, 0f), idx(0.15f)) }
         else -> buf(0.05f)
     }
 

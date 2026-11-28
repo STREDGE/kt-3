@@ -39,7 +39,7 @@ class AndroidPlatform(private val activity: Activity, private val post: (() -> U
     private var askedLocation = false
 
     private val soundPool: SoundPool = SoundPool.Builder()
-        .setMaxStreams(10)
+        .setMaxStreams(16)
         .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
         .build()
     private val soundIds = IntArray(Sfx.COUNT) { -1 }
@@ -160,10 +160,34 @@ class AndroidPlatform(private val activity: Activity, private val post: (() -> U
         } catch (_: Exception) {}
     }
 
-    override fun playSound(id: Int, volume: Float, pitch: Float) {
-        val s = soundIds.getOrNull(id) ?: return
-        if (s > 0) soundPool.play(s, volume, volume, 1, 0, pitch)
+    private fun lr(volume: Float, pan: Float): Pair<Float, Float> {
+        val p = pan.coerceIn(-1f, 1f)
+        // equal-power panning
+        val a = (p + 1f) * (Math.PI.toFloat() / 4f)
+        return Pair(volume * kotlin.math.cos(a) * 1.41f, volume * kotlin.math.sin(a) * 1.41f)
     }
+
+    override fun playSound(id: Int, volume: Float, pitch: Float, pan: Float) {
+        val s = soundIds.getOrNull(id) ?: return
+        val (l, r) = lr(volume, pan)
+        if (s > 0) soundPool.play(s, l.coerceIn(0f, 1f), r.coerceIn(0f, 1f), 1, 0, pitch.coerceIn(0.5f, 2f))
+    }
+
+    override fun loopStart(id: Int): Int {
+        val s = soundIds.getOrNull(id) ?: return -1
+        if (s <= 0) return -1
+        val stream = soundPool.play(s, 0f, 0f, 2, -1, 1f)
+        return if (stream == 0) -1 else stream
+    }
+
+    override fun loopSet(handle: Int, volume: Float, pan: Float, pitch: Float) {
+        if (handle <= 0) return
+        val (l, r) = lr(volume, pan)
+        soundPool.setVolume(handle, l.coerceIn(0f, 1f), r.coerceIn(0f, 1f))
+        soundPool.setRate(handle, pitch.coerceIn(0.5f, 2f))
+    }
+
+    override fun loopStop(handle: Int) { if (handle > 0) soundPool.stop(handle) }
 
     override fun music(on: Boolean) {
         musicWanted = on

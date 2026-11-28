@@ -17,7 +17,7 @@ class FakePlatform : Platform {
     override fun networks() = listOf(NetIface("wlan0", "Wi-Fi · 192.168.1.23", "192.168.1.23", "192.168.1.255"), NetIface("ap0", "Точка доступа · 192.168.43.1", "192.168.43.1", "192.168.43.255"))
     override fun wifiName() = "Home-5G"
     override fun multicastLock(on: Boolean) {}
-    override fun playSound(id: Int, volume: Float, pitch: Float) {}
+    override fun playSound(id: Int, volume: Float, pitch: Float, pan: Float) {}
     override fun music(on: Boolean) {}
     override fun vibrate(ms: Int) {}
     override fun deviceName() = "Pixel 8"
