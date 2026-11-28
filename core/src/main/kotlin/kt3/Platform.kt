@@ -44,6 +44,8 @@ interface Platform {
     fun exit()
     /** 0 = Ultra (GPU post-processing + adaptive resolution), 1 = High (plain). */
     fun setGraphics(quality: Int) {}
+    /** Post-processing intensity: 0 = off, 1 = soft, 2 = normal. */
+    fun setGlow(level: Int) {}
     /** Short description of the active graphics pipeline, for the FPS overlay. */
     fun graphicsStatus(): String = ""
     val tailscale: Tailscale?

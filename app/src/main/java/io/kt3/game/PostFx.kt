@@ -71,6 +71,9 @@ class PostFx {
     }
 
     /** Records the world (processed) and the UI (crisp, native resolution) and composites them. */
+    /** 0 = no bloom and gentle grade, 1 = soft, 2 = normal. */
+    var glow = 2
+
     fun frame(target: Canvas, w: Int, h: Int, time: Float, tint: Int, draw: (world: Canvas, ui: Canvas) -> Unit) {
         val sw = max(1, (w * scale).toInt()); val sh = max(1, (h * scale).toInt())
         scene.setPosition(0, 0, sw, sh)
@@ -99,37 +102,43 @@ class PostFx {
 
     private fun effect(w: Int, h: Int, time: Float, tint: Int): RenderEffect {
         val source = RenderEffect.createOffsetEffect(0f, 0f)
+        val strength = when (glow) { 0 -> 0f; 1 -> 0.4f; else -> 1f }
         val b = bright
         val brightPass = if (b != null) {
-            b.setFloatUniform("threshold", 0.68f)
+            b.setFloatUniform("threshold", if (glow == 1) 0.75f else 0.68f)
+            b.setFloatUniform("strength", strength)
             RenderEffect.createRuntimeShaderEffect(b, "content")
         } else {
-            // keep only bright parts: 2.2 * c - 0.55
+            // keep only bright parts, scaled by the chosen strength
+            val k = 2.4f * strength; val o = -175f * strength
             val m = ColorMatrix(floatArrayOf(
-                2.4f, 0f, 0f, 0f, -175f,
-                0f, 2.4f, 0f, 0f, -175f,
-                0f, 0f, 2.4f, 0f, -175f,
+                k, 0f, 0f, 0f, o,
+                0f, k, 0f, 0f, o,
+                0f, 0f, k, 0f, o,
                 0f, 0f, 0f, 1f, 0f,
             ))
             RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(m))
         }
-        val radius = h * 0.022f
-        val blur = RenderEffect.createBlurEffect(radius, radius, brightPass, Shader.TileMode.CLAMP)
-        val bloom = RenderEffect.createBlendModeEffect(source, blur, BlendMode.SCREEN)
+        val radius = h * (if (glow == 1) 0.016f else 0.022f)
+        val bloom = if (strength <= 0f) source else
+            RenderEffect.createBlendModeEffect(source, RenderEffect.createBlurEffect(radius, radius, brightPass, Shader.TileMode.CLAMP), BlendMode.SCREEN)
         val g = grade
         return if (g != null) {
             g.setFloatUniform("size", w.toFloat(), h.toFloat())
             g.setFloatUniform("time", time % 1000f)
             g.setFloatUniform("sharp", if (scale < 0.98f) 0.16f else 0.10f)
             g.setFloatUniform("exposure", 1.05f)
+            g.setFloatUniform("intensity", if (glow == 2) 1f else 0.5f)
             g.setFloatUniform("tint", ((tint shr 16) and 255) / 255f, ((tint shr 8) and 255) / 255f, (tint and 255) / 255f)
             RenderEffect.createChainEffect(RenderEffect.createRuntimeShaderEffect(g, "content"), bloom)
         } else {
-            val cm = ColorMatrix().apply { setSaturation(1.18f) }
+            val soft = glow < 2
+            val cm = ColorMatrix().apply { setSaturation(if (soft) 1.06f else 1.18f) }
+            val ct = if (soft) 1.04f else 1.12f; val co = if (soft) -4f else -12f
             val contrast = ColorMatrix(floatArrayOf(
-                1.12f, 0f, 0f, 0f, -12f,
-                0f, 1.12f, 0f, 0f, -12f,
-                0f, 0f, 1.12f, 0f, -12f,
+                ct, 0f, 0f, 0f, co,
+                0f, ct, 0f, 0f, co,
+                0f, 0f, ct, 0f, co,
                 0f, 0f, 0f, 1f, 0f,
             ))
             cm.postConcat(contrast)
@@ -141,10 +150,11 @@ class PostFx {
         private const val BRIGHT_PASS = """
             uniform shader content;
             uniform float threshold;
+            uniform float strength;
             half4 main(float2 p) {
                 float4 c = content.eval(p);
                 float l = max(c.r, max(c.g, c.b));
-                float k = smoothstep(threshold, threshold + 0.27, l) * 0.75;
+                float k = smoothstep(threshold, threshold + 0.27, l) * 0.75 * strength;
                 return half4(c.rgb * k, 1.0);
             }
         """
@@ -155,6 +165,7 @@ class PostFx {
             uniform float time;
             uniform float sharp;
             uniform float exposure;
+            uniform float intensity;
             uniform float3 tint;
 
             float3 filmic(float3 x) {
@@ -171,7 +182,7 @@ class PostFx {
                 float2 uv = p / size;
                 float2 d = uv - 0.5;
                 float r2 = dot(d, d);
-                float2 ca = d * r2 * 2.5;
+                float2 ca = d * r2 * 2.5 * intensity;
                 float3 c = float3(content.eval(p + ca).r, content.eval(p).g, content.eval(p - ca).b);
                 float3 n = content.eval(p + float2(0.0, -1.0)).rgb;
                 float3 s = content.eval(p + float2(0.0, 1.0)).rgb;
@@ -182,11 +193,12 @@ class PostFx {
                 float3 amp = sqrt(clamp(min(mn, 1.0 - mx) / max(mx, float3(0.0001)), 0.0, 1.0));
                 float3 wt = -amp * sharp;
                 c = (c + (n + s + e + w) * wt) / (1.0 + 4.0 * wt);
-                c = filmic(c * exposure);
+                float3 graded = filmic(c * exposure);
+                c = mix(c, graded, intensity);
                 float l = dot(c, float3(0.2126, 0.7152, 0.0722));
-                c = mix(float3(l), c, 1.18);
-                c *= mix(float3(1.0), tint, 0.10);
-                c *= 1.0 - smoothstep(0.18, 0.75, r2) * 0.5;
+                c = mix(float3(l), c, 1.0 + 0.18 * intensity);
+                c *= mix(float3(1.0), tint, 0.10 * intensity);
+                c *= 1.0 - smoothstep(0.18, 0.75, r2) * 0.5 * intensity;
                 c += (hash(floor(p * 0.5) + floor(time * 12.0) * 7.0) - 0.5) * 0.012;
                 return half4(clamp(c, 0.0, 1.0), 1.0);
             }

@@ -28,7 +28,7 @@ private class Hit(val x: Float, val y: Float, val w: Float, val h: Float, val ac
 
 /** The whole game UI: menus, network screens, lobby, level select and gameplay. */
 class App(val platform: Platform) {
-    enum class Screen { MAIN, NETWORK, HOSTING, CONNECTING, LOBBY, LEVELS, GAME, SETTINGS, CHARS }
+    enum class Screen { MAIN, NETWORK, HOSTING, CONNECTING, LOBBY, LEVELS, GAME, SETTINGS, CHARS, CONTROLS }
 
     var screen = Screen.MAIN
     private var time = 0f
@@ -53,6 +53,8 @@ class App(val platform: Platform) {
     var controlScale = (platform.prefGet("ctrl") ?: "1.0").toFloatOrNull() ?: 1f
     var gfxQuality = (platform.prefGet("gfx") ?: "0").toIntOrNull()?.coerceIn(0, 1) ?: 0
     var showFps = platform.prefGet("fps") == "1"
+    /** Post-processing intensity: 0 = off, 1 = soft, 2 = normal. */
+    var glowLevel = (platform.prefGet("glow") ?: "2").toIntOrNull()?.coerceIn(0, 2) ?: 2
     private var fpsEma = 60f
     /** Accent colour of the current world, used by the GPU colour grade. */
     var tint = Pal.THEMES[0].top
@@ -97,6 +99,7 @@ class App(val platform: Platform) {
     init {
         platform.music(musicOn)
         platform.setGraphics(gfxQuality)
+        platform.setGlow(glowLevel)
         // synthesise material textures in the background so levels open without a hitch
         Thread {
             for (w in 0..4) { Materials.get("rock$w"); Materials.get("wall$w") }
@@ -106,18 +109,38 @@ class App(val platform: Platform) {
     }
 
     // ================================================================== input API
-    fun touchDown(id: Int, x: Float, y: Float) { pointers[id] = Pointer(x, y, x, y, System.currentTimeMillis()) }
+    fun touchDown(id: Int, x: Float, y: Float) {
+        pointers[id] = Pointer(x, y, x, y, System.currentTimeMillis())
+        if (screen == Screen.CONTROLS && y > editorTop) {
+            val b = overBtn(x, y) ?: overStick(x, y)
+            if (b != null) { dragId = id; dragKey = b.key; selectedKey = b.key; dragDx = b.x - x; dragDy = b.y - y; editorDirty = true }
+        }
+        if (screen == Screen.GAME && ctlStyle == 1) {
+            val who = stickZone(x, y)
+            if (who >= 0 && overBtn(x, y) == null) stickOrigin[id] = floatArrayOf(x, y, who.toFloat())
+        }
+    }
     fun touchMove(id: Int, x: Float, y: Float) {
         val p = pointers[id] ?: return
+        if (id == dragId && screen == Screen.CONTROLS) {
+            val k = dragKey ?: return
+            val o = ctlOverride[k] ?: floatArrayOf(0f, 0f, 1f)
+            o[0] = ((x + dragDx) / lastW).coerceIn(0.03f, 0.97f); o[1] = ((y + dragDy) / lastH).coerceIn(0.1f, 0.97f)
+            ctlOverride[k] = o
+            p.moved = true; p.x = x; p.y = y
+            return
+        }
         if (abs(x - p.sx) + abs(y - p.sy) > 24f) p.moved = true
         if (screen == Screen.LEVELS || screen == Screen.NETWORK) { scroll += (y - p.y) }
         p.x = x; p.y = y
     }
     fun touchUp(id: Int, x: Float, y: Float) {
+        stickOrigin.remove(id)
+        if (id == dragId) { dragId = -1; dragKey = null; saveControls() }
         val p = pointers.remove(id) ?: return
         if (!p.moved && System.currentTimeMillis() - p.t < 600) taps.add(floatArrayOf(p.sx, p.sy))
     }
-    fun touchCancel(id: Int) { pointers.remove(id) }
+    fun touchCancel(id: Int) { pointers.remove(id); stickOrigin.remove(id); if (id == dragId) { dragId = -1; dragKey = null } }
     fun keyDown(k: Int) { if (keys.add(k)) keyPresses.add(k) }
     fun keyUp(k: Int) { keys.remove(k) }
     fun back() = keyPresses.add(Key.BACK)
@@ -217,33 +240,103 @@ class App(val platform: Platform) {
     }
 
     // ================================================================== controls
-    private class Btn(val x: Float, val y: Float, val r: Float, val kind: Int, val who: Int)
+    private class Btn(val x: Float, val y: Float, val r: Float, val kind: Int, val who: Int, val key: String)
     private val ctrl = ArrayList<Btn>()
+
+    // control settings (persisted)
+    /** 0 = buttons, 1 = floating joystick. */
+    var ctlStyle = (platform.prefGet("ctl_style") ?: "0").toIntOrNull() ?: 0
+    var ctlAlpha = (platform.prefGet("ctl_alpha") ?: "1.0").toFloatOrNull() ?: 1f
+    var ctlLeftHanded = platform.prefGet("ctl_left") == "1"
+    var ctlHaptic = platform.prefGet("ctl_haptic") != "0"
+    var ctlSwipeJump = platform.prefGet("ctl_swipe") == "1"
+    /** Per-button overrides: key -> (x/width, y/height, size multiplier). */
+    private val ctlOverride = HashMap<String, FloatArray>().also { m ->
+        (platform.prefGet("ctl_layout") ?: "").split(";").forEach { e ->
+            val kv = e.split("="); if (kv.size == 2) { val v = kv[1].split(",").mapNotNull { it.toFloatOrNull() }; if (v.size == 3) m[kv[0]] = v.toFloatArray() }
+        }
+    }
+    private var editLocal = false
+    private var selectedKey: String? = null
+    private var dragId = -1
+    private var dragKey: String? = null
+    private var dragDx = 0f; private var dragDy = 0f
+    private var editorDirty = false
+    private var editorTop = 0f
+    private var lastW = 1f; private var lastH = 1f
+    private val stickOrigin = HashMap<Int, FloatArray>()
+    private val pressedBefore = HashSet<String>()
+
+    private fun saveControls() {
+        platform.prefPut("ctl_layout", ctlOverride.entries.joinToString(";") { "${it.key}=${it.value.joinToString(",")}" })
+        platform.prefPut("ctl_style", "$ctlStyle"); platform.prefPut("ctl_alpha", "$ctlAlpha")
+        platform.prefPut("ctl_left", if (ctlLeftHanded) "1" else "0"); platform.prefPut("ctl_haptic", if (ctlHaptic) "1" else "0")
+        platform.prefPut("ctl_swipe", if (ctlSwipeJump) "1" else "0")
+    }
 
     private fun layoutControls(g: Gfx, local: Boolean) {
         ctrl.clear()
         val h = g.height; val w = g.width
+        lastW = w; lastH = h
+        val mode = if (local) "L" else "N"
+        fun add(x: Float, y: Float, r: Float, kind: Int, who: Int) {
+            val key = "$mode${who}k$kind"
+            val mx = if (ctlLeftHanded && !local) w - x else x
+            val o = ctlOverride[key]
+            val joyHidden = ctlStyle == 1 && kind != 2
+            if (joyHidden) return
+            if (o != null) ctrl += Btn(o[0] * w, o[1] * h, r * o[2], kind, who, key)
+            else ctrl += Btn(mx, y, r, kind, who, key)
+        }
         if (!local) {
             val r = h * 0.085f * controlScale
             val m = r * 0.35f
             val by = h - m - r
-            ctrl += Btn(m + r, by, r, 0, 0)
-            ctrl += Btn(m + r * 3.3f, by, r, 1, 0)
-            ctrl += Btn(w - m - r * 1.25f, by - r * 0.15f, r * 1.25f, 2, 0)
-            ctrl += Btn(w - m - r * 3.55f, by + r * 0.2f, r * 0.8f, 3, 0)
+            add(m + r, by, r, 0, 0)
+            add(m + r * 3.3f, by, r, 1, 0)
+            add(w - m - r * 1.25f, by - r * 0.15f, r * 1.25f, 2, 0)
+            add(w - m - r * 3.55f, by + r * 0.2f, r * 0.8f, 3, 0)
         } else {
             val r = h * 0.072f * controlScale
             val m = r * 0.35f
             val by = h - m - r
-            ctrl += Btn(m + r, by, r, 0, 0)
-            ctrl += Btn(m + r * 3.2f, by, r * 0.85f, 3, 0)
-            ctrl += Btn(m + r * 5.4f, by, r, 1, 0)
-            ctrl += Btn(m + r * 3.2f, by - r * 2.3f, r, 2, 0)
-            ctrl += Btn(w - m - r * 5.4f, by, r, 0, 1)
-            ctrl += Btn(w - m - r * 3.2f, by, r * 0.85f, 3, 1)
-            ctrl += Btn(w - m - r, by, r, 1, 1)
-            ctrl += Btn(w - m - r * 3.2f, by - r * 2.3f, r, 2, 1)
+            add(m + r, by, r, 0, 0)
+            add(m + r * 3.2f, by, r * 0.85f, 3, 0)
+            add(m + r * 5.4f, by, r, 1, 0)
+            if (ctlStyle == 1) add(m + r, by - r * 3.4f, r, 2, 0) else add(m + r * 3.2f, by - r * 2.3f, r, 2, 0)
+            add(w - m - r * 5.4f, by, r, 0, 1)
+            add(w - m - r * 3.2f, by, r * 0.85f, 3, 1)
+            add(w - m - r, by, r, 1, 1)
+            if (ctlStyle == 1) add(w - m - r, by - r * 3.4f, r, 2, 1) else add(w - m - r * 3.2f, by - r * 2.3f, r, 2, 1)
         }
+    }
+
+    /** Which player's joystick zone a touch belongs to (-1 = none). */
+    private fun stickZone(x: Float, y: Float): Int {
+        if (y < lastH * 0.12f) return -1
+        val local = session?.mode == Session.LOCAL
+        if (local) return if (x < lastW * 0.45f) 0 else if (x > lastW * 0.55f) 1 else -1
+        val left = if (ctlLeftHanded) x > lastW * 0.55f else x < lastW * 0.45f
+        return if (left) 0 else -1
+    }
+
+    /** Joystick "handle" shown in the editor so its rest position can be dragged. */
+    private fun stickRest(who: Int, local: Boolean): Btn {
+        val mode = if (local) "L" else "N"
+        val key = "$mode${who}stick"
+        val r = lastH * 0.11f * controlScale
+        val o = ctlOverride[key]
+        val dx = if (local) (if (who == 0) lastW * 0.19f else lastW * 0.81f) else if (ctlLeftHanded) lastW * 0.84f else lastW * 0.16f
+        return if (o != null) Btn(o[0] * lastW, o[1] * lastH, r * o[2], 9, who, key) else Btn(dx, lastH * 0.8f, r, 9, who, key)
+    }
+
+    private fun overStick(x: Float, y: Float): Btn? {
+        if (ctlStyle != 1) return null
+        for (who in 0..(if (editLocal) 1 else 0)) {
+            val b = stickRest(who, editLocal)
+            if ((x - b.x) * (x - b.x) + (y - b.y) * (y - b.y) < b.r * b.r) return b
+        }
+        return null
     }
 
     private fun overBtn(x: Float, y: Float): Btn? {
@@ -260,10 +353,27 @@ class App(val platform: Platform) {
         val local = s.mode == Session.LOCAL
         layoutControls(g, local)
         val bits = IntArray(2)
-        if (!paused) for (p in pointers.values) {
-            val b = overBtn(p.x, p.y) ?: continue
-            bits[b.who] = bits[b.who] or when (b.kind) { 0 -> In.LEFT; 1 -> In.RIGHT; 2 -> In.JUMP; else -> In.DOWN }
+        val nowPressed = HashSet<String>()
+        if (!paused) {
+            for ((id, p) in pointers) {
+                val o = stickOrigin[id]
+                if (o != null) {
+                    val who = o[2].toInt()
+                    val dx = p.x - o[0]; val dy = p.y - o[1]
+                    val dead = g.height * 0.035f
+                    if (dx < -dead) bits[who] = bits[who] or In.LEFT
+                    if (dx > dead) bits[who] = bits[who] or In.RIGHT
+                    if (dy > dead * 1.6f && abs(dy) > abs(dx) * 0.8f) bits[who] = bits[who] or In.DOWN
+                    if (ctlSwipeJump && dy < -dead * 1.6f && abs(dy) > abs(dx) * 0.6f) bits[who] = bits[who] or In.JUMP
+                    continue
+                }
+                val b = overBtn(p.x, p.y) ?: continue
+                bits[b.who] = bits[b.who] or when (b.kind) { 0 -> In.LEFT; 1 -> In.RIGHT; 2 -> In.JUMP; else -> In.DOWN }
+                nowPressed += b.key
+            }
         }
+        if (ctlHaptic && vibrateOn) for (k in nowPressed) if (k !in pressedBefore) { platform.vibrate(12); break }
+        pressedBefore.clear(); pressedBefore.addAll(nowPressed)
         fun k(code: Int, bit: Int, who: Int) { if (code in keys) bits[who] = bits[who] or bit }
         if (local) {
             k(Key.LEFT, In.LEFT, 0); k(Key.RIGHT, In.RIGHT, 0); k(Key.JUMP, In.JUMP, 0); k(Key.DOWN, In.DOWN, 0)
@@ -275,6 +385,103 @@ class App(val platform: Platform) {
         // cancel contradictory directions
         for (i in 0..1) if (bits[i] and 3 == 3) bits[i] = bits[i] and 3.inv()
         return bits[0] to bits[1]
+    }
+
+    /** Draws the on-screen controls (also used by the editor). */
+    private fun drawControls(g: Gfx, local: Boolean, colorFor: (Int) -> Int, editing: Boolean) {
+        val base = (0.22f * ctlAlpha).coerceIn(0.05f, 0.9f)
+        for (b in ctrl) {
+            val pressed = !editing && pointers.values.any { overBtn(it.x, it.y) === b }
+            val c = colorFor(b.who)
+            val a = if (pressed) (base * 2.5f).coerceAtMost(0.9f) else base
+            g.fillOval(b.x - b.r, b.y - b.r, b.r * 2, b.r * 2, Fill.radial(b.x, b.y, b.r, Col.alpha(c, a), Col.alpha(Col.darken(c, 0.5f), a * 0.8f)))
+            val sel = editing && b.key == selectedKey
+            g.strokeOval(b.x - b.r, b.y - b.r, b.r * 2, b.r * 2, if (sel) 5f else 2.5f, if (sel) Col.rgb(0xFFE070) else Col.alpha(Col.WHITE, (if (pressed) 0.9f else 0.45f) * ctlAlpha.coerceIn(0.4f, 1.5f)))
+            val ar = b.r * 0.4f
+            val xs = FloatArray(3); val ys = FloatArray(3)
+            when (b.kind) {
+                0 -> { xs[0] = b.x - ar; ys[0] = b.y; xs[1] = b.x + ar * 0.6f; ys[1] = b.y - ar; xs[2] = b.x + ar * 0.6f; ys[2] = b.y + ar }
+                1 -> { xs[0] = b.x + ar; ys[0] = b.y; xs[1] = b.x - ar * 0.6f; ys[1] = b.y - ar; xs[2] = b.x - ar * 0.6f; ys[2] = b.y + ar }
+                3 -> { xs[0] = b.x; ys[0] = b.y + ar; xs[1] = b.x + ar; ys[1] = b.y - ar * 0.6f; xs[2] = b.x - ar; ys[2] = b.y - ar * 0.6f }
+                else -> { xs[0] = b.x; ys[0] = b.y - ar; xs[1] = b.x + ar; ys[1] = b.y + ar * 0.6f; xs[2] = b.x - ar; ys[2] = b.y + ar * 0.6f }
+            }
+            g.fillPoly(xs, ys, 3, Fill.solid(Col.alpha(Col.WHITE, (if (pressed) 0.95f else 0.7f) * ctlAlpha.coerceIn(0.5f, 1.3f))))
+        }
+        if (ctlStyle == 1) {
+            // joystick: active sticks where the thumb landed, faint rest rings otherwise
+            val active = HashSet<Int>()
+            if (!editing) for ((id, o) in stickOrigin) {
+                val p = pointers[id] ?: continue
+                val who = o[2].toInt(); active += who
+                val r = g.height * 0.11f * controlScale
+                val c = colorFor(who)
+                g.fillOval(o[0] - r, o[1] - r, r * 2, r * 2, Fill.radial(o[0], o[1], r, Col.alpha(c, base * 0.8f), Col.alpha(c, base * 0.2f)))
+                g.strokeOval(o[0] - r, o[1] - r, r * 2, r * 2, 2.5f, Col.alpha(Col.WHITE, 0.5f))
+                var dx = p.x - o[0]; var dy = p.y - o[1]
+                val d = kotlin.math.sqrt(dx * dx + dy * dy)
+                if (d > r * 0.6f) { dx = dx / d * r * 0.6f; dy = dy / d * r * 0.6f }
+                g.fillOval(o[0] + dx - r * 0.42f, o[1] + dy - r * 0.42f, r * 0.84f, r * 0.84f, Fill.radial(o[0] + dx, o[1] + dy, r * 0.42f, Col.alpha(Col.WHITE, 0.6f), Col.alpha(c, 0.5f)))
+            }
+            for (who in 0..(if (local) 1 else 0)) if (who !in active) {
+                val b = stickRest(who, local)
+                val sel = editing && b.key == selectedKey
+                g.strokeOval(b.x - b.r, b.y - b.r, b.r * 2, b.r * 2, if (sel) 5f else 2.5f, if (sel) Col.rgb(0xFFE070) else Col.alpha(Col.WHITE, 0.3f * ctlAlpha.coerceIn(0.5f, 1.5f)))
+                g.fillOval(b.x - b.r * 0.42f, b.y - b.r * 0.42f, b.r * 0.84f, b.r * 0.84f, Fill.solid(Col.alpha(colorFor(who), base)))
+            }
+        }
+    }
+
+    private fun drawControlsEditor(g: Gfx) {
+        menuBackground(g)
+        val h = g.height; val w = g.width
+        g.fillRect(0f, 0f, w, h, Fill.solid(Col.argb(90, 0, 0, 0)))
+        // a sketch of the level area so placement is meaningful
+        val sc = min(w / Level.W, h * 0.925f / Level.H)
+        val lx = (w - Level.W * sc) / 2; val ly = h * 0.075f + (h * 0.925f - Level.H * sc) / 2
+        g.strokeRoundRect(lx, ly, Level.W * sc, Level.H * sc, 12f, 2f, Col.argb(90, 255, 255, 255))
+        g.text("Поле уровня", w / 2, ly + Level.H * sc / 2, h * 0.03f, Col.argb(70, 255, 255, 255), 1, true)
+        layoutControls(g, editLocal)
+        drawControls(g, editLocal, { who -> if (editLocal) (if (who == 0) Pal.ION else Pal.SPORE) else Pal.ION }, true)
+        // toolbar
+        val bh = h * 0.07f; val gap = w * 0.006f
+        val labels = 8
+        val bw = (w - gap * (labels + 1)) / labels
+        var x = gap; val y = h * 0.012f
+        fun tb(label: String, color: Int = Col.rgb(0x34407A), action: () -> Unit) { button(g, x, y, bw, bh, label, color, small = true, action = action); x += bw + gap }
+        tb(if (editLocal) "Один экран" else "По сети") { editLocal = !editLocal; selectedKey = null }
+        tb(if (ctlStyle == 1) "Джойстик" else "Кнопки", Col.rgb(0x6A4BC4)) { ctlStyle = 1 - ctlStyle; selectedKey = null; saveControls() }
+        tb("Размер −") { resize(0.9f) }
+        tb("Размер +") { resize(1.1f) }
+        tb("Видно ${(ctlAlpha * 100).toInt()}%") { ctlAlpha = when { ctlAlpha < 0.6f -> 1f; ctlAlpha < 1.4f -> 1.8f; else -> 0.45f }; saveControls() }
+        tb(if (ctlLeftHanded) "Левша: да" else "Левша: нет") { ctlLeftHanded = !ctlLeftHanded; saveControls() }
+        tb("Сброс", Col.rgb(0x7A3A4A)) {
+            val prefix = if (editLocal) "L" else "N"
+            ctlOverride.keys.removeAll { it.startsWith(prefix) }; selectedKey = null; saveControls(); toastMsg("Раскладка сброшена")
+        }
+        tb("Готово", Col.rgb(0x2F9E5B)) { saveControls(); screen = Screen.SETTINGS }
+        val y2 = y + bh + h * 0.012f
+        val bw2 = w * 0.2f
+        button(g, gap, y2, bw2, bh * 0.85f, if (ctlHaptic) "Вибро-отклик: вкл" else "Вибро-отклик: выкл", Col.rgb(0x2A3050), small = true) { ctlHaptic = !ctlHaptic; saveControls() }
+        if (ctlStyle == 1) button(g, gap * 2 + bw2, y2, bw2 * 1.2f, bh * 0.85f, if (ctlSwipeJump) "Прыжок свайпом вверх: вкл" else "Прыжок свайпом вверх: выкл", Col.rgb(0x2A3050), small = true) { ctlSwipeJump = !ctlSwipeJump; saveControls() }
+        editorTop = y2 + bh
+        val hint = if (selectedKey != null) "Перетаскивайте кнопки пальцем · «Размер» меняет выбранную кнопку" else "Перетаскивайте кнопки пальцем · без выбора «Размер» меняет все кнопки"
+        g.text(hint, w / 2, h * 0.985f, h * 0.026f, Col.argb(200, 220, 230, 255), 1)
+    }
+
+    private fun resize(f: Float) {
+        val sel = selectedKey
+        if (sel != null) {
+            val b = ctrl.firstOrNull { it.key == sel }
+            val o = ctlOverride[sel] ?: floatArrayOf((b?.x ?: 0f) / lastW, (b?.y ?: 0f) / lastH, 1f)
+            if (b == null && !sel.endsWith("stick")) return
+            if (ctlOverride[sel] == null && sel.endsWith("stick")) { val st = stickRest(sel[1] - '0', editLocal); o[0] = st.x / lastW; o[1] = st.y / lastH }
+            o[2] = (o[2] * f).coerceIn(0.5f, 2.2f)
+            ctlOverride[sel] = o
+        } else {
+            controlScale = (controlScale * f).coerceIn(0.6f, 1.8f)
+            platform.prefPut("ctrl", "$controlScale")
+        }
+        saveControls()
     }
 
     // ================================================================== taps
@@ -294,6 +501,8 @@ class App(val platform: Platform) {
     }
 
     private fun onFreeTap(x: Float, y: Float) {
+        if (screen == Screen.CONTROLS) { if (y > editorTop && overBtn(x, y) == null && overStick(x, y) == null) selectedKey = null; return }
+        if (screen == Screen.GAME && ctlStyle == 1 && stickZone(x, y) >= 0) return
         if (screen != Screen.GAME) return
         val s = session ?: return
         if (hintT > 0f) { hintT = 0f; return }
@@ -312,6 +521,7 @@ class App(val platform: Platform) {
             Screen.MAIN -> platform.exit()
             Screen.NETWORK, Screen.SETTINGS -> screen = Screen.MAIN
             Screen.CHARS -> screen = Screen.LEVELS
+            Screen.CONTROLS -> { saveControls(); screen = Screen.SETTINGS }
             Screen.HOSTING, Screen.CONNECTING -> leaveSession()
             Screen.LOBBY -> leaveSession()
             Screen.LEVELS -> screen = if (session?.mode == Session.LOCAL) Screen.MAIN else Screen.LOBBY
@@ -474,6 +684,7 @@ class App(val platform: Platform) {
             Screen.GAME -> drawGame(world, g, dt)
             Screen.SETTINGS -> drawSettings(g)
             Screen.CHARS -> drawChars(g)
+            Screen.CONTROLS -> drawControlsEditor(g)
         }
         if (showFps) {
             val st = platform.graphicsStatus()
@@ -535,7 +746,7 @@ class App(val platform: Platform) {
         title(g, "Настройки", h * 0.13f, h * 0.08f)
         val pw = min(w * 0.6f, h * 1.3f); val px = w / 2 - pw / 2
         panel(g, px, h * 0.17f, pw, h * 0.71f)
-        val bh = h * 0.066f
+        val bh = h * 0.06f
         var y = h * 0.195f
         val lx = px + pw * 0.05f
         fun row(label: String, value: String, action: () -> Unit) {
@@ -551,11 +762,12 @@ class App(val platform: Platform) {
             gfxQuality = 1 - gfxQuality; platform.prefPut("gfx", "$gfxQuality"); platform.setGraphics(gfxQuality)
             toastMsg(if (gfxQuality == 0) "Ультра: свечение, кино-цвет, апскейл и генерация кадров" else "Высокая: без постобработки — для слабых телефонов")
         }
-        row("FPS на экране", if (showFps) "Вкл" else "Выкл") { showFps = !showFps; platform.prefPut("fps", if (showFps) "1" else "0") }
-        row("Размер кнопок", "${(controlScale * 100).toInt()}%") {
-            controlScale = when { controlScale < 0.95f -> 1f; controlScale < 1.15f -> 1.25f; else -> 0.85f }
-            platform.prefPut("ctrl", "$controlScale")
+        row("Свечение и эффекты", when (glowLevel) { 0 -> "Выкл"; 1 -> "Мягко"; else -> "Обычно" }) {
+            glowLevel = (glowLevel + 2) % 3; platform.prefPut("glow", "$glowLevel"); platform.setGlow(glowLevel)
+            toastMsg(when (glowLevel) { 0 -> "Без свечения: только чёткость и цвет"; 1 -> "Мягкое свечение — бережнее для глаз"; else -> "Обычное свечение" })
         }
+        row("FPS на экране", if (showFps) "Вкл" else "Выкл") { showFps = !showFps; platform.prefPut("fps", if (showFps) "1" else "0") }
+        row("Управление", "Настроить…") { editLocal = session?.mode == Session.LOCAL; selectedKey = null; screen = Screen.CONTROLS }
         row("Прогресс", "Сбросить") {
             unlocked = 0; platform.prefPut("unlocked", "0")
             for (i in 0 until 30) { stars[i] = 0; bestTime[i] = 0; platform.prefPut("stars$i", "0"); platform.prefPut("time$i", "0") }
@@ -967,22 +1179,7 @@ class App(val platform: Platform) {
 
         // controls
         layoutControls(g, s.mode == Session.LOCAL)
-        for (b in ctrl) {
-            val pressed = pointers.values.any { overBtn(it.x, it.y) === b }
-            val c = when { s.mode == Session.LOCAL -> if (b.who == 0) Pal.ION else Pal.SPORE; s.localIdx == ION -> Pal.ION; else -> Pal.SPORE }
-            val a = if (pressed) 0.55f else 0.22f
-            g.fillOval(b.x - b.r, b.y - b.r, b.r * 2, b.r * 2, Fill.radial(b.x, b.y, b.r, Col.alpha(c, a), Col.alpha(Col.darken(c, 0.5f), a * 0.8f)))
-            g.strokeOval(b.x - b.r, b.y - b.r, b.r * 2, b.r * 2, 2.5f, Col.alpha(Col.WHITE, if (pressed) 0.9f else 0.45f))
-            val ar = b.r * 0.4f
-            val xs = FloatArray(3); val ys = FloatArray(3)
-            when (b.kind) {
-                0 -> { xs[0] = b.x - ar; ys[0] = b.y; xs[1] = b.x + ar * 0.6f; ys[1] = b.y - ar; xs[2] = b.x + ar * 0.6f; ys[2] = b.y + ar }
-                1 -> { xs[0] = b.x + ar; ys[0] = b.y; xs[1] = b.x - ar * 0.6f; ys[1] = b.y - ar; xs[2] = b.x - ar * 0.6f; ys[2] = b.y + ar }
-                3 -> { xs[0] = b.x; ys[0] = b.y + ar; xs[1] = b.x + ar; ys[1] = b.y - ar * 0.6f; xs[2] = b.x - ar; ys[2] = b.y - ar * 0.6f }
-                else -> { xs[0] = b.x; ys[0] = b.y - ar; xs[1] = b.x + ar; ys[1] = b.y + ar * 0.6f; xs[2] = b.x - ar; ys[2] = b.y + ar * 0.6f }
-            }
-            g.fillPoly(xs, ys, 3, Fill.solid(Col.alpha(Col.WHITE, if (pressed) 0.95f else 0.7f)))
-        }
+        drawControls(g, s.mode == Session.LOCAL, { who -> when { s.mode == Session.LOCAL -> if (who == 0) Pal.ION else Pal.SPORE; s.localIdx == ION -> Pal.ION; else -> Pal.SPORE } }, false)
 
         // death overlay
         if (sim.phase == Sim.DEAD) {

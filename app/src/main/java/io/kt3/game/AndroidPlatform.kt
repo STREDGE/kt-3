@@ -200,6 +200,8 @@ class AndroidPlatform(private val activity: Activity, private val post: (() -> U
     @Volatile var graphicsQuality = 0
     @Volatile var status = ""
     override fun setGraphics(quality: Int) { graphicsQuality = quality }
+    @Volatile var glowLevel = 2
+    override fun setGlow(level: Int) { glowLevel = level }
     override fun graphicsStatus(): String = status
 
     override val tailscale: Tailscale = AndroidTailscale(activity)

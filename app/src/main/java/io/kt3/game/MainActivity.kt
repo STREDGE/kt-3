@@ -180,6 +180,7 @@ class GameView(ctx: Context) : SurfaceView(ctx), SurfaceHolder.Callback {
                     ug.width = c.width.toFloat(); ug.height = c.height.toFloat()
                     try {
                         fx.pace(dt * 1000f, refreshHz)
+                        fx.glow = pl?.glowLevel ?: 2
                         fx.frame(c, c.width, c.height, clock, a.tint) { wc, uc -> g.canvas = wc; ug.canvas = uc; a.frame(g, dt, ug) }
                         pl?.status = "${fx.shaderMode} · ${refreshHz.toInt()} Гц · рендер ${(fx.scale * 100).toInt()}%"
                     } catch (e: Throwable) {
