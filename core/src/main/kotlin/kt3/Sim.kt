@@ -5,6 +5,7 @@ import java.io.DataOutputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import kotlin.math.abs
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -52,9 +53,12 @@ object Ev {
     const val DOOR = 14
     const val BEEP = 15
     const val BOOM = 16
+    const val SAVE = 17      // checkpoint reached
+    const val RESPAWN = 18   // back at the last checkpoint
+    const val CHAIN = 19     // the chain snapped taut
 
     /** Events that only the authoritative simulation reports. */
-    fun authoritative(t: Int) = t == DIE || t == GEM || t == WIN || t == KEY || t == UNLOCK || t == TELEPORT
+    fun authoritative(t: Int) = t == DIE || t == GEM || t == WIN || t == KEY || t == UNLOCK || t == TELEPORT || t == SAVE || t == RESPAWN
 }
 
 object Cause {
@@ -171,6 +175,15 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
         px.copyInto(prevPx); py.copyInto(prevPy); bx.copyInto(prevBx); by.copyInto(prevBy); platT.copyInto(prevPlatT)
     }
     val mineT = IntArray(level.mines.size) // 0 idle, >0 fuse ticks left, -1 exploded
+    /** Checkpoint flags touched so far (bit per flag). */
+    var cpFlags = 0L
+
+    // ------------------------------------------------------------ checkpoints
+    /** The last autosaved state; a death returns both players here instead of restarting. */
+    var checkpoint: ByteArray? = null
+        private set
+    private var cpWant = false
+    private var chainTaut = false
 
     // ------------------------------------------------------------ derived/static
     val chCount = IntArray(16)
@@ -192,6 +205,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
         level.doors.forEachIndexed { i, d -> doorOpen[i] = if (d.invert) 1f else 0f }
         level.levers.forEachIndexed { i, l -> leverOn[i] = l.initial }
         buttonT.fill(0); recvHit.fill(false); laserLen.fill(0f); keyState.fill(-1); locksOpen = 0; crumbleT.fill(0); plateDown.fill(false); mineT.fill(0)
+        cpFlags = 0L; checkpoint = null; cpWant = false; chainTaut = false
         events.clear()
     }
 
@@ -217,6 +231,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
         for (v in crumbleT) o.writeShort(v)
         for (v in plateDown) o.writeBoolean(v)
         for (v in mineT) o.writeShort(v)
+        o.writeLong(cpFlags)
         o.flush()
         return bo.toByteArray()
     }
@@ -241,6 +256,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
         for (k in crumbleT.indices) crumbleT[k] = i.readShort().toInt()
         for (k in plateDown.indices) plateDown[k] = i.readBoolean()
         for (k in mineT.indices) mineT[k] = i.readShort().toInt()
+        cpFlags = i.readLong()
     }
 
     // ------------------------------------------------------------ geometry helpers
@@ -403,7 +419,15 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
         tick++
         if (phase == DEAD) {
             phaseT++
-            if (phaseT >= 75 && authority) reset()
+            if (phaseT >= 75 && authority) {
+                val cp = checkpoint
+                if (cp != null) {
+                    // back to the last checkpoint: the world as it was, both players together and still
+                    load(cp); phase = PLAY; phaseT = 0; deadWho = -1; cause = Cause.NONE
+                    for (p in 0..1) { pvx[p] = 0f; pvy[p] = 0f }
+                    emit(Ev.RESPAWN, (px[0] + px[1]) / 2 + Phys.PW / 2, (py[0] + py[1]) / 2 + Phys.PH / 2)
+                } else reset()
+            }
             return
         }
         if (phase == WIN) { phaseT++; return }
@@ -414,15 +438,129 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
         updateCrumbles()
         for (p in 0..1) updatePlayer(p, pin[p])
         updateBoxes()
+        if (level.rope && level.tether > 0f) chain()
         interactions()
         updateMines()
         updateLasers()
         hazards()
         checkExit()
+        checkpoints()
+    }
+
+    // ------------------------------------------------------------ chain
+    /**
+     * A real chain between the two: slack until it is fully stretched, then it
+     * holds. Whoever stands braced on the ground is hard to move; whoever hangs
+     * or runs off is pulled back, so you can swing on it, haul your partner up
+     * a wall, or drag them along — but never break it.
+     */
+    /** Where the chain bends over a rock edge (NaN when it runs straight). Used by the renderer too. */
+    val chainCorner = floatArrayOf(Float.NaN, Float.NaN)
+
+    private fun rockAt(x: Float, y: Float): Boolean {
+        val t = level.tile(floor(x).toInt(), floor(y).toInt())
+        return t == T.SOLID || t == T.CONV_L || t == T.CONV_R || t == T.LOCK && (locksOpen shr level.lockGroup[floor(y).toInt() * Level.W + floor(x).toInt()]) and 1L == 0L
+    }
+
+    private fun clearLine(x0: Float, y0: Float, x1: Float, y1: Float): Boolean {
+        val dx = x1 - x0; val dy = y1 - y0
+        val n = (sqrt(dx * dx + dy * dy) / 0.1f).toInt() + 1
+        for (k in 1 until n) { val t = k / n.toFloat(); if (rockAt(x0 + dx * t, y0 + dy * t)) return false }
+        return true
+    }
+
+    /** The rock corner the chain wraps around, if the straight line is blocked. */
+    private fun findCorner(ax: Float, ay: Float, bx: Float, by: Float, out: FloatArray): Boolean {
+        val dx = bx - ax; val dy = by - ay
+        val n = (sqrt(dx * dx + dy * dy) / 0.1f).toInt() + 1
+        var best = Float.MAX_VALUE
+        var found = false
+        for (k in 1 until n) {
+            val t = k / n.toFloat(); val x = ax + dx * t; val y = ay + dy * t
+            if (!rockAt(x, y)) continue
+            val cx = floor(x); val cy = floor(y)
+            for (oy in -1..2) for (ox in -1..2) {
+                // corners of the blocking tile and its neighbours, nudged out into the air
+                val px0 = cx + ox; val py0 = cy + oy
+                for ((sx, sy) in arrayOf(-0.03f to -0.03f, 0.03f to -0.03f, -0.03f to 0.03f, 0.03f to 0.03f)) {
+                    val qx = px0 + sx; val qy = py0 + sy
+                    if (rockAt(qx, qy)) continue
+                    if (!clearLine(ax, ay, qx, qy) || !clearLine(qx, qy, bx, by)) continue
+                    val l = sqrt((qx - ax) * (qx - ax) + (qy - ay) * (qy - ay)) + sqrt((bx - qx) * (bx - qx) + (by - qy) * (by - qy))
+                    if (l < best) { best = l; out[0] = qx; out[1] = qy; found = true }
+                }
+            }
+            break
+        }
+        return found
+    }
+
+    private val cornerTmp = FloatArray(2)
+
+    private fun chain() {
+        val ax = px[0] + Phys.PW / 2; val ay = py[0] + Phys.PH / 2
+        val bx2 = px[1] + Phys.PW / 2; val by2 = py[1] + Phys.PH / 2
+        val len = level.tether
+        // the chain runs straight, or bends over one rock edge like a rope over a pulley
+        var cx = bx2; var cy = by2
+        val bent = !clearLine(ax, ay, bx2, by2) && findCorner(ax, ay, bx2, by2, cornerTmp)
+        if (bent) { cx = cornerTmp[0]; cy = cornerTmp[1]; chainCorner[0] = cx; chainCorner[1] = cy } else { chainCorner[0] = Float.NaN; chainCorner[1] = Float.NaN }
+        // direction each player is pulled in (towards the partner, or towards the corner)
+        var nax = (if (bent) cx else bx2) - ax; var nay = (if (bent) cy else by2) - ay
+        var nbx = (if (bent) cx else ax) - bx2; var nby = (if (bent) cy else ay) - by2
+        val la = sqrt(nax * nax + nay * nay).coerceAtLeast(1e-4f); val lb = sqrt(nbx * nbx + nby * nby).coerceAtLeast(1e-4f)
+        val d = if (bent) la + lb else la
+        if (d <= len) { chainTaut = false; return }
+        nax /= la; nay /= la; nbx /= lb; nby /= lb
+        // resistance: a braced player (on the ground, not walking towards the partner) anchors the chain
+        fun weight(p: Int, towardsX: Float): Float {
+            if (pground[p] == 0) return 1f
+            val dir = (if (pin[p] and In.RIGHT != 0) 1f else 0f) - (if (pin[p] and In.LEFT != 0) 1f else 0f)
+            return when {
+                dir * towardsX > 0.2f -> 1f     // walking towards the partner: gives way
+                dir != 0f -> 0.3f               // walking away: drags the partner along
+                else -> 0.14f                   // standing braced
+            }
+        }
+        val wa = weight(0, nax); val wb = weight(1, nbx)
+        val excess = d - len
+        val ka = wa / (wa + wb); val kb = wb / (wa + wb)
+        for (p in 0..1) {
+            val k = if (p == 0) ka else kb
+            val mx = (if (p == 0) nax else nbx) * excess * k; val my = (if (p == 0) nay else nby) * excess * k
+            val sy = sweepY(px[p], py[p], Phys.PW, Phys.PH, my, p, p); py[p] += sy
+            val sx = sweepX(px[p], py[p], Phys.PW, Phys.PH, mx, p, p); px[p] += sx
+            if (sy < -0.001f) pground[p] = 0
+        }
+        // the chain does not stretch: cancel the speed with which each moves away along the chain
+        val va = -(pvx[0] * nax + pvy[0] * nay); val vb = -(pvx[1] * nbx + pvy[1] * nby)
+        val rel = va + vb
+        if (rel > 0f) {
+            pvx[0] += nax * rel * ka; pvy[0] += nay * rel * ka
+            pvx[1] += nbx * rel * kb; pvy[1] += nby * rel * kb
+            if (!chainTaut && rel > 3f) emit(Ev.CHAIN, if (bent) cx else (ax + bx2) / 2, if (bent) cy else (ay + by2) / 2)
+        }
+        chainTaut = true
+    }
+
+    // ------------------------------------------------------------ checkpoints
+    private fun checkpoints() {
+        if (phase != PLAY || !authority) return
+        level.checkpoints.forEachIndexed { i, c ->
+            if (cpFlags shr i and 1L != 0L) return@forEachIndexed
+            for (p in 0..1) if (overlap(px[p], py[p], Phys.PW, Phys.PH, c.x, c.y - 1f, 1f, 2f)) { cpFlags = cpFlags or (1L shl i); cpWant = true }
+        }
+        // save once both stand safely on the ground
+        if (cpWant && pground[0] != 0 && pground[1] != 0 && pground[0] !in 3000 until 3002 && pground[1] !in 3000 until 3002) {
+            cpWant = false
+            checkpoint = save()
+            emit(Ev.SAVE, (px[0] + px[1]) / 2 + Phys.PW / 2, min(py[0], py[1]))
+        }
     }
 
     private fun emit(type: Int, x: Float, y: Float, who: Int = -1) {
         if (!authority && Ev.authoritative(type)) return
+        if (type == Ev.LEVER || type == Ev.KEY || type == Ev.UNLOCK || type == Ev.GEM || type == Ev.TELEPORT) cpWant = true
         events.add(floatArrayOf(type.toFloat(), x, y, who.toFloat()))
     }
 
@@ -903,7 +1041,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
             }
         }
         if (phase == PLAY && timeLimitTicks > 0 && tick > timeLimitTicks) kill(-1, Cause.TIME)
-        if (phase == PLAY && level.tether > 0f) {
+        if (phase == PLAY && level.tether > 0f && !level.rope) {
             val dx = (px[0] - px[1]); val dy = (py[0] - py[1])
             if (dx * dx + dy * dy > level.tether * level.tether) kill(if (pin[0] != 0) 0 else 1, Cause.TETHER)
         }

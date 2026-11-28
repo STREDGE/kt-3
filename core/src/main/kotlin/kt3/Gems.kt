@@ -113,7 +113,7 @@ object GemArt {
             val fres = 0.08f + 0.92f * (1f - dnv).pow(3f)
             // internal return: brilliant cuts send light back through alternating facets
             val inner = (0.5f + 0.5f * sin(fi * 1.7f + angle * 16f)).let { it * it }
-            val base = Col.mix(Col.darken(color, 0.82f), Col.lighten(color, 0.25f), inner)
+            val base = Col.mix(Col.darken(color, 0.6f), Col.lighten(color, 0.4f), inner)
             var col = Col.mix(base, Col.mix(Col.rgb(0x0A0C12), Col.rgb(0xF4F8FF), sky), fres * 0.55f)
             col = Col.mix(col, Col.WHITE, window * 0.6f)
             // the key-light glint

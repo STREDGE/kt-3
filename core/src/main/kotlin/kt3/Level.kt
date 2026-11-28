@@ -39,6 +39,7 @@ object O {
     const val EXIT = 13
     const val DRONE = 14
     const val MINE = 15
+    const val CHECKPOINT = 16
 }
 
 const val ION = 0
@@ -78,6 +79,9 @@ class Level(
     val tiles: IntArray,
     val spawn: Array<FloatArray>,
     val objs: List<ObjDef>,
+    /** Chained by a physical chain: stretching it drags the partner instead of breaking. */
+    val rope: Boolean = false,
+    val chapter: Int = 0,
 ) {
     val w = W
     val h = H
@@ -97,6 +101,7 @@ class Level(
     val gems = objs.filter { it.type == O.GEM }
     val drones = objs.filter { it.type == O.DRONE }
     val mines = objs.filter { it.type == O.MINE }
+    val checkpoints = objs.filter { it.type == O.CHECKPOINT }
     val exits = Array(2) { e -> objs.first { it.type == O.EXIT && it.element == e } }
 
     /** Crumble cells in grid order. */
@@ -185,6 +190,8 @@ class LevelBuilder(val index: Int) {
     var world = 0
     var par = 90
     var tether = 0f
+    var rope = false
+    var chapter = 0
     var dark = false
     var map = ""
     val legend = HashMap<Char, Spec>()
@@ -233,6 +240,7 @@ class LevelBuilder(val index: Int) {
                 'K' -> objs += ObjDef(O.BOX, fx + 0.02f, fy + 0.04f, 0.96f, 0.96f)
                 'H' -> objs += ObjDef(O.BOX, fx + 0.02f, fy + 0.04f, 0.96f, 0.96f, heavy = true)
                 'k' -> objs += ObjDef(O.KEY, fx, fy, 1f, 1f)
+                'c' -> objs += ObjDef(O.CHECKPOINT, fx, fy, 1f, 1f)
                 else -> {
                     val spec = legend[c] ?: error("Level ${index + 1} '$name': unknown char '$c' at $cx,$cy")
                     val o = spec.build(cx, cy)
@@ -245,7 +253,7 @@ class LevelBuilder(val index: Int) {
             }
         }
         require(found.all { it }) { "Level ${index + 1} '$name': missing spawn or exit" }
-        return Level(index, name, hint, world, par, tether, dark, tiles, spawn, objs)
+        return Level(index, name, hint, world, par, tether, dark, tiles, spawn, objs, rope, chapter)
     }
 }
 

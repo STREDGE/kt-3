@@ -84,13 +84,15 @@ class ReachabilityTest {
                 val i = q.removeFirst(); val cx = i % W; val cy = i / W
                 for (d in intArrayOf(-1, 1)) if (pass(cx + d, cy)) push(cx + d, cy)
                 if (l.tile(cx, cy + 1) == T.ONEWAY && pass(cx, cy + 2)) push(cx, cy + 2) // drop through a board
-                var rise = 3
+                // chained levels: a partner on a ledge can haul you up as far as the chain reaches
+                var rise = if (l.rope) max(3, l.tether.toInt()) else 3
                 if (spring[i]) rise = 6
                 for (f in l.fans) if (f.x.toInt() == cx && cy <= f.y.toInt()) rise = max(rise, (f.y + 0.6f - l.fanReach[l.fans.indexOf(f)]).let { cy - it.toInt() + 1 })
                 // jumps: go up to a peak row, across, then land
                 for (peak in cy - 1 downTo cy - rise) {
                     if (!pass(cx, peak)) break
-                    for (dx in -4..4) {
+                    val reachX = if (l.rope) 6 else 4   // on a chain you can swing further than you jump
+                    for (dx in -reachX..reachX) {
                         val tx = cx + dx
                         var ok = true
                         val step = if (dx > 0) 1 else -1

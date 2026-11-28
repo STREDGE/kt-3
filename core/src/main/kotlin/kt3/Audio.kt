@@ -48,12 +48,15 @@ object Sfx {
     const val FAN = 25         // loop
     const val DRONE = 26       // loop
     const val DRIP = 27
-    const val COUNT = 28
+    const val SAVE = 28
+    const val RESPAWN = 29
+    const val CHAIN = 30
+    const val COUNT = 31
 
     fun isLoop(id: Int) = id == LASER_HUM || id == FAN || id == DRONE
 
     /** Bumped whenever the synthesis changes so cached WAVs are regenerated. */
-    const val VERSION = 4
+    const val VERSION = 5
     const val RATE = 44100
 
     fun forEvent(ev: Int): Int = when (ev) {
@@ -61,6 +64,7 @@ object Sfx {
         Ev.PLATE -> PLATE; Ev.SPRING -> SPRING; Ev.TELEPORT -> TELEPORT; Ev.KEY -> KEY
         Ev.UNLOCK -> UNLOCK; Ev.CRUMBLE -> CRUMBLE; Ev.WIN -> WIN; Ev.BUTTON -> BUTTON; Ev.DOOR -> DOOR
         Ev.BEEP -> BEEP; Ev.BOOM -> BOOM
+        Ev.SAVE -> SAVE; Ev.RESPAWN -> RESPAWN; Ev.CHAIN -> CHAIN
         else -> -1
     }
 
@@ -400,6 +404,23 @@ object Sfx {
                 it[i] = lp.p(saw) * 0.5f * (0.8f + 0.2f * sin(2f * PI.toFloat() * 30f * t)) + nz.p(r.nextFloat() * 2f - 1f) * 0.25f
             }
         }.let { loopify(finish(it, 0.45f, 0f), idx(0.15f)) }
+        SAVE -> buf(2.2f).also {
+            // a warm rising pair of glass bells: progress kept
+            for ((i, f) in floatArrayOf(784f, 1175f, 1568f).withIndex()) { mode(it, i * 0.11f, f, 1.6f, 0.3f); mode(it, i * 0.11f, f * 2.76f, 0.6f, 0.08f) }
+        }.let { finish(it, 0.45f, 0.4f, 1f) }
+        RESPAWN -> buf(1.4f).also {
+            sweep(it, 0f, 0.7f, 4000f, 300f, 3f, 0.3f, 57) { k -> sin(k * PI.toFloat()) }
+            for ((i, f) in floatArrayOf(523f, 659f, 784f).withIndex()) mode(it, 0.25f + i * 0.07f, f, 1f, 0.22f)
+        }.let { finish(it, 0.45f, 0.35f, 0.9f) }
+        CHAIN -> buf(0.8f).also {
+            // heavy chain snapping taut: a jangle of steel links and a dull clunk
+            val r = Random(58)
+            for (i in 0 until 9) {
+                val t = 0.09f * r.nextFloat(); val f = 1400f + 2600f * r.nextFloat()
+                mode(it, t, f, 0.12f + 0.1f * r.nextFloat(), 0.22f); mode(it, t, f * 1.47f, 0.08f, 0.12f); mode(it, t, f * 2.3f, 0.05f, 0.06f)
+            }
+            mode(it, 0f, 180f, 0.15f, 0.5f); burst(it, 0f, 0.05f, LP, 600f, 0.8f, 60f, 0.5f, 59)
+        }.let { finish(it, 0.5f, 0.2f, 0.6f) }
         DRIP -> buf(1.2f).also {
             // a water drop hitting a puddle: a tiny tick and a rising "plink" in a big cave
             burst(it, 0f, 0.004f, HP, 3000f, 0.7f, 800f, 0.3f, 56)

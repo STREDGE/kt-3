@@ -62,10 +62,21 @@ class App(val platform: Platform) {
     var difficulty = (platform.prefGet("diff") ?: "1").toIntOrNull()?.coerceIn(0, 2) ?: Diff.HARD
     /** Preferred look for each team on this device. */
     val mySkin = IntArray(2) { (platform.prefGet("skin$it") ?: "0").toIntOrNull()?.coerceIn(0, Skins.COUNT - 1) ?: 0 }
-    val nightmare = BooleanArray(30) { platform.prefGet("nm$it") == "1" }
+    val nightmare = BooleanArray(60) { platform.prefGet("nm$it") == "1" }
     var unlocked = (platform.prefGet("unlocked") ?: "0").toIntOrNull() ?: 0
-    val stars = IntArray(30) { (platform.prefGet("stars$it") ?: "0").toIntOrNull() ?: 0 }
-    val bestTime = IntArray(30) { (platform.prefGet("time$it") ?: "0").toIntOrNull() ?: 0 }
+    /** Chapter 2 progress, as a global level index (30..59); its first level is always open. */
+    var unlocked2 = ((platform.prefGet("unlocked2") ?: "30").toIntOrNull() ?: 30).coerceIn(30, 59)
+    val stars = IntArray(60) { (platform.prefGet("stars$it") ?: "0").toIntOrNull() ?: 0 }
+    val bestTime = IntArray(60) { (platform.prefGet("time$it") ?: "0").toIntOrNull() ?: 0 }
+    /** Level select page: 0 = chapter 1, 1 = chapter 2. */
+    private var chapter = 0
+
+    private fun isOpen(i: Int) = if (i < 30) i <= maxUnlocked() else i <= unlocked2
+    private fun unlockAfter(i: Int) {
+        if (i < 29 && i + 1 > unlocked) { unlocked = i + 1; platform.prefPut("unlocked", "$unlocked") }
+        if (i == 29 && unlocked < 29) { unlocked = 29; platform.prefPut("unlocked", "29") }
+        if (i in 30 until 59 && i + 1 > unlocked2) { unlocked2 = i + 1; platform.prefPut("unlocked2", "$unlocked2") }
+    }
 
     // networking state
     private var netTab = 0
@@ -110,6 +121,7 @@ class App(val platform: Platform) {
             for (n in listOf("wood", "steel", "plate")) TileBaker.objectPixels(n, 96)
         }.apply { isDaemon = true; priority = Thread.MIN_PRIORITY; start() }
         lobbyLevel = unlocked.coerceIn(0, 29)
+        chapter = (platform.prefGet("chapter") ?: "0").toIntOrNull()?.coerceIn(0, 1) ?: 0
     }
 
     private fun bakeChar(who: Int, skin: Int) {
@@ -328,6 +340,8 @@ class App(val platform: Platform) {
             val far = if (type == Ev.WIN || type == Ev.DIE || type == Ev.BOOM) 1f else 0.35f + 0.65f * near(dist, 22f)
             sfx(Sfx.forEvent(type), vol * far, 0.93f + 0.14f * sndRnd.nextFloat(), panAt(ex))
             if (type == Ev.DIE && sim.cause == Cause.POOL) sfx(Sfx.SPLASH, 0.9f, 0.9f, panAt(ex))
+            if (type == Ev.SAVE) toastMsg("Контрольная точка сохранена")
+            if (type == Ev.RESPAWN) toastMsg("Назад к контрольной точке")
             if (type == Ev.DIE && vibrateOn) platform.vibrate(120)
             if (type == Ev.BOOM && vibrateOn) platform.vibrate(250)
         }
@@ -403,8 +417,7 @@ class App(val platform: Platform) {
         if (st > stars[i]) { stars[i] = st; platform.prefPut("stars$i", "$st") }
         if (sim.diff == Diff.NIGHTMARE && !nightmare[i]) { nightmare[i] = true; platform.prefPut("nm$i", "1") }
         if (bestTime[i] == 0 || sim.tick < bestTime[i]) { bestTime[i] = sim.tick; platform.prefPut("time$i", "${sim.tick}") }
-        if (i + 1 > unlocked && i + 1 < 30) { unlocked = i + 1; platform.prefPut("unlocked", "$unlocked") }
-        if (i == 29 && unlocked < 29) { unlocked = 29; platform.prefPut("unlocked", "29") }
+        unlockAfter(i)
         session?.send(msg(Proto.PROGRESS) { writeInt(unlocked) })
         winShownFor = i
     }
@@ -997,8 +1010,8 @@ class App(val platform: Platform) {
         row("FPS на экране", if (showFps) "Вкл" else "Выкл") { showFps = !showFps; platform.prefPut("fps", if (showFps) "1" else "0") }
         row("Управление", "Настроить…") { editLocal = session?.mode == Session.LOCAL; selectedKey = null; screen = Screen.CONTROLS }
         row("Прогресс", "Сбросить") {
-            unlocked = 0; platform.prefPut("unlocked", "0")
-            for (i in 0 until 30) { stars[i] = 0; bestTime[i] = 0; platform.prefPut("stars$i", "0"); platform.prefPut("time$i", "0") }
+            unlocked = 0; platform.prefPut("unlocked", "0"); unlocked2 = 30; platform.prefPut("unlocked2", "30")
+            for (i in 0 until 60) { stars[i] = 0; bestTime[i] = 0; platform.prefPut("stars$i", "0"); platform.prefPut("time$i", "0") }
             toastMsg("Прогресс сброшен")
         }
         button(g, w / 2 - pw * 0.2f, h * 0.9f, pw * 0.4f, h * 0.075f, "Назад", Col.rgb(0x505A80)) { screen = Screen.MAIN }
@@ -1239,7 +1252,7 @@ class App(val platform: Platform) {
             button(g, w / 2 - bw * 1.55f, y, bw, bh, "Поменяться", Col.rgb(0x6A4BC4)) { s.hostRole = 1 - s.hostRole; s.skins[s.hostRole] = mySkin[s.hostRole]; s.sendLobby(lobbyLevel) }
             button(g, w / 2 - bw / 2, y, bw, bh, "Уровни", Col.rgb(0x34407A)) { screen = Screen.LEVELS }
             button(g, w / 2 + bw * 0.55f, y + bh * 1.25f, bw, bh * 0.8f, Diff.NAMES[s.diff], diffColor(s.diff), small = true) { cycleDifficulty() }
-            val next = lobbyLevel.coerceAtMost(maxUnlocked())
+            val next = if (lobbyLevel >= 30) lobbyLevel.coerceAtMost(unlocked2) else lobbyLevel.coerceAtMost(maxUnlocked())
             button(g, w / 2 + bw * 0.55f, y, bw, bh, "Играть: ${next + 1}", Col.rgb(0x2F9E5B), enabled = s.helloOk) { beginLevel(next) }
         } else {
             val dots = ".".repeat(1 + (time * 2).toInt() % 3)
@@ -1252,31 +1265,47 @@ class App(val platform: Platform) {
         menuBackground(g)
         val h = g.height; val w = g.width
         val s = session
-        title(g, "Выбор уровня", h * 0.1f, h * 0.065f)
+        title(g, "Выбор уровня", h * 0.075f, h * 0.055f)
+        // chapter tabs
+        val tw = h * 0.62f; val th0 = h * 0.06f
+        for (ch in 0..1) {
+            val tx = w / 2 + (ch - 1) * (tw + h * 0.02f) + h * 0.01f
+            val sel = chapter == ch
+            button(g, tx, h * 0.095f, tw, th0, if (ch == 0) "Глава 1 · Связь" else "Глава 2 · Скованные", if (sel) Col.rgb(if (ch == 0) 0x3A6AD8 else 0x8A5AD8) else Col.rgb(0x2A3050), small = true) {
+                chapter = ch; platform.prefPut("chapter", "$ch")
+            }
+        }
         val cols = 6; val rows = 5
-        val gw = min(w * 0.86f, h * 1.55f)
+        val gw = min(w * 0.8f, h * 1.0f)
         val cell = gw / cols
         val gh = cell * rows * 0.78f
-        val gx = w / 2 - gw / 2; val gy = h * 0.15f
+        val gx = w / 2 - gw / 2; val gy = h * 0.18f
         val maxU = maxUnlocked()
         val worlds = arrayOf("Пещеры", "Кузня", "Лаборатория", "Сад", "Тьма")
-        for (i in 0 until 30) {
-            val cx = gx + (i % cols) * cell; val cy = gy + (i / cols) * cell * 0.78f
-            val open = i <= maxU
-            val th = Pal.THEMES[i / 6]
+        for (k in 0 until 30) {
+            val i = chapter * 30 + k
+            val cx = gx + (k % cols) * cell; val cy = gy + (k / cols) * cell * 0.78f
+            val open = isOpen(i)
+            val th = Pal.THEMES[k / 6]
             val bw = cell * 0.9f; val bhh = cell * 0.7f
             val x = cx + cell * 0.05f; val y = cy
             val c = if (open) th.top else Col.rgb(0x2A2E40)
             g.fillRoundRect(x, y, bw, bhh, bw * 0.12f, Fill.linear(x, y, Col.darken(c, 0.35f), x, y + bhh, Col.darken(c, 0.75f)))
             g.strokeRoundRect(x, y, bw, bhh, bw * 0.12f, 2f, Col.alpha(c, if (i == lobbyLevel) 1f else 0.5f))
             if (i == lobbyLevel) g.strokeRoundRect(x - 3, y - 3, bw + 6, bhh + 6, bw * 0.14f, 3f, Col.WHITE)
-            g.text("${i + 1}", x + bw / 2, y + bhh * 0.5f, bhh * 0.36f, if (open) Col.WHITE else Col.rgb(0x60667A), 1, true)
+            g.text("${k + 1}", x + bw / 2, y + bhh * 0.5f, bhh * 0.36f, if (open) Col.WHITE else Col.rgb(0x60667A), 1, true)
+            if (chapter == 1 && open) {
+                // two interlocked chain links
+                val lx = x + bhh * 0.12f; val ly = y + bhh * 0.12f; val lw = bhh * 0.16f; val lh = bhh * 0.09f
+                g.strokeOval(lx, ly, lw, lh, bhh * 0.025f, Col.argb(190, 210, 220, 235))
+                g.strokeOval(lx + lw * 0.65f, ly + lh * 0.45f, lw, lh, bhh * 0.025f, Col.argb(190, 210, 220, 235))
+            }
             if (open) for (k in 0 until 3) {
                 val sx = x + bw / 2 + (k - 1) * bhh * 0.2f; val sy = y + bhh * 0.78f
                 star(g, sx, sy, bhh * 0.08f, if (stars[i] > k) Pal.GOLD else Col.argb(90, 255, 255, 255))
             }
             if (nightmare[i]) g.fillOval(x + bw - bhh * 0.22f, y + bhh * 0.08f, bhh * 0.14f, bhh * 0.14f, Fill.solid(diffColor(Diff.NIGHTMARE)))
-            if (i % 6 == 0) g.text(worlds[i / 6], gx - cell * 0.05f, y + bhh * 0.55f, bhh * 0.16f, Col.alpha(th.topLight, 0.8f), 2, true)
+            if (k % 6 == 0) g.text(worlds[k / 6], gx - cell * 0.05f, y + bhh * 0.55f, bhh * 0.16f, Col.alpha(th.topLight, 0.8f), 2, true)
             val canStart = open && (s == null || s.mode != Session.CLIENT)
             if (canStart) hit(x, y, bw, bhh) {
                 lobbyLevel = i
@@ -1482,14 +1511,14 @@ class App(val platform: Platform) {
         if (s.mode == Session.CLIENT) {
             g.text("Хост выбирает, что дальше…", w / 2, by + bh * 0.6f, fs * 1.1f, Col.WHITE, 1, true)
         } else {
-            val last = lv.index >= 29
+            val last = lv.index % 30 == 29
             button(g, w / 2 - bw * 1.55f, by, bw, bh, "Уровни", Col.rgb(0x34407A)) { screen = Screen.LEVELS; if (s.mode == Session.HOST) s.send(msg(Proto.TO_LOBBY)) }
             button(g, w / 2 - bw / 2, by, bw, bh, "Ещё раз", Col.rgb(0x6A4BC4)) { beginLevel(lv.index) }
             button(g, w / 2 + bw * 0.55f, by, bw, bh, if (last) "Финал!" else "Дальше", Col.rgb(0x2F9E5B)) {
                 if (last) { screen = if (s.mode == Session.LOCAL) Screen.LEVELS else Screen.LOBBY; if (s.mode == Session.HOST) s.send(msg(Proto.TO_LOBBY)) }
                 else beginLevel(lv.index + 1)
             }
-            if (last) g.text("Вы прошли все 30 уровней. Связь крепка!", w / 2, py + h * 0.44f, fs, Pal.GOLD, 1, true)
+            if (last) g.text(if (lv.index < 30) "Глава 1 пройдена! Дальше — Глава 2: «Скованные»." else "Вы прошли обе главы. Цепь не разорвать!", w / 2, py + h * 0.44f, fs, Pal.GOLD, 1, true)
         }
     }
 
@@ -1499,7 +1528,7 @@ class App(val platform: Platform) {
         val pw = min(w * 0.45f, h * 0.8f); val bh = h * 0.085f
         val px = w / 2 - pw / 2
         val canControl = s.mode != Session.CLIENT
-        val skippable = canControl && s.deaths >= 8 && s.levelIndex < 29
+        val skippable = canControl && s.deaths >= 8 && s.levelIndex % 30 < 29
         val n = 4 + (if (skippable) 1 else 0)
         val ph = bh * (n * 1.2f + 1.6f)
         val py = h / 2 - ph / 2
@@ -1511,7 +1540,7 @@ class App(val platform: Platform) {
         if (skippable) {
             button(g, px + pw * 0.1f, y, pw * 0.8f, bh, "Пропустить уровень", Col.rgb(0x8A6A2A)) {
                 val i = s.levelIndex
-                if (i + 1 > unlocked) { unlocked = i + 1; platform.prefPut("unlocked", "$unlocked") }
+                unlockAfter(i)
                 beginLevel(i + 1)
             }
             y += bh * 1.2f

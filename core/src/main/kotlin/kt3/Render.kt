@@ -1234,6 +1234,29 @@ class Renderer {
     private fun drawObjects(g: Gfx, sim: Sim, time: Float) {
         val lv = sim.level
         val tmp = FloatArray(4)
+        // checkpoint banners: grey until reached, then lit with a lantern
+        lv.checkpoints.forEachIndexed { i, c ->
+            val on = (sim.cpFlags shr i) and 1L != 0L
+            val bx0 = c.x + 0.3f; val top = c.y - 0.95f; val base = c.y + 1f
+            g.fillRect(bx0 - 0.03f, top, 0.06f, base - top, Fill.linear(bx0 - 0.03f, top, Col.rgb(0xA8AEB8), bx0 + 0.03f, top, Col.rgb(0x3A3E46)))
+            g.fillOval(bx0 - 0.15f, base - 0.07f, 0.3f, 0.1f, Fill.solid(Col.rgb(0x2A2C32)))
+            // the banner ripples in the draft
+            val bc = if (on) Col.rgb(0x46D68A) else Col.rgb(0x6A6E78)
+            val m = 8
+            for (k in 0..m) {
+                val t = k / m.toFloat()
+                xs[k] = bx0 + 0.03f + t * 0.55f; ys[k] = top + 0.02f + sin(time * 4f - t * 5f + i) * 0.04f * t
+            }
+            for (k in 0..m) { xs[m + 1 + k] = xs[m - k]; ys[m + 1 + k] = ys[m - k] + 0.34f - (m - k) / m.toFloat() * 0.06f }
+            g.fillPoly(xs, ys, 2 * m + 2, Fill.linear(bx0, top, Col.lighten(bc, 0.2f), bx0 + 0.6f, top + 0.3f, Col.darken(bc, 0.35f)))
+            if (on) {
+                g.setAdditive(true)
+                val lx = bx0; val ly = top - 0.06f
+                g.fillOval(lx - 0.5f, ly - 0.5f, 1f, 1f, Fill.radial(lx, ly, 0.5f, Col.argb(120, 160, 255, 190), Col.argb(0, 160, 255, 190)))
+                g.setAdditive(false)
+                g.fillOval(lx - 0.06f, ly - 0.06f, 0.12f, 0.12f, Fill.radial(lx, ly, 0.06f, Col.WHITE, Col.rgb(0x8AF0B0)))
+            } else g.fillOval(bx0 - 0.05f, top - 0.11f, 0.1f, 0.1f, Fill.solid(Col.rgb(0x5A5E68)))
+        }
         // doors: heavy riveted blast doors running in a recessed steel track
         if (doorPrev.size != lv.doors.size * 4) doorPrev = FloatArray(lv.doors.size * 4) { -1f }
         lv.doors.forEachIndexed { i, d ->
@@ -1640,7 +1663,7 @@ class Renderer {
             val cx = o.x + 0.5f; val cy = o.y + 0.5f + 0.06f * sin(time * 2.2f + i)
             // light the stone throws around itself
             g.setAdditive(true)
-            g.fillOval(cx - 0.6f, cy - 0.6f, 1.2f, 1.2f, Fill.radial(cx, cy, 0.6f, Col.alpha(c, 0.32f), Col.withA(c, 0)))
+            g.fillOval(cx - 0.7f, cy - 0.7f, 1.4f, 1.4f, Fill.radial(cx, cy, 0.7f, Col.alpha(c, 0.5f), Col.withA(c, 0)))
             g.setAdditive(false)
             // a faint coloured caustic on the floor below
             if (isSolidish(sim.level.tile(o.x.toInt(), o.y.toInt() + 1))) g.fillOval(cx - 0.3f, o.y + 0.9f, 0.6f, 0.12f, Fill.radial(cx, o.y + 0.96f, 0.3f, Col.alpha(c, 0.25f), Col.withA(c, 0)))
@@ -1648,6 +1671,10 @@ class Renderer {
             val f = ((time * 0.55f + i * 0.37f) * GemArt.FRAMES).toInt().mod(GemArt.FRAMES)
             val sz = 0.82f
             g.drawImage(frames[f], cx - sz / 2, cy - sz * 0.47f, sz, sz)
+            // inner fire: the stone itself seems lit from within
+            g.setAdditive(true)
+            g.drawImage(frames[f], cx - sz / 2, cy - sz * 0.47f, sz, sz, 0.35f + 0.15f * sin(time * 3f + i))
+            g.setAdditive(false)
             // star glints flaring on the facets now and then
             g.setAdditive(true)
             for (k in 0 until 2) {
@@ -1680,8 +1707,53 @@ class Renderer {
         }
     }
 
+    /** A real steel chain hanging in a catenary between the two (bending over a rock edge if it has to), links alternating face-on and edge-on. */
+    private fun drawChain(g: Gfx, sim: Sim, time: Float) {
+        val ax = ipx(sim, 0) + Phys.PW / 2; val ay = ipy(sim, 0) + Phys.PH * 0.5f
+        val bx = ipx(sim, 1) + Phys.PW / 2; val by = ipy(sim, 1) + Phys.PH * 0.5f
+        val len = sim.level.tether
+        val cx = sim.chainCorner[0]; val cy = sim.chainCorner[1]
+        if (!cx.isNaN()) {
+            val l1 = sqrt((cx - ax) * (cx - ax) + (cy - ay) * (cy - ay)); val l2 = sqrt((bx - cx) * (bx - cx) + (by - cy) * (by - cy))
+            val slack = max(0f, len - l1 - l2)
+            chainSeg(g, ax, ay, cx, cy, l1 + slack * l1 / (l1 + l2 + 1e-4f), time, 0)
+            chainSeg(g, cx, cy, bx, by, l2 + slack * l2 / (l1 + l2 + 1e-4f), time, (l1 / 0.14f).toInt())
+        } else chainSeg(g, ax, ay, bx, by, len, time, 0)
+        // shackles on both characters
+        for ((sx0, sy0) in arrayOf(ax to ay, bx to by)) g.fillOval(sx0 - 0.05f, sy0 - 0.05f, 0.1f, 0.1f, Fill.radial(sx0 - 0.02f, sy0 - 0.02f, 0.06f, Col.rgb(0xD8DEE8), Col.rgb(0x3A3E46)))
+    }
+
+    private fun chainSeg(g: Gfx, ax: Float, ay: Float, bx: Float, by: Float, len: Float, time: Float, first: Int) {
+        val dx = bx - ax; val dy = by - ay
+        val d = sqrt(dx * dx + dy * dy).coerceAtLeast(0.01f)
+        val sag = sqrt(max(0f, len * len - d * d)) * 0.5f
+        val n = (len / 0.14f).toInt().coerceIn(2, 80)
+        var px0 = ax; var py0 = ay
+        for (i in 1..n) {
+            val t = i / n.toFloat()
+            // slack chain lies on the ground instead of sinking through it
+            val x = ax + dx * t; val y = min(ay + dy * t + sag * 4f * t * (1f - t) + sin(time * 2f + t * 6f) * 0.015f * (sag / len), max(ay, by) + Phys.PH * 0.47f)
+            val mx = (px0 + x) / 2; val my = (py0 + y) / 2
+            val ang = kotlin.math.atan2(y - py0, x - px0)
+            g.save(); g.translate(mx, my); g.rotate(ang)
+            val ll = sqrt((x - px0) * (x - px0) + (y - py0) * (y - py0)) * 0.75f + 0.04f
+            if ((i + first) % 2 == 0) {
+                // a link seen face-on: an open steel ring
+                g.strokeOval(-ll, -0.045f, ll * 2, 0.09f, 0.026f, Col.rgb(0x3A3E46))
+                g.strokeOval(-ll, -0.045f, ll * 2, 0.09f, 0.012f, Col.rgb(0xB8C0CC))
+                g.line(-ll * 0.6f, -0.04f, ll * 0.2f, -0.042f, 0.008f, Col.argb(200, 255, 255, 255))
+            } else {
+                // a link seen edge-on: a thick bar
+                g.fillRoundRect(-ll, -0.016f, ll * 2, 0.032f, 0.016f, Fill.linear(0f, -0.016f, Col.rgb(0xC8D0DA), 0f, 0.016f, Col.rgb(0x2A2E36)))
+            }
+            g.restore()
+            px0 = x; py0 = y
+        }
+    }
+
     private fun drawTether(g: Gfx, sim: Sim, time: Float) {
         if (sim.level.tether <= 0f) return
+        if (sim.level.rope) { drawChain(g, sim, time); return }
         if (sim.phase == Sim.DEAD && sim.cause == Cause.TETHER) return
         val ax = ipx(sim, 0) + Phys.PW / 2; val ay = ipy(sim, 0) + Phys.PH * 0.5f
         val bx = ipx(sim, 1) + Phys.PW / 2; val by = ipy(sim, 1) + Phys.PH * 0.5f
@@ -2009,6 +2081,8 @@ class Renderer {
             Ev.JUMP -> particles.dust(x, y, 7, 1.2f)
             Ev.LAND -> { particles.dust(x, y, 6, 1.8f, -1f); particles.dust(x, y, 6, 1.8f, 1f); if (who in 0..1) vis[who].squash = 0.3f }
             Ev.DIE -> { particles.burst(x, y, 70, 9f, 1.1f, 0.12f, if (who < 0) Pal.LASER else c, 6f); particles.burst(x, y, 30, 4f, 1.4f, 0.2f, Col.WHITE, 0f) }
+            Ev.SAVE -> repeat(30) { val a = particles.rnd() * 6.28f; particles.add(x + cos(a) * 0.6f, y + sin(a) * 0.3f, cos(a) * 0.6f, -0.8f - particles.rnd(), 1.2f, 0.035f, Col.rgb(0x9AF8C0), -0.3f) }
+            Ev.RESPAWN -> { particles.burst(x, y, 40, 4f, 0.8f, 0.06f, Col.rgb(0xBFF8FF), 0f); particles.burst(x, y, 6, 0.3f, 0.3f, 0.5f, Col.alpha(Col.WHITE, 0.7f), 0f) }
             Ev.GEM -> {
                 // the stone bursts into light: a flash, glittering shards and sparkles drifting up
                 particles.burst(x, y, 6, 0.3f, 0.25f, 0.45f, Col.alpha(Col.WHITE, 0.8f), 0f)

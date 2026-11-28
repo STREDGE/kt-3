@@ -11,7 +11,8 @@ class LevelsTest {
     @Test
     fun allLevelsParse() {
         val all = Levels.all
-        assertEquals(30, all.size)
+        assertEquals(60, all.size)
+        assertTrue(all.drop(30).all { it.rope && it.chapter == 1 && it.tether > 0f }, "chapter 2 is chained")
         for (l in all) {
             // exits need an empty cell above and ground below
             for (e in l.exits) {
