@@ -79,6 +79,7 @@ class AwtGfx(private val g: Graphics2D, override val width: Float, override val 
     override fun textWidth(s: String, size: Float, bold: Boolean): Float = font(size, bold).getStringBounds(s, g.fontRenderContext).width.toFloat()
 
     override fun createImage(w: Int, h: Int): GImage = AwtImage(BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB))
+    override fun imageFromPixels(w: Int, h: Int, argb: IntArray): GImage = AwtImage(BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB).also { it.setRGB(0, 0, w, h, argb, 0, w) })
     override fun imageGfx(img: GImage): Gfx { val i = (img as AwtImage).img; return AwtGfx(i.createGraphics(), i.width.toFloat(), i.height.toFloat()) }
     override fun drawImage(img: GImage, x: Float, y: Float, w: Float, h: Float, alpha: Float) {
         val i = (img as AwtImage).img

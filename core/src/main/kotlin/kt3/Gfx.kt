@@ -49,6 +49,8 @@ interface Gfx {
     fun textWidth(s: String, size: Float, bold: Boolean = false): Float
 
     fun createImage(w: Int, h: Int): GImage
+    /** Image from ARGB pixels (not premultiplied), row-major. */
+    fun imageFromPixels(w: Int, h: Int, argb: IntArray): GImage
     fun imageGfx(img: GImage): Gfx
     fun drawImage(img: GImage, x: Float, y: Float, w: Float, h: Float, alpha: Float = 1f)
 

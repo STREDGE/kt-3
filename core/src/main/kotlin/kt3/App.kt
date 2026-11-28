@@ -97,6 +97,11 @@ class App(val platform: Platform) {
     init {
         platform.music(musicOn)
         platform.setGraphics(gfxQuality)
+        // synthesise material textures in the background so levels open without a hitch
+        Thread {
+            for (w in 0..4) { Materials.get("rock$w"); Materials.get("wall$w") }
+            for (n in listOf("wood", "steel", "plate")) TileBaker.objectPixels(n, 96)
+        }.apply { isDaemon = true; priority = Thread.MIN_PRIORITY; start() }
         lobbyLevel = unlocked.coerceIn(0, 29)
     }
 

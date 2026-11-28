@@ -106,6 +106,7 @@ class CanvasGfx(var canvas: Canvas, override var width: Float, override var heig
     }
 
     override fun createImage(w: Int, h: Int): GImage = BitmapImage(Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888))
+    override fun imageFromPixels(w: Int, h: Int, argb: IntArray): GImage = BitmapImage(Bitmap.createBitmap(argb, w, h, Bitmap.Config.ARGB_8888))
     override fun imageGfx(img: GImage): Gfx { val b = (img as BitmapImage).bmp; return CanvasGfx(Canvas(b), b.width.toFloat(), b.height.toFloat()) }
     override fun drawImage(img: GImage, x: Float, y: Float, w: Float, h: Float, alpha: Float) {
         val b = (img as BitmapImage).bmp

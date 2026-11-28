@@ -376,15 +376,18 @@ class Renderer {
         val iw = (Level.W * scale).toInt().coerceAtLeast(1); val ih = (Level.H * scale).toInt().coerceAtLeast(1)
         val img = g.createImage(iw, ih)
         val ig = g.imageGfx(img)
+        val ppt = scale.toInt().coerceIn(16, 48)
+        val baked = g.imageFromPixels(Level.W * ppt, Level.H * ppt, TileBaker.bake(level, ppt))
+        ig.drawImage(baked, 0f, 0f, iw.toFloat(), ih.toFloat())
         ig.save(); ig.scale(scale, scale)
-        paintStatic(ig, level)
+        paintStatic(ig, level, textured = true)
         ig.restore()
         staticImg = img; staticLevel = level; staticScale = scale
     }
 
     private fun isSolidish(t: Int) = t == T.SOLID || t == T.CONV_L || t == T.CONV_R
 
-    private fun paintStatic(g: Gfx, level: Level) {
+    private fun paintStatic(g: Gfx, level: Level, textured: Boolean = false) {
         val th = Pal.THEMES[level.world.coerceIn(0, Pal.THEMES.size - 1)]
         // depth from open air, for ambient occlusion
         val depth = IntArray(Level.W * Level.H) { 9 }
@@ -402,7 +405,7 @@ class Renderer {
 
         val world = level.world
         // backdrop wall behind the level: large blocks, darker near rock (contact shadow)
-        for (cy in 0 until Level.H) for (cx in 0 until Level.W) {
+        if (!textured) for (cy in 0 until Level.H) for (cx in 0 until Level.W) {
             if (solid(cx, cy)) continue
             val n = hash(cx, cy, 99)
             val x = cx.toFloat(); val y = cy.toFloat()
@@ -424,12 +427,12 @@ class Renderer {
             }
         }
         // drop shadows of rock onto the backdrop
-        for (cy in 0 until Level.H) for (cx in 0 until Level.W) {
+        if (!textured) for (cy in 0 until Level.H) for (cx in 0 until Level.W) {
             if (!solid(cx, cy) || cx == 0 || cx == Level.W - 1 || cy == 0) continue
             g.fillRoundRect(cx + 0.16f, cy + 0.2f, 1f, 1f, 0.25f, Fill.solid(Col.alpha(Col.BLACK, 0.22f)))
         }
 
-        for (cy in 0 until Level.H) for (cx in 0 until Level.W) {
+        if (!textured) for (cy in 0 until Level.H) for (cx in 0 until Level.W) {
             val t = level.tile(cx, cy)
             if (!isSolidish(t)) continue
             val x = cx.toFloat(); val y = cy.toFloat()
@@ -904,6 +907,9 @@ class Renderer {
         }
     }
 
+    private val objImg = HashMap<String, GImage>()
+    private fun objTex(g: Gfx, name: String): GImage = objImg.getOrPut(name) { g.imageFromPixels(96, 96, TileBaker.objectPixels(name, 96)) }
+
     private fun chColor(ch: Int) = if (ch < 0) Col.WHITE else Pal.CHANNEL[ch % Pal.CHANNEL.size]
 
     private fun drawObjects(g: Gfx, sim: Sim, time: Float) {
@@ -916,7 +922,11 @@ class Renderer {
             g.fillRect(d.x, d.y, d.w, d.h, Fill.solid(Col.alpha(c, 0.08f)))
             if (!sim.doorRect(i, tmp)) return@forEachIndexed
             val (x, y, w, h) = tmp
-            g.fillRect(x, y, w, h, Fill.linear(x, y, Col.rgb(0x7A8094), x + w, y, Col.rgb(0x3C4050)))
+            g.save(); g.clipRect(x, y, w, h)
+            var ty2 = d.y
+            while (ty2 < d.y + d.h) { var tx3 = d.x; while (tx3 < d.x + d.w) { g.drawImage(objTex(g, "steel"), tx3, ty2, 1f, 1f); tx3 += 1f }; ty2 += 1f }
+            g.restore()
+            g.fillRect(x, y, w, h, Fill.linear(x, y, Col.argb(60, 255, 255, 255), x + w, y, Col.argb(120, 0, 0, 0)))
             // stripes
             g.save(); g.clipRect(x, y, w, h)
             var sx = d.x - 2f
@@ -946,8 +956,15 @@ class Renderer {
                 val x0 = p.x + p.w / 2; val y0 = p.y + p.h / 2
                 g.line(x0, y0, x0 + p.dx, y0 + p.dy, 0.04f, Col.alpha(c, 0.18f))
             }
-            g.fillRoundRect(x, y, p.w, p.h, 0.12f, Fill.linear(x, y, Col.rgb(0x9AA2B8), x, y + p.h, Col.rgb(0x454B5E)))
-            g.fillRect(x + 0.1f, y + 0.06f, p.w - 0.2f, 0.06f, Fill.solid(Col.alpha(Col.WHITE, 0.4f)))
+            g.fillRoundRect(x + 0.06f, y + 0.12f, p.w, p.h, 0.12f, Fill.solid(Col.alpha(Col.BLACK, 0.3f)))
+            g.save(); g.clipRect(x, y, p.w, p.h)
+            var tx2 = x
+            while (tx2 < x + p.w) { g.drawImage(objTex(g, "plate"), tx2, y, 1f, p.h); tx2 += 1f }
+            g.restore()
+            g.fillRect(x, y, p.w, p.h, Fill.linear(x, y, Col.argb(60, 255, 255, 255), x, y + p.h, Col.argb(110, 0, 0, 0)))
+            g.strokeRoundRect(x, y, p.w, p.h, 0.1f, 0.04f, Col.rgb(0x2A2E3A))
+            g.fillRect(x + 0.1f, y + 0.05f, p.w - 0.2f, 0.04f, Fill.solid(Col.alpha(Col.WHITE, 0.45f)))
+            for (k in 0..p.w.toInt()) g.fillOval(x + k * (p.w - 0.16f) / p.w.coerceAtLeast(1f) + 0.04f, y + p.h - 0.14f, 0.08f, 0.08f, Fill.solid(Col.rgb(0x2A2E3A)))
             val active = sim.active(p)
             for (k in 0 until p.w.toInt()) {
                 val lx = x + k + 0.5f
@@ -957,8 +974,11 @@ class Renderer {
         // boxes
         lv.boxes.forEachIndexed { i, b ->
             val x = lerpSnap(sim.prevBx[i], sim.bx[i]); val y = lerpSnap(sim.prevBy[i], sim.by[i])
+            g.fillRoundRect(x + 0.08f, y + 0.12f, b.w, b.h, 0.08f, Fill.solid(Col.alpha(Col.BLACK, 0.35f)))
             if (b.heavy) {
-                g.fillRoundRect(x, y, b.w, b.h, 0.08f, Fill.linear(x, y, Col.rgb(0x6A7088), x, y + b.h, Col.rgb(0x2E3242)))
+                g.drawImage(objTex(g, "steel"), x, y, b.w, b.h)
+                g.fillRect(x, y, b.w, b.h, Fill.linear(x, y, Col.argb(40, 255, 255, 255), x, y + b.h, Col.argb(70, 0, 0, 0)))
+                g.strokeRoundRect(x + 0.03f, y + 0.03f, b.w - 0.06f, b.h - 0.06f, 0.06f, 0.07f, Col.rgb(0x22252F))
                 g.strokeRoundRect(x + 0.06f, y + 0.06f, b.w - 0.12f, b.h - 0.12f, 0.06f, 0.06f, Col.rgb(0x22252F))
                 for ((rx, ry) in listOf(0.16f to 0.16f, 0.8f to 0.16f, 0.16f to 0.8f, 0.8f to 0.8f)) g.fillOval(x + rx - 0.05f, y + ry - 0.05f, 0.1f, 0.1f, Fill.solid(Col.rgb(0xB0B8D0)))
                 // two-person icon
@@ -967,11 +987,16 @@ class Renderer {
                 g.fillRoundRect(x + 0.22f, y + 0.48f, 0.24f, 0.22f, 0.08f, Fill.solid(Pal.ION))
                 g.fillRoundRect(x + 0.52f, y + 0.48f, 0.24f, 0.22f, 0.08f, Fill.solid(Pal.SPORE))
             } else {
-                g.fillRoundRect(x, y, b.w, b.h, 0.06f, Fill.linear(x, y, Col.rgb(0xC9935A), x, y + b.h, Col.rgb(0x7A4E28)))
-                g.strokeRoundRect(x + 0.05f, y + 0.05f, b.w - 0.1f, b.h - 0.1f, 0.04f, 0.06f, Col.rgb(0x5A3618))
-                g.line(x + 0.1f, y + 0.1f, x + b.w - 0.1f, y + b.h - 0.1f, 0.08f, Col.rgb(0x5A3618))
-                g.line(x + 0.1f, y + b.h - 0.1f, x + b.w - 0.1f, y + 0.1f, 0.08f, Col.rgb(0x5A3618))
-                g.fillRect(x + 0.05f, y + 0.05f, b.w - 0.1f, 0.06f, Fill.solid(Col.alpha(Col.WHITE, 0.25f)))
+                g.drawImage(objTex(g, "wood"), x, y, b.w, b.h)
+                // frame, diagonal brace and steel corner brackets
+                g.strokeRoundRect(x + 0.05f, y + 0.05f, b.w - 0.1f, b.h - 0.1f, 0.04f, 0.09f, Col.rgb(0x4A2C12))
+                g.line(x + 0.14f, y + b.h - 0.14f, x + b.w - 0.14f, y + 0.14f, 0.12f, Col.rgb(0x5A3618))
+                g.line(x + 0.14f, y + b.h - 0.14f, x + b.w - 0.14f, y + 0.14f, 0.04f, Col.alpha(Col.rgb(0xD8A060), 0.6f))
+                for ((cx2, cy2) in listOf(0f to 0f, b.w - 0.2f to 0f, 0f to b.h - 0.2f, b.w - 0.2f to b.h - 0.2f)) {
+                    g.fillRoundRect(x + cx2, y + cy2, 0.2f, 0.2f, 0.04f, Fill.linear(x + cx2, y + cy2, Col.rgb(0xB0B4C0), x + cx2, y + cy2 + 0.2f, Col.rgb(0x50545E)))
+                    g.fillOval(x + cx2 + 0.07f, y + cy2 + 0.07f, 0.06f, 0.06f, Fill.solid(Col.rgb(0x2A2A30)))
+                }
+                g.fillRect(x, y, b.w, b.h, Fill.linear(x, y, Col.argb(35, 255, 230, 200), x, y + b.h, Col.argb(60, 0, 0, 0)))
             }
         }
         // plates
