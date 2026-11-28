@@ -1272,6 +1272,7 @@ class Renderer {
 
     private fun drawPools(g: Gfx, sim: Sim, time: Float) {
         val lv = sim.level
+        if (liquidLevel !== lv) { liquidBufs.clear(); liquidLevel = lv }
         for (cy in vy0..vy1) {
             var cx = vx0
             while (cx <= vx1) {
@@ -1296,14 +1297,18 @@ class Renderer {
         val w = x1 - x0
         // basin: dark stone walls with a wet rim
         g.fillRect(x0, cy + 0.25f, w, 0.75f, Fill.linear(x0, cy + 0.25f, Col.rgb(0x1A1A22), x0, cy + 1f, Col.rgb(0x0C0C12)))
+        // the 2.5D liquid, shaded per pixel every frame
+        val lb = liquidBuf(g, x0, cy, w)
+        val imgTop = base - LiquidShader.SHEET - 0.1f
+        for (k in 0 until lb.w) { val x = x0 + (k + 0.5f) / LPPT; lb.near[k] = base + wave(t, x, time, cy) - (if (k == 0 || k == lb.w - 1) 0.03f else 0f) }
+        LiquidShader.render(lb.px, lb.w, lb.h, LPPT, x0, imgTop, lb.near, bottom, t, time, top, mid, deep)
+        g.updateImage(lb.img, lb.px)
         val n = (w * 24).toInt().coerceAtLeast(4)
         val sx = FloatArray(n + 3); val sy = FloatArray(n + 3)
         for (k in 0..n) { val x = x0 + w * k / n; sx[k] = x; sy[k] = base + wave(t, x, time, cy) }
         // meniscus: liquid climbs a little at the walls
         sy[0] -= 0.035f; sy[n] -= 0.035f
         sx[n + 1] = x1; sy[n + 1] = bottom; sx[n + 2] = x0; sy[n + 2] = bottom
-        // body: lighter near the surface, deep and dense below
-        g.fillPoly(sx, sy, n + 3, Fill.linear(x0, base, Col.alpha(mid, 0.86f), x0, bottom, Col.alpha(deep, 0.98f)))
         // reflections of characters standing above
         g.save(); g.clipRect(x0, base - 0.05f, w, bottom - base + 0.05f)
         for (p in 0..1) {
@@ -1318,23 +1323,11 @@ class Renderer {
             g.restore()
         }
         g.restore()
-        // liquid over the reflection (it fades with depth)
-        g.fillPoly(sx, sy, n + 3, Fill.linear(x0, base, Col.alpha(mid, 0.45f), x0, bottom, Col.alpha(deep, 0.92f)))
-        // longer light path near the basin walls: the liquid looks deeper and denser there
-        g.fillRect(x0, base, min(0.35f, w / 2), bottom - base, Fill.linear(x0, base, Col.alpha(deep, 0.55f), x0 + min(0.35f, w / 2), base, Col.withA(deep, 0)))
-        g.fillRect(x1 - min(0.35f, w / 2), base, min(0.35f, w / 2), bottom - base, Fill.linear(x1, base, Col.alpha(deep, 0.55f), x1 - min(0.35f, w / 2), base, Col.withA(deep, 0)))
+        // the shaded liquid over the reflection (which fades with depth)
+        g.drawImage(lb.img, x0, imgTop, lb.w / LPPT.toFloat(), lb.h / LPPT.toFloat())
         g.setAdditive(true)
         val speed = if (t == T.GOO) 0.5f else 1f
-        // light shafts slanting down from the moving surface
         g.save(); g.clipRect(x0, base, w, bottom - base)
-        for (k in 0 until (w * 1.5f).toInt().coerceAtLeast(1)) {
-            val lx = x0 + w * ((hash(k, cy, 21) + time * 0.02f * speed) % 1f)
-            val a = 0.06f + 0.05f * sin(time * speed * (0.8f + 0.3f * hash(k, cy, 22)) + k)
-            val sw0 = 0.05f + 0.06f * hash(k, cy, 23)
-            xs[0] = lx - sw0; ys[0] = base; xs[1] = lx + sw0; ys[1] = base
-            xs[2] = lx + 0.18f + sw0 * 2.5f; ys[2] = bottom; xs[3] = lx + 0.18f - sw0 * 0.5f; ys[3] = bottom
-            g.fillPoly(xs, ys, 4, Fill.linear(lx, base, Col.alpha(Col.lighten(top, 0.4f), a), lx, bottom, Col.withA(top, 0)))
-        }
         // suspended specks drifting in slow currents
         for (k in 0 until (w * 7).toInt()) {
             val ph = (time * 0.05f * speed + hash(k, cy, 24)) % 1f
@@ -1344,17 +1337,6 @@ class Renderer {
             g.fillOval(px - r, py - r, r * 2, r * 2, Fill.solid(Col.alpha(Col.lighten(top, 0.5f), 0.35f + 0.3f * sin(time + k))))
         }
         g.restore()
-        // caustics: wandering light bands under the surface
-        for (b in 0 until 4) {
-            val m = (w * 6).toInt().coerceAtLeast(3)
-            val cxs = FloatArray(m + 1); val cys = FloatArray(m + 1)
-            for (k in 0..m) {
-                val x = x0 + w * k / m
-                cxs[k] = x
-                cys[k] = base + 0.1f + b * 0.12f + 0.04f * sin(x * (3f + b) + time * speed * (1.3f + b * 0.4f)) + 0.02f * sin(x * 7.3f - time * speed * 2f)
-            }
-            g.strokePoly(cxs, cys, m + 1, false, 0.03f, Col.alpha(top, 0.16f - b * 0.03f))
-        }
         when (t) {
             T.PLASMA -> {
                 // electric arcs flickering inside
@@ -1402,12 +1384,6 @@ class Renderer {
                 }
             }
         }
-        // Fresnel sheen: just under the surface the liquid mirrors the lit cave above
-        g.save(); g.clipRect(x0, base - 0.1f, w, 0.3f)
-        for (k in 0 until n) {
-            g.fillRect(sx[k], sy[k], sx[k + 1] - sx[k] + 0.01f, 0.12f, Fill.linear(sx[k], sy[k], Col.alpha(Col.lighten(top, 0.55f), 0.28f), sx[k], sy[k] + 0.12f, Col.withA(top, 0)))
-        }
-        g.restore()
         // light dancing on the rock above, reflected off the moving surface
         for (b in 0 until 3) {
             val m = (w * 6).toInt().coerceAtLeast(3)
@@ -1418,9 +1394,9 @@ class Renderer {
             }
             g.strokePoly(cxs, cys, m + 1, false, 0.08f, Col.alpha(Col.lighten(top, 0.3f), 0.045f - b * 0.012f))
         }
-        // glossy surface film: a soft glow and a crisp bright line
-        g.strokePoly(sx, sy, n + 1, false, 0.1f, Col.alpha(top, 0.25f))
-        g.strokePoly(sx, sy, n + 1, false, 0.03f, Col.alpha(Col.lighten(top, 0.45f), 0.95f))
+        // the near lip of the surface catches the light
+        g.strokePoly(sx, sy, n + 1, false, 0.07f, Col.alpha(top, 0.18f))
+        g.strokePoly(sx, sy, n + 1, false, 0.018f, Col.alpha(Col.lighten(top, 0.5f), 0.7f))
         // crest glints: the top of each little wave catches the light
         for (k in 1 until n) {
             val d0 = sy[k] - sy[k - 1]; val d1 = sy[k + 1] - sy[k]
@@ -1455,6 +1431,19 @@ class Renderer {
     }
 
     private val objImg = HashMap<String, GImage>()
+
+    /** Per-pool buffers for the per-pixel liquid. */
+    private class LiquidBuf(val img: GImage, val px: IntArray, val w: Int, val h: Int, val near: FloatArray)
+    private val liquidBufs = HashMap<Long, LiquidBuf>()
+    private var liquidLevel: Level? = null
+    private val LPPT = 26
+    private fun liquidBuf(g: Gfx, x0: Float, cy: Int, w: Float): LiquidBuf {
+        val key = (x0.toLong() shl 32) or (cy.toLong() shl 8) or w.toLong()
+        return liquidBufs.getOrPut(key) {
+            val wp = (w * LPPT).toInt().coerceAtLeast(2); val hp = ((0.97f - Phys.POOL_TOP + LiquidShader.SHEET + 0.13f) * LPPT).toInt() + 2
+            LiquidBuf(g.createImage(wp, hp), IntArray(wp * hp), wp, hp, FloatArray(wp))
+        }
+    }
     private var leverAng = FloatArray(0)
     private var lastObjTime = 0f
     private var lastCpFlags = 0L

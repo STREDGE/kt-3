@@ -52,6 +52,8 @@ interface Gfx {
     /** Image from ARGB pixels (not premultiplied), row-major. */
     fun imageFromPixels(w: Int, h: Int, argb: IntArray): GImage
     fun imageGfx(img: GImage): Gfx
+    /** Replaces the pixels of an image made by [createImage] (per-frame procedural textures). */
+    fun updateImage(img: GImage, argb: IntArray) {}
     fun drawImage(img: GImage, x: Float, y: Float, w: Float, h: Float, alpha: Float = 1f)
 
     /** Additive blending for glows (where supported). */
