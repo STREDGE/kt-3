@@ -53,12 +53,17 @@ object Sfx {
     const val CHAIN = 30
     const val SHIELD = 31
     const val COIN = 32
-    const val COUNT = 33
+    const val SHOT = 33        // a bolt gun: pneumatic thump and a hard crack
+    const val SPREAD_SHOT = 34 // a scatter gun: a heavier, rattling blast
+    const val SNIPE = 35       // an aimed gun: a sharp supersonic crack with a long tail
+    const val LAUNCH = 36      // a rocket igniting and hissing away
+    const val RICOCHET = 37    // a bullet striking rock
+    const val COUNT = 38
 
     fun isLoop(id: Int) = id == LASER_HUM || id == FAN || id == DRONE
 
     /** Bumped whenever the synthesis changes so cached WAVs are regenerated. */
-    const val VERSION = 6
+    const val VERSION = 7
     const val RATE = 44100
 
     fun forEvent(ev: Int): Int = when (ev) {
@@ -68,6 +73,7 @@ object Sfx {
         Ev.BEEP -> BEEP; Ev.BOOM -> BOOM
         Ev.SAVE -> SAVE; Ev.RESPAWN -> RESPAWN; Ev.CHAIN -> CHAIN; Ev.SHIELD -> SHIELD
         Ev.TRAP -> LEVER; Ev.CRACK -> CRUMBLE; Ev.SHATTER -> CRUMBLE
+        Ev.LAUNCH -> LAUNCH; Ev.HIT -> RICOCHET
         else -> -1
     }
 
@@ -434,6 +440,44 @@ object Sfx {
         }.let { finish(it, 0.55f, 0.3f, 0.8f) }
         COIN -> buf(0.8f).also { mode(it, 0f, 1975f, 0.5f, 0.4f); mode(it, 0.06f, 2637f, 0.6f, 0.35f); mode(it, 0.06f, 2637f * 2.76f, 0.2f, 0.08f) }
             .let { finish(it, 0.4f, 0.25f, 0.6f) }
+        SHOT -> buf(0.9f).also {
+            // compressed-air bolt gun: valve click, a chesty thump, the crack of the bolt leaving, a rattle in the housing
+            burst(it, 0f, 0.004f, HP, 4000f, 0.7f, 900f, 0.5f, 70)
+            burst(it, 0.002f, 0.09f, LP, 420f, 0.9f, 40f, 1.1f, 71)
+            var ph = 0.0
+            for (i in 0 until idx(0.12f)) { val t = i.toFloat() / RATE; ph += 2 * PI * (110f - 300f * t) / RATE; it[i] += (sin(ph) * 0.7f * exp(-30f * t)).toFloat() }
+            burst(it, 0.004f, 0.03f, BP, 2600f, 1.4f, 120f, 0.6f, 72)
+            for ((k, f) in floatArrayOf(1230f, 2710f, 4390f).withIndex()) mode(it, 0.003f, f, 0.08f, 0.08f / (1 + k))
+        }.let { finish(it, 0.5f, 0.35f, 0.8f, lp = 9000f) }
+        SPREAD_SHOT -> buf(1.2f).also {
+            // several barrels at once: a fat blast smeared over a few milliseconds
+            for (k in 0 until 5) burst(it, k * 0.006f, 0.12f, LP, 700f + k * 150f, 0.8f, 30f, 0.55f, 73 + k)
+            var ph = 0.0
+            for (i in 0 until idx(0.2f)) { val t = i.toFloat() / RATE; ph += 2 * PI * (70f - 120f * t) / RATE; it[i] += (sin(ph) * 0.8f * exp(-18f * t)).toFloat() }
+            burst(it, 0.01f, 0.25f, BP, 1800f, 0.8f, 18f, 0.25f, 79)
+            grains(it, 0.05f, 0.3f, 14, 2000f, 6000f, 0.12f, 80)
+        }.let { finish(it, 0.55f, 0.4f, 0.9f, lp = 8000f) }
+        SNIPE -> buf(1.6f).also {
+            // a rifle in a cave: the N-wave crack, the muzzle boom, and the slap coming back off the walls
+            burst(it, 0f, 0.003f, HP, 2500f, 0.6f, 1500f, 1f, 81)
+            burst(it, 0.003f, 0.15f, LP, 900f, 0.8f, 25f, 0.9f, 82)
+            burst(it, 0.11f, 0.08f, LP, 1400f, 0.8f, 40f, 0.3f, 83)
+            burst(it, 0.23f, 0.1f, LP, 1000f, 0.8f, 30f, 0.15f, 84)
+        }.let { finish(it, 0.55f, 0.55f, 1f) }
+        LAUNCH -> buf(1.8f).also {
+            // ignition pop, then the motor: a hissing roar that thins out as it flies away
+            burst(it, 0f, 0.01f, HP, 1500f, 0.7f, 300f, 0.6f, 85)
+            sweep(it, 0.01f, 1.6f, 900f, 2600f, 0.9f, 0.6f, 86) { k -> sm(0f, 0.05f, k) * (1f - k) * (1f - k) }
+            sweep(it, 0.01f, 1.4f, 160f, 260f, 1.2f, 0.7f, 87) { k -> sm(0f, 0.04f, k) * (1f - k).pow(3f) }
+            grains(it, 0.05f, 1.1f, 60, 1500f, 5000f, 0.08f, 88)
+        }.let { finish(it, 0.5f, 0.3f, 0.8f) }
+        RICOCHET -> buf(0.7f).also {
+            // bullet on stone: a hard chip, grit, and a whining ricochet
+            burst(it, 0f, 0.006f, HP, 3000f, 0.7f, 600f, 0.7f, 89)
+            grains(it, 0.003f, 0.08f, 10, 1500f, 5000f, 0.25f, 90)
+            var ph = 0.0
+            for (i in 0 until idx(0.35f)) { val t = i.toFloat() / RATE; ph += 2 * PI * (3400f - 2200f * t) / RATE; it[i] += (sin(ph) * 0.12f * sm(0f, 0.01f, t) * exp(-9f * t)).toFloat() }
+        }.let { finish(it, 0.35f, 0.3f, 0.7f) }
         DRIP -> buf(1.2f).also {
             // a water drop hitting a puddle: a tiny tick and a rising "plink" in a big cave
             burst(it, 0f, 0.004f, HP, 3000f, 0.7f, 800f, 0.3f, 56)

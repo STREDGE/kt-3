@@ -47,6 +47,15 @@ object O {
     const val FALLER = 17      // a stalactite that drops when someone walks below
     const val SAW = 18         // a spinning blade running on a rail
     const val PENDULUM = 19    // a blade swinging on a chain
+    // shooters
+    const val TURRET = 20      // fires bolts in a straight line, in a steady rhythm
+    const val SPREAD = 21      // fires a fan of bolts
+    const val SENTRY = 22      // turns to follow you and fires an aimed shot
+    const val ROCKET = 23      // launches a slow homing rocket
+    // rotating
+    const val FIREBAR = 24     // a chain of fireballs turning around a hub
+    const val SPINLASER = 25   // laser beams sweeping around an emitter
+    const val SAWARM = 26      // saw blades on arms, like a windmill
 }
 
 const val ION = 0
@@ -91,10 +100,14 @@ class Level(
     /** Chained by a physical chain: stretching it drags the partner instead of breaking. */
     val rope: Boolean = false,
     val chapter: Int = 0,
+    /** Map size in tiles: at least the view (W x H); bigger maps scroll. */
+    val cols: Int = W,
+    val rows: Int = H,
 ) {
-    val w = W
-    val h = H
-    fun tile(cx: Int, cy: Int): Int = if (cx < 0 || cy < 0 || cx >= W || cy >= H) T.SOLID else tiles[cy * W + cx]
+    val w = cols
+    val h = rows
+    val big get() = cols > W || rows > H
+    fun tile(cx: Int, cy: Int): Int = if (cx < 0 || cy < 0 || cx >= cols || cy >= rows) T.SOLID else tiles[cy * cols + cx]
 
     val plates = objs.filter { it.type == O.PLATE }
     val levers = objs.filter { it.type == O.LEVER }
@@ -114,17 +127,23 @@ class Level(
     val fallers = objs.filter { it.type == O.FALLER }
     val saws = objs.filter { it.type == O.SAW }
     val pendulums = objs.filter { it.type == O.PENDULUM }
+    val turrets = objs.filter { it.type == O.TURRET || it.type == O.SPREAD }
+    val sentries = objs.filter { it.type == O.SENTRY }
+    val rockets = objs.filter { it.type == O.ROCKET }
+    val firebars = objs.filter { it.type == O.FIREBAR }
+    val spinLasers = objs.filter { it.type == O.SPINLASER }
+    val sawArms = objs.filter { it.type == O.SAWARM }
     /** Pop-up spike traps and shock plates in grid order. */
     val traps: IntArray = tiles.indices.filter { tiles[it] == T.TRAP }.toIntArray()
-    val trapIndex = IntArray(W * H) { -1 }.also { arr -> traps.forEachIndexed { i, c -> arr[c] = i } }
+    val trapIndex = IntArray(cols * rows) { -1 }.also { arr -> traps.forEachIndexed { i, c -> arr[c] = i } }
     val exits = Array(2) { e -> objs.first { it.type == O.EXIT && it.element == e } }
 
     /** Crumble cells in grid order. */
     val crumbles: IntArray = tiles.indices.filter { tiles[it] == T.CRUMBLE }.toIntArray()
-    val crumbleIndex = IntArray(W * H) { -1 }.also { arr -> crumbles.forEachIndexed { i, c -> arr[c] = i } }
+    val crumbleIndex = IntArray(cols * rows) { -1 }.also { arr -> crumbles.forEachIndexed { i, c -> arr[c] = i } }
 
     /** Lock groups: connected LOCK cells share a group id. */
-    val lockGroup = IntArray(W * H) { -1 }
+    val lockGroup = IntArray(cols * rows) { -1 }
     val lockGroups: Int
 
     /** Fan wind reach (tiles) above each fan. */
@@ -138,10 +157,10 @@ class Level(
             stack.add(i); lockGroup[i] = g
             while (stack.isNotEmpty()) {
                 val c = stack.removeLast()
-                val cx = c % W; val cy = c / W
+                val cx = c % cols; val cy = c / cols
                 for ((nx, ny) in listOf(cx + 1 to cy, cx - 1 to cy, cx to cy + 1, cx to cy - 1)) {
-                    if (nx in 0 until W && ny in 0 until H) {
-                        val n = ny * W + nx
+                    if (nx in 0 until cols && ny in 0 until rows) {
+                        val n = ny * cols + nx
                         if (tiles[n] == T.LOCK && lockGroup[n] < 0) { lockGroup[n] = g; stack.add(n) }
                     }
                 }
@@ -213,6 +232,37 @@ fun saw(dx: Float = 0f, dy: Float = 0f, speed: Float = 3f, phase: Float = 0f) =
 fun pendulum(len: Float = 3f, amp: Float = 1f, period: Float = 2.4f, phase: Float = 0f) =
     Spec { x, y -> ObjDef(O.PENDULUM, x + 0.5f, y + 0.5f, 0f, 0f, range = len, time = amp, speed = period, phase = phase) }
 
+/** Direction 0..7 (0 right, then clockwise: 2 down, 4 left, 6 up) as an angle in radians. */
+fun dirAngle(d: Int) = d * 0.7853982f
+
+/** A wall gun: a bolt every [period] seconds towards [dir] (0..7, 0 right, clockwise). */
+fun turret(dir: Int, period: Float = 1.6f, speed: Float = 7f, phase: Float = 0f) =
+    Spec { x, y -> ObjDef(O.TURRET, x.toFloat(), y.toFloat(), 1f, 1f, dir = dir, time = period, speed = speed, phase = phase) }
+
+/** A fan gun: [count] bolts spread over [arc] radians around [dir]. */
+fun spread(dir: Int, count: Int = 5, arc: Float = 1.6f, period: Float = 2.2f, speed: Float = 5.5f, phase: Float = 0f) =
+    Spec { x, y -> ObjDef(O.SPREAD, x.toFloat(), y.toFloat(), 1f, 1f, dir = dir, need = count, range = arc, time = period, speed = speed, phase = phase) }
+
+/** An aimed gun: tracks the nearest visible player and fires when lined up. [dir] is its resting direction. */
+fun sentry(dir: Int = 4, period: Float = 2f, speed: Float = 9f, phase: Float = 0f) =
+    Spec { x, y -> ObjDef(O.SENTRY, x.toFloat(), y.toFloat(), 1f, 1f, dir = dir, time = period, speed = speed, phase = phase) }
+
+/** A rocket launcher: a slow homing rocket, a new one [period] seconds after the last one burst. */
+fun rocket(dir: Int = 6, period: Float = 2.5f, speed: Float = 4.6f) =
+    Spec { x, y -> ObjDef(O.ROCKET, x.toFloat(), y.toFloat(), 1f, 1f, dir = dir, time = period, speed = speed) }
+
+/** Fireballs on [arms] arms of [len] tiles, turning at [spin] rad/s (negative: counter-clockwise). */
+fun firebar(len: Float = 4f, spin: Float = 1.6f, arms: Int = 1, phase: Float = 0f) =
+    Spec { x, y -> ObjDef(O.FIREBAR, x + 0.5f, y + 0.5f, 0f, 0f, range = len, dx = spin, need = arms, phase = phase) }
+
+/** [beams] laser beams sweeping around at [spin] rad/s, cut short by rock. */
+fun spinLaser(spin: Float = 0.8f, beams: Int = 2, phase: Float = 0f) =
+    Spec { x, y -> ObjDef(O.SPINLASER, x + 0.5f, y + 0.5f, 0f, 0f, dx = spin, need = beams, phase = phase) }
+
+/** Saw blades on [arms] arms of [len] tiles turning at [spin] rad/s. */
+fun sawArm(len: Float = 3f, spin: Float = 1.2f, arms: Int = 2, phase: Float = 0f) =
+    Spec { x, y -> ObjDef(O.SAWARM, x + 0.5f, y + 0.5f, 0f, 0f, range = len, dx = spin, need = arms, phase = phase) }
+
 class LevelBuilder(val index: Int) {
     var name = ""
     var hint = ""
@@ -228,16 +278,17 @@ class LevelBuilder(val index: Int) {
 
     fun build(): Level {
         val rows = map.trimIndent().lines().filter { it.isNotBlank() }
-        require(rows.size == Level.H) { "Level ${index + 1} '$name': ${rows.size} rows, need ${Level.H}" }
-        rows.forEachIndexed { i, r -> require(r.length == Level.W) { "Level ${index + 1} '$name' row $i: length ${r.length}, need ${Level.W}: '$r'" } }
-        val tiles = IntArray(Level.W * Level.H)
+        val nr = rows.size; val nc = rows[0].length
+        require(nr >= Level.H && nc >= Level.W) { "Level ${index + 1} '$name': ${nc}x$nr, need at least ${Level.W}x${Level.H}" }
+        rows.forEachIndexed { i, r -> require(r.length == nc) { "Level ${index + 1} '$name' row $i: length ${r.length}, need $nc: '$r'" } }
+        val tiles = IntArray(nc * nr)
         val objs = ArrayList<ObjDef>()
         val spawn = Array(2) { FloatArray(2) }
         val found = BooleanArray(4)
         val pairs = HashMap<Char, Int>()
         val firstOf = HashMap<Char, ObjDef>()
         var pairId = 0
-        for (cy in 0 until Level.H) for (cx in 0 until Level.W) {
+        for (cy in 0 until nr) for (cx in 0 until nc) {
             val c = rows[cy][cx]
             val t = when (c) {
                 '#' -> T.SOLID
@@ -261,7 +312,7 @@ class LevelBuilder(val index: Int) {
                 'W' -> T.SHOCK
                 else -> T.EMPTY
             }
-            tiles[cy * Level.W + cx] = t
+            tiles[cy * nc + cx] = t
             val fx = cx.toFloat(); val fy = cy.toFloat()
             when (c) {
                 '.', ' ', '#', 'I', 'G', 'X', '^', 'v', 'i', 's', '=', 'C', '<', '>', 'J', 'L', '!', 'Z', '?', '%', 'W' -> {}
@@ -284,12 +335,14 @@ class LevelBuilder(val index: Int) {
                         if (p == null) { pairs[c] = pairId; o.pair = pairId; pairId++; firstOf[c] = o; if (o.kind in 5..6) o.kind = 3 }
                         else { o.pair = p; if (o.kind in 1..2) o.kind = 3 else if (o.kind in 5..6) o.kind -= 4 }
                     }
+                    // wall guns are set into the rock: their cell is solid
+                    if (o.type == O.TURRET || o.type == O.SPREAD) tiles[cy * nc + cx] = T.SOLID
                     objs += o
                 }
             }
         }
         require(found.all { it }) { "Level ${index + 1} '$name': missing spawn or exit" }
-        return Level(index, name, hint, world, par, tether, dark, tiles, spawn, objs, rope, chapter)
+        return Level(index, name, hint, world, par, tether, dark, tiles, spawn, objs, rope, chapter, nc, nr)
     }
 }
 

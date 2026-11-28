@@ -70,4 +70,38 @@ class LevelsTest {
             r.resetVisuals()
         }
     }
+
+    /** Whole-map overviews of the big scrolling levels, and one in-game frame with the camera. */
+    @Test
+    fun bigLevelShots() {
+        val out = File(System.getProperty("kt3.out") ?: "build/shots").apply { mkdirs() }
+        val only = System.getProperty("kt3.level")?.toIntOrNull()
+        for (l in Levels.all.filter { it.big && (only == null || it.index + 1 == only) }) {
+            val r = Renderer()
+            val px = 24
+            val img = BufferedImage(l.cols * px, l.rows * px, BufferedImage.TYPE_INT_ARGB)
+            val g2 = img.createGraphics(); val g = AwtGfx(g2, img.width.toFloat(), img.height.toFloat())
+            r.layout(g, 0f, l.cols, l.rows)
+            val sim = Sim(l)
+            repeat(100) { sim.step(0, 0) }
+            r.drawBackground(g, Pal.THEMES[l.world], l.world, 1f)
+            r.drawWorld(g, sim, 1f, -1, 1 / 60f)
+            assertEquals(0, g.depth)
+            r.beginWorld(g)
+            for (x in 0 until l.cols step 4) g.text("$x", x + 0.5f, 0.7f, 0.5f, Col.alpha(Col.WHITE, 0.7f), 1)
+            for (y in 0 until l.rows step 2) g.text("$y", 0.5f, y + 0.7f, 0.5f, Col.alpha(Col.WHITE, 0.7f), 1)
+            r.endWorld(g)
+            g.text("${l.index + 1}. ${l.name}  ${l.cols}x${l.rows}", 20f, 30f, 26f, Col.WHITE, 0, true)
+            g2.dispose()
+            ImageIO.write(img, "png", File(out, "big_%02d.png".format(l.index + 1)))
+            // a normal game frame: the camera follows the pair
+            val r2 = Renderer()
+            val img2 = BufferedImage(1280, 720, BufferedImage.TYPE_INT_ARGB)
+            val g3 = img2.createGraphics(); val gg = AwtGfx(g3, 1280f, 720f)
+            r2.layout(gg)
+            r2.drawBackground(gg, Pal.THEMES[l.world], l.world, 1f); r2.drawWorld(gg, sim, 1f, -1, 1 / 60f)
+            g3.dispose()
+            ImageIO.write(img2, "png", File(out, "big_%02d_cam.png".format(l.index + 1)))
+        }
+    }
 }

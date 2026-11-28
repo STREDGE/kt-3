@@ -24,7 +24,7 @@ class LiquidLifeTest {
         val sim = (sf.get(app) as Session).sim!!
         // find the plasma pool and drop Ion into it from above
         var px = -1; var py = -1
-        for (y in 0 until Level.H) for (x in 0 until Level.W) if (px < 0 && sim.level.tile(x, y) == T.PLASMA) { px = x; py = y }
+        for (y in 0 until sim.level.rows) for (x in 0 until sim.level.cols) if (px < 0 && sim.level.tile(x, y) == T.PLASMA) { px = x; py = y }
         assertTrue(px >= 0)
         sim.px[0] = px + 0.15f; sim.py[0] = py - 1.2f; sim.pvy[0] = 6f
         repeat(14) { frame() }

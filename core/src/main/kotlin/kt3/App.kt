@@ -253,6 +253,11 @@ class App(val platform: Platform) {
             }
             laserWas[i] = on
         }
+        for (o in sim.level.spinLasers) {
+            val dx = o.x - lis[0]; val dy = o.y - lis[1]
+            val v = near(kotlin.math.sqrt(dx * dx + dy * dy), 11f) * 0.5f
+            if (v > best) { best = v; loopPanT[0] = panAt(o.x) }
+        }
         loopTarget[0] = best
         // fans: rushing air
         best = 0f
@@ -271,6 +276,15 @@ class App(val platform: Platform) {
             val v = near(kotlin.math.sqrt(dx * dx + dy * dy), 9f) * 0.5f
             if (v > best) { best = v; loopPanT[2] = panAt(sim.droneX(i) + 0.5f) }
         }
+        // spinning blades, roaring fire chains and rockets in flight share the whirr
+        fun whirr(x: Float, y: Float, r: Float, k: Float) {
+            val dx = x - lis[0]; val dy = y - lis[1]
+            val v = near(kotlin.math.sqrt(dx * dx + dy * dy), r) * k
+            if (v > best) { best = v; loopPanT[2] = panAt(x) }
+        }
+        for (o in sim.level.sawArms) whirr(o.x, o.y, 9f + o.range, 0.55f)
+        for (o in sim.level.firebars) whirr(o.x, o.y, 7f + o.range, 0.4f)
+        sim.level.rockets.indices.forEach { if (sim.rkLife[it] > 0) whirr(sim.rkX[it], sim.rkY[it], 12f, 0.6f) }
         loopTarget[2] = best
     }
 
@@ -370,8 +384,11 @@ class App(val platform: Platform) {
             listener(sim, lis)
             val ex = e[1]; val ey = e[2]
             val dist = kotlin.math.sqrt((ex - lis[0]) * (ex - lis[0]) + (ey - lis[1]) * (ey - lis[1]))
-            val far = if (type == Ev.WIN || type == Ev.DIE || type == Ev.BOOM) 1f else 0.35f + 0.65f * near(dist, 22f)
-            sfx(Sfx.forEvent(type), vol * far, 0.93f + 0.14f * sndRnd.nextFloat(), panAt(ex))
+            // guns and impacts are only heard nearby: a big level is full of them
+            val local = type == Ev.SHOOT || type == Ev.HIT || type == Ev.LAUNCH || (type == Ev.BOOM && sim.level.big)
+            val far = if (local) near(dist, 16f) else if (type == Ev.WIN || type == Ev.DIE || type == Ev.BOOM) 1f else 0.35f + 0.65f * near(dist, 22f)
+            val id = if (type == Ev.SHOOT) when (who) { 1 -> Sfx.SPREAD_SHOT; 2 -> Sfx.SNIPE; else -> Sfx.SHOT } else Sfx.forEvent(type)
+            if (far > 0.02f) sfx(id, (if (type == Ev.SHOOT) 0.7f else vol) * far, 0.93f + 0.14f * sndRnd.nextFloat(), panAt(ex))
             if (type == Ev.DIE && sim.cause == Cause.POOL) sfx(Sfx.SPLASH, 0.9f, 0.9f, panAt(ex))
             if (type == Ev.SAVE) toastMsg("Контрольная точка сохранена")
             if (type == Ev.RESPAWN) toastMsg("Назад к контрольной точке")
@@ -784,7 +801,7 @@ class App(val platform: Platform) {
         if (paused || s.sim?.phase == Sim.WIN) return
         if (overBtn(x, y) != null) return
         val wx = renderer.toWorldX(x); val wy = renderer.toWorldY(y)
-        if (wx < 0 || wy < 0 || wx > Level.W || wy > Level.H) return
+        if (wx < 0 || wy < 0 || wx > (s.sim?.level?.cols ?: Level.W) || wy > (s.sim?.level?.rows ?: Level.H)) return
         val who = if (s.localIdx < 0) (if (x < renderer.ox + Level.W * renderer.scale / 2) ION else SPORE) else s.localIdx
         renderer.pings.add(Ping(wx, wy, who))
         sfx(Sfx.PING, 0.7f)
@@ -1348,6 +1365,12 @@ class App(val platform: Platform) {
                 star(g, sx, sy, bhh * 0.08f, if (stars[i] > k) Pal.GOLD else Col.argb(90, 255, 255, 255))
             }
             if (nightmare[i]) g.fillOval(x + bw - bhh * 0.22f, y + bhh * 0.08f, bhh * 0.14f, bhh * 0.14f, Fill.solid(diffColor(Diff.NIGHTMARE)))
+            if (Levels.all.getOrNull(i)?.big == true) {
+                // a big scrolling fortress: a red "x5" badge
+                val bx = x + bw / 2 - bhh * 0.21f; val by = y + bhh * 0.05f
+                g.fillRoundRect(bx, by, bhh * 0.42f, bhh * 0.2f, bhh * 0.06f, Fill.solid(Col.argb(220, 170, 40, 40)))
+                g.text("×5", bx + bhh * 0.21f, by + bhh * 0.155f, bhh * 0.15f, Col.WHITE, 1, true)
+            }
             if (k % 6 == 0) g.text(worlds[k / 6], gx - cell * 0.05f, y + bhh * 0.55f, bhh * 0.16f, Col.alpha(th.topLight, 0.8f), 2, true)
             val canStart = open && (s == null || s.mode != Session.CLIENT)
             if (canStart) hit(x, y, bw, bhh) {
@@ -1601,6 +1624,10 @@ class App(val platform: Platform) {
                 Cause.TETHER -> "Нить порвалась — держитесь ближе!"
                 Cause.DRONE -> "$who — пойман стражем"
                 Cause.MINE -> "$who — на мине!"
+                Cause.SHOT -> "$who — подстрелен"
+                Cause.FIRE -> "$who — сгорел в огненной цепи"
+                Cause.BLAST -> "$who — накрыло ракетой"
+                Cause.BLADE -> "$who — под лопастями пил"
                 Cause.TIME -> "Время вышло!"
                 else -> "Попробуйте ещё раз"
             }

@@ -14,7 +14,7 @@ import kotlin.test.assertTrue
  */
 class ReachabilityTest {
     private class Grid(val l: Level, val el: Int) {
-        val W = Level.W; val H = Level.H
+        val W = l.cols; val H = l.rows
         val blocked = BooleanArray(W * H)
         val support = BooleanArray(W * H)   // a player standing in this cell is held up
         val deadly = BooleanArray(W * H)
@@ -117,7 +117,7 @@ class ReachabilityTest {
         val problems = ArrayList<String>()
         for (l in Levels.all) {
             val sets = Array(2) { el -> Grid(l, el).let { g -> g.reach(l.spawn[el][0].toInt(), l.spawn[el][1].toInt() - 1) } }
-            fun can(el: Int, x: Float, y: Float) = sets[el][y.toInt() * Level.W + x.toInt()]
+            fun can(el: Int, x: Float, y: Float) = sets[el][y.toInt() * l.cols + x.toInt()]
             for (el in 0..1) {
                 val e = l.exits[el]
                 if (!can(el, e.x, e.y + 1)) problems += "${l.index + 1} ${l.name}: ${if (el == ION) "Ион" else "Спора"} не доходит до выхода"

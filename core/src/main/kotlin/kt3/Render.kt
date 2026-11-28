@@ -2,10 +2,13 @@ package kt3
 
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.exp
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sign
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -201,15 +204,57 @@ class Renderer {
     var noDark = false
     private val xs = FloatArray(64); private val ys = FloatArray(64)
 
-    fun layout(g: Gfx, topBar: Float = 0f) {
+    /** Tiles the view is sized for (normally one screen of 32x18; tests can zoom out to a whole big map). */
+    private var viewCols = Level.W; private var viewRows = Level.H
+    fun layout(g: Gfx, topBar: Float = 0f, cols: Int = Level.W, rows: Int = Level.H) {
         val availH = g.height - topBar
-        scale = min(g.width / Level.W, availH / Level.H)
-        ox = (g.width - Level.W * scale) / 2f
-        oy = topBar + (availH - Level.H * scale) / 2f
+        viewCols = cols; viewRows = rows
+        scale = min(g.width / cols, availH / rows)
+        ox = (g.width - cols * scale) / 2f
+        oy = topBar + (availH - rows * scale) / 2f
+        screenW = g.width; screenH = g.height; topBarH = topBar
     }
 
-    fun toWorldX(sx: Float) = (sx - ox) / scale
-    fun toWorldY(sy: Float) = (sy - oy) / scale
+    fun toWorldX(sx: Float) = (sx - ox) / scale + camX
+    fun toWorldY(sy: Float) = (sy - oy) / scale + camY
+
+    // ------------------------------------------------------------------ camera
+    /** World position shown at the view's top-left; stays 0 on single-screen levels, follows the pair on big ones. */
+    var camX = 0f; var camY = 0f
+    private var camLevel: Level? = null
+    private var screenW = 0f; private var screenH = 0f; private var topBarH = 0f
+    /** Tiles that can be on screen this frame (clipped to the level). */
+    private var vx0 = 0; private var vx1 = Level.W - 1; private var vy0 = 0; private var vy1 = Level.H - 1
+
+    private fun updateCamera(sim: Sim, dtFrame: Float) {
+        val lv = sim.level
+        if (!lv.big) { camX = 0f; camY = 0f; camLevel = lv }
+        else {
+            // the whole screen shows the level, not just the 32x18 view
+            val mL = ox / scale; val mR = (screenW - ox) / scale - viewCols
+            val mT = (oy - topBarH) / scale; val mB = (screenH - oy) / scale - viewRows
+            val cx = (ipx(sim, 0) + ipx(sim, 1)) / 2f + Phys.PW / 2f - viewCols / 2f
+            val cy = (ipy(sim, 0) + ipy(sim, 1)) / 2f + Phys.PH / 2f - viewRows / 2f + 1f
+            fun clampTo(v: Float, lo: Float, hi: Float) = if (hi < lo) (lo + hi) / 2f else v.coerceIn(lo, hi)
+            val tx = clampTo(cx, -mL, lv.cols - viewCols + mR)
+            val ty = clampTo(cy, -mT, lv.rows - viewRows + mB)
+            if (camLevel !== lv || abs(tx - camX) > 30f || abs(ty - camY) > 30f) { camX = tx; camY = ty; camLevel = lv }
+            else {
+                val k = 1f - exp(-dtFrame * 4.5f)
+                camX += (tx - camX) * k; camY += (ty - camY) * k
+            }
+        }
+        vx0 = floor(camX - ox / scale).toInt().coerceAtLeast(0)
+        vx1 = ceil(camX + (screenW - ox) / scale).toInt().coerceAtMost(lv.cols - 1)
+        vy0 = floor(camY - (oy - topBarH) / scale).toInt().coerceAtLeast(0)
+        vy1 = ceil(camY + (screenH - oy) / scale).toInt().coerceAtMost(lv.rows - 1)
+        if (!lv.big) { vx0 = 0; vx1 = lv.cols - 1; vy0 = 0; vy1 = lv.rows - 1 }
+    }
+    /** World rectangle on screen (with a margin). */
+    private val viewL get() = camX - ox / scale - 2f
+    private val viewT get() = camY - (oy - topBarH) / scale - 2f
+    private val viewW get() = screenW / scale + 4f
+    private val viewH get() = (screenH - topBarH) / scale + 4f
 
     fun resetVisuals() {
         particles.clear(); pings.clear()
@@ -417,17 +462,22 @@ class Renderer {
     private var bakingFor: Level? = null
     private var bakingPpt = 0
 
+    /** Pixels per tile of the pre-rendered rock: screen resolution, capped on big maps to keep memory sane. */
+    private fun staticRes(level: Level): Float =
+        if (!level.big) scale else min(scale, min(sqrt(6_000_000f / (level.cols * level.rows)), 3900f / max(level.cols, level.rows)))
+
     private fun ensureStatic(g: Gfx, level: Level) {
-        val ppt = scale.toInt().coerceIn(16, 96)
+        val sres = staticRes(level)
+        val ppt = sres.toInt().coerceIn(16, 96)
         if (staticImg != null && staticLevel === level && staticScale == scale && staticFull) return
         if (!asyncBake) { buildStatic(g, level, TileBaker.bake(level, ppt), ppt); return }
         val px = bakedPx
         if (px != null && bakedFor === level && bakedPpt == ppt) { bakedPx = null; buildStatic(g, level, px, ppt); return }
         if (staticImg == null || staticLevel !== level || staticScale != scale) {
             // a quick painted stand-in for the moment the detailed rock is still being baked
-            val iw = (Level.W * scale).toInt().coerceAtLeast(1); val ih = (Level.H * scale).toInt().coerceAtLeast(1)
+            val iw = (level.cols * sres).toInt().coerceAtLeast(1); val ih = (level.rows * sres).toInt().coerceAtLeast(1)
             val img = g.createImage(iw, ih); val ig = g.imageGfx(img)
-            ig.save(); ig.scale(scale, scale); paintStatic(ig, level, textured = false); ig.restore()
+            ig.save(); ig.scale(sres, sres); paintStatic(ig, level, textured = false); ig.restore()
             staticImg = img; staticLevel = level; staticScale = scale; staticFull = false
         }
         if (bakingFor !== level || bakingPpt != ppt) {
@@ -440,12 +490,13 @@ class Renderer {
     }
 
     private fun buildStatic(g: Gfx, level: Level, pixels: IntArray, ppt: Int) {
-        val iw = (Level.W * scale).toInt().coerceAtLeast(1); val ih = (Level.H * scale).toInt().coerceAtLeast(1)
+        val sres = staticRes(level)
+        val iw = (level.cols * sres).toInt().coerceAtLeast(1); val ih = (level.rows * sres).toInt().coerceAtLeast(1)
         val img = g.createImage(iw, ih)
         val ig = g.imageGfx(img)
-        val baked = g.imageFromPixels(Level.W * ppt, Level.H * ppt, pixels)
+        val baked = g.imageFromPixels(level.cols * ppt, level.rows * ppt, pixels)
         ig.drawImage(baked, 0f, 0f, iw.toFloat(), ih.toFloat())
-        ig.save(); ig.scale(scale, scale)
+        ig.save(); ig.scale(sres, sres)
         paintStatic(ig, level, textured = true)
         ig.restore()
         staticImg = img; staticLevel = level; staticScale = scale; staticFull = true
@@ -504,22 +555,22 @@ class Renderer {
     private fun paintStatic(g: Gfx, level: Level, textured: Boolean = false) {
         val th = Pal.THEMES[level.world.coerceIn(0, Pal.THEMES.size - 1)]
         // depth from open air, for ambient occlusion
-        val depth = IntArray(Level.W * Level.H) { 9 }
+        val depth = IntArray(level.cols * level.rows) { 9 }
         val q = ArrayDeque<Int>()
         for (i in depth.indices) if (!isSolidish(level.tiles[i])) { depth[i] = 0; q.add(i) }
         while (q.isNotEmpty()) {
-            val c = q.removeFirst(); val cx = c % Level.W; val cy = c / Level.W
+            val c = q.removeFirst(); val cx = c % level.cols; val cy = c / level.cols
             for ((nx, ny) in listOf(cx + 1 to cy, cx - 1 to cy, cx to cy + 1, cx to cy - 1)) {
-                if (nx !in 0 until Level.W || ny !in 0 until Level.H) continue
-                val n = ny * Level.W + nx
+                if (nx !in 0 until level.cols || ny !in 0 until level.rows) continue
+                val n = ny * level.cols + nx
                 if (depth[n] > depth[c] + 1) { depth[n] = depth[c] + 1; q.add(n) }
             }
         }
-        fun solid(cx: Int, cy: Int) = if (cx < 0 || cy < 0 || cx >= Level.W || cy >= Level.H) true else isSolidish(level.tiles[cy * Level.W + cx])
+        fun solid(cx: Int, cy: Int) = if (cx < 0 || cy < 0 || cx >= level.cols || cy >= level.rows) true else isSolidish(level.tiles[cy * level.cols + cx])
 
         val world = level.world
         // backdrop wall behind the level: large blocks, darker near rock (contact shadow)
-        if (!textured) for (cy in 0 until Level.H) for (cx in 0 until Level.W) {
+        if (!textured) for (cy in 0 until level.rows) for (cx in 0 until level.cols) {
             if (solid(cx, cy)) continue
             val n = hash(cx, cy, 99)
             val x = cx.toFloat(); val y = cy.toFloat()
@@ -541,16 +592,16 @@ class Renderer {
             }
         }
         // drop shadows of rock onto the backdrop
-        if (!textured) for (cy in 0 until Level.H) for (cx in 0 until Level.W) {
-            if (!solid(cx, cy) || cx == 0 || cx == Level.W - 1 || cy == 0) continue
+        if (!textured) for (cy in 0 until level.rows) for (cx in 0 until level.cols) {
+            if (!solid(cx, cy) || cx == 0 || cx == level.cols - 1 || cy == 0) continue
             g.fillRoundRect(cx + 0.16f, cy + 0.2f, 1f, 1f, 0.25f, Fill.solid(Col.alpha(Col.BLACK, 0.22f)))
         }
 
-        if (!textured) for (cy in 0 until Level.H) for (cx in 0 until Level.W) {
+        if (!textured) for (cy in 0 until level.rows) for (cx in 0 until level.cols) {
             val t = level.tile(cx, cy)
             if (!isSolidish(t)) continue
             val x = cx.toFloat(); val y = cy.toFloat()
-            val d = depth[cy * Level.W + cx]
+            val d = depth[cy * level.cols + cx]
             val upE = !solid(cx, cy - 1); val dnE = !solid(cx, cy + 1); val lE = !solid(cx - 1, cy); val rE = !solid(cx + 1, cy)
             val shade = ((d - 1).coerceIn(0, 4)) / 4f
             val base = Col.mix(th.stone, th.stoneDark, 0.15f + shade * 0.75f)
@@ -612,7 +663,7 @@ class Renderer {
             if (rE) g.line(x + 1f, y, x + 1f, y + 1f, 0.045f, oc)
         }
         // roots and vines hanging from ceilings (caves, garden), icicle drips (dark)
-        for (cy in 0 until Level.H - 1) for (cx in 1 until Level.W - 1) {
+        for (cy in 0 until level.rows - 1) for (cx in 1 until level.cols - 1) {
             if (!solid(cx, cy) || solid(cx, cy + 1)) continue
             val x = cx.toFloat(); val y = cy + 1f
             val n = hash(cx, cy, 77)
@@ -633,7 +684,7 @@ class Renderer {
             }
         }
         // natural top edges: no stylised strips, just what grows or settles there
-        for (cy in 0 until Level.H) for (cx in 0 until Level.W) {
+        for (cy in 0 until level.rows) for (cx in 0 until level.cols) {
             val t = level.tile(cx, cy)
             if (!isSolidish(t) || solid(cx, cy - 1)) continue
             if (t == T.CONV_L || t == T.CONV_R) continue
@@ -698,7 +749,7 @@ class Renderer {
             }
         }
         // static decorations: one-way, spikes, springs, exits frames
-        for (cy in 0 until Level.H) for (cx in 0 until Level.W) {
+        for (cy in 0 until level.rows) for (cx in 0 until level.cols) {
             val x = cx.toFloat(); val y = cy.toFloat()
             when (level.tile(cx, cy)) {
                 T.ONEWAY -> {
@@ -734,7 +785,7 @@ class Renderer {
 
     // ------------------------------------------------------------------ world
     fun beginWorld(g: Gfx) {
-        g.save(); g.translate(ox, oy); g.scale(scale, scale)
+        g.save(); g.translate(ox, oy); g.scale(scale, scale); g.translate(-camX, -camY)
         if (shake > 0f) g.translate(sin(shakeT * 83f) * shake * 0.3f, cos(shakeT * 71f) * shake * 0.3f)
     }
     fun endWorld(g: Gfx) { g.restore() }
@@ -743,12 +794,15 @@ class Renderer {
         val level = sim.level
         val th = Pal.THEMES[level.world.coerceIn(0, Pal.THEMES.size - 1)]
         ensureStatic(g, level)
-        g.drawImage(staticImg!!, ox, oy, Level.W * scale, Level.H * scale)
+        updateCamera(sim, dtFrame)
+        if (!level.big) g.drawImage(staticImg!!, ox, oy, Level.W * scale, Level.H * scale)
         beginWorld(g)
-        focusX = ((sim.px[0] + sim.px[1]) / 2f / Level.W).coerceIn(0f, 1f)
-        focusY = ((sim.py[0] + sim.py[1]) / 2f / Level.H).coerceIn(0f, 1f)
+        if (level.big) g.drawImage(staticImg!!, 0f, 0f, level.cols.toFloat(), level.rows.toFloat())
+        focusX = ((sim.px[0] + sim.px[1]) / 2f / level.cols).coerceIn(0f, 1f)
+        focusY = ((sim.py[0] + sim.py[1]) / 2f / level.rows).coerceIn(0f, 1f)
         // living layer: light shafts, drips, swaying plants
         val fl = flora.takeIf { it?.level === level } ?: Flora(level).also { flora = it }
+        fl.viewL = viewL; fl.viewT = viewT; fl.viewR = viewL + viewW; fl.viewB = viewT + viewH
         fl.drawBack(g, time, th)
         for (d in fl.landed) {
             if (d[2] > 0f) { ripple(d[0], d[1].toInt(), time, 0.25f); particles.droplets(d[0], d[1], 3, 1.6f, Col.argb(220, 200, 230, 255)) }
@@ -762,6 +816,7 @@ class Renderer {
         drawDynamicTiles(g, sim, time)
         drawObjects(g, sim, time)
         drawTraps(g, sim, time)
+        drawGuns(g, sim, time)
         drawExitsGlow(g, sim, time)
         drawGems(g, sim, time)
         drawTether(g, sim, time)
@@ -776,6 +831,7 @@ class Renderer {
         drawDrones(g, sim, time)
         if (dark) drawDarkness(g, sim, local, time) else drawLighting(g, sim, time, th)
         drawLasers(g, sim, time) // beams glow over the light map
+        drawGunGlow(g, sim, time)
         drawMines(g, sim, time, true)
         if (dark) drawDrones(g, sim, time)
         particles.update(dtFrame)
@@ -783,8 +839,9 @@ class Renderer {
         ambientParticles(sim, time, th)
         drawPings(g, dtFrame)
         // cinematic grade: cool top, warm floor glow
-        g.fillRect(0f, 0f, Level.W.toFloat(), 4f, Fill.linear(0f, 0f, Col.argb(70, 0, 0, 10), 0f, 4f, Col.argb(0, 0, 0, 10)))
-        g.fillRect(0f, Level.H - 3f, Level.W.toFloat(), 3f, Fill.linear(0f, Level.H - 3f, Col.withA(th.top, 0), 0f, Level.H.toFloat(), Col.alpha(th.top, 0.08f)))
+        val lh = level.rows.toFloat()
+        g.fillRect(viewL, 0f, viewW, 4f, Fill.linear(0f, 0f, Col.argb(70, 0, 0, 10), 0f, 4f, Col.argb(0, 0, 0, 10)))
+        g.fillRect(viewL, lh - 3f, viewW, 3f, Fill.linear(0f, lh - 3f, Col.withA(th.top, 0), 0f, lh, Col.alpha(th.top, 0.08f)))
         endWorld(g)
     }
 
@@ -794,7 +851,8 @@ class Renderer {
     private fun drawLighting(g: Gfx, sim: Sim, time: Float, th: Theme) {
         val lv = sim.level
         var n = 0
-        fun light(x: Float, y: Float, r: Float) { if (n < 160) { lightBuf[n * 3] = x; lightBuf[n * 3 + 1] = y; lightBuf[n * 3 + 2] = r; n++ } }
+        val l0 = viewL - 3f; val t0 = viewT - 3f; val l1 = l0 + viewW + 6f; val t1 = t0 + viewH + 6f
+        fun light(x: Float, y: Float, r: Float) { if (n < 160 && x > l0 && x < l1 && y > t0 && y < t1) { lightBuf[n * 3] = x; lightBuf[n * 3 + 1] = y; lightBuf[n * 3 + 2] = r; n++ } }
         for (p in 0..1) {
             if (sim.phase == Sim.DEAD && sim.deadWho == p) continue
             val x = (vis[p].rx.takeIf { !it.isNaN() } ?: sim.px[p]) + Phys.PW / 2
@@ -804,8 +862,8 @@ class Renderer {
         for (e in lv.exits) light(e.x + 0.5f, e.y + 1f, 2.6f)
         lv.gems.forEachIndexed { i, o -> if ((sim.gems shr i) and 1L == 0L) light(o.x + 0.5f, o.y + 0.5f, 1.4f) }
         lv.keys.forEachIndexed { i, o -> if (sim.keyState[i] == -1) light(o.x + 0.5f, o.y + 0.5f, 1.3f) }
-        for (cy in 0 until Level.H) for (cx in 0 until Level.W) {
-            val t = lv.tiles[cy * Level.W + cx]
+        for (cy in vy0..vy1) for (cx in vx0..vx1) {
+            val t = lv.tiles[cy * lv.cols + cx]
             if (T.isPool(t) && (cx % 2 == 0 || !T.isPool(lv.tile(cx + 1, cy)))) light(cx + 0.5f, cy + 0.2f, 1.9f)
             if (t == T.FIELD_ION || t == T.FIELD_SPORE) if ((cx + cy) % 2 == 0) light(cx + 0.5f, cy + 0.5f, 1.2f)
         }
@@ -824,7 +882,7 @@ class Renderer {
         lv.fans.forEachIndexed { i, f -> if (sim.active(f)) light(f.x + 0.5f, f.y + 0.5f, 1.4f) }
         lv.receivers.forEachIndexed { i, o -> if (sim.recvHit[i]) light(o.x + 0.5f, o.y + 0.5f, 2f) }
         val amb = when (lv.world) { 1 -> 70; 2 -> 78; else -> 82 }
-        g.darkness(-2f, -2f, Level.W + 4f, Level.H + 4f, Col.argb(amb, 4, 5, 18), lightBuf, n)
+        g.darkness(viewL, viewT, viewW, viewH, Col.argb(amb, 4, 5, 18), lightBuf, n)
         scatter(g, sim, time)
     }
 
@@ -833,8 +891,8 @@ class Renderer {
         val lv = sim.level
         g.setAdditive(true)
         fun glow(x: Float, y: Float, r: Float, c: Int, a: Float) = g.fillOval(x - r, y - r, r * 2, r * 2, Fill.radial(x, y, r, Col.alpha(c, a), Col.withA(c, 0)))
-        for (cy in 0 until Level.H) for (cx in 0 until Level.W) {
-            val t = lv.tiles[cy * Level.W + cx]
+        for (cy in vy0..vy1) for (cx in vx0..vx1) {
+            val t = lv.tiles[cy * lv.cols + cx]
             if (T.isPool(t) && cx % 2 == 0) {
                 val c = when (t) { T.PLASMA -> Pal.PLASMA; T.GOO -> Pal.GOO; else -> Pal.VOID_TOP }
                 glow(cx + 1f, cy + 0.3f, 2.4f, c, 0.16f + 0.03f * sin(time * 2f + cx))
@@ -859,10 +917,10 @@ class Renderer {
 
     private fun groundBelow(sim: Sim, x: Float, y: Float): Float {
         val lv = sim.level
-        val cx = x.toInt().coerceIn(0, Level.W - 1)
+        val cx = x.toInt().coerceIn(0, lv.cols - 1)
         var cy = y.toInt().coerceAtLeast(0)
-        while (cy < Level.H) {
-            val t = lv.tiles[cy * Level.W + cx]
+        while (cy < lv.rows) {
+            val t = lv.tiles[cy * lv.cols + cx]
             if (cy + 0f >= y - 0.01f) when (t) {
                 T.SOLID, T.CONV_L, T.CONV_R, T.CRUMBLE, T.LOCK, T.ONEWAY -> return cy.toFloat()
                 T.PLASMA, T.GOO, T.VOID -> return cy + Phys.POOL_TOP
@@ -912,10 +970,10 @@ class Renderer {
     private fun ambientParticles(sim: Sim, time: Float, th: Theme) {
         val lv = sim.level
         if (particles.rnd() < 0.5f) {
-            val x = particles.rnd() * Level.W; val y = particles.rnd() * Level.H
+            val x = vx0 + particles.rnd() * (vx1 - vx0 + 1); val y = vy0 + particles.rnd() * (vy1 - vy0 + 1)
             if (!isSolidish(lv.tile(x.toInt(), y.toInt()))) when (lv.world) {
                 0 -> particles.add(x, y, (particles.rnd() - 0.5f) * 0.3f, -0.25f, 3f, 0.05f, Col.alpha(Pal.ION_GLOW, 0.6f))
-                1 -> particles.add(x, Level.H - 1f, (particles.rnd() - 0.5f) * 0.8f, -1.5f - particles.rnd() * 2f, 3f, 0.05f, Col.rgb(0xFF9A40))
+                1 -> particles.add(x, vy1.toFloat(), (particles.rnd() - 0.5f) * 0.8f, -1.5f - particles.rnd() * 2f, 3f, 0.05f, Col.rgb(0xFF9A40))
                 2 -> particles.add(x, y, 0f, 0.8f + particles.rnd(), 1.2f, 0.035f, Col.alpha(Col.rgb(0x7FFFF0), 0.8f))
                 3 -> particles.add(x, y, (particles.rnd() - 0.5f) * 0.8f, (particles.rnd() - 0.5f) * 0.8f, 2.5f, 0.06f, Col.rgb(0xE8FF7A))
                 else -> particles.add(x, y, 0f, -0.15f, 3f, 0.05f, Col.alpha(Col.rgb(0xB89CFF), 0.6f))
@@ -923,11 +981,11 @@ class Renderer {
         }
         // pool bubbles
         if (particles.rnd() < 0.5f) {
-            val c = (particles.rnd() * lv.tiles.size).toInt().coerceIn(0, lv.tiles.size - 1)
+            val c = (vy0 + (particles.rnd() * (vy1 - vy0 + 1)).toInt()).coerceAtMost(vy1) * lv.cols + (vx0 + (particles.rnd() * (vx1 - vx0 + 1)).toInt()).coerceAtMost(vx1)
             val t = lv.tiles[c]
             if (T.isPool(t)) {
                 val col = when (t) { T.PLASMA -> Pal.PLASMA_TOP; T.GOO -> Pal.GOO_TOP; else -> Pal.VOID_TOP }
-                particles.add(c % Level.W + particles.rnd(), c / Level.W + Phys.POOL_TOP + 0.1f, 0f, -0.6f - particles.rnd(), 0.8f, 0.05f, col)
+                particles.add(c % lv.cols + particles.rnd(), c / lv.cols + Phys.POOL_TOP + 0.1f, 0f, -0.6f - particles.rnd(), 0.8f, 0.05f, col)
             }
         }
         // fan wind
@@ -948,13 +1006,13 @@ class Renderer {
 
     private fun drawDynamicTiles(g: Gfx, sim: Sim, time: Float) {
         val lv = sim.level
-        for (cy in 0 until Level.H) for (cx in 0 until Level.W) {
-            val t = lv.tiles[cy * Level.W + cx]
+        for (cy in vy0..vy1) for (cx in vx0..vx1) {
+            val t = lv.tiles[cy * lv.cols + cx]
             val x = cx.toFloat(); val y = cy.toFloat()
             when (t) {
                 T.TRAP -> {
-                    val out = sim.trapOut(lv.trapIndex[cy * Level.W + cx])
-                    val armed = sim.trapT[lv.trapIndex[cy * Level.W + cx]].let { it in 1..18 }
+                    val out = sim.trapOut(lv.trapIndex[cy * lv.cols + cx])
+                    val armed = sim.trapT[lv.trapIndex[cy * lv.cols + cx]].let { it in 1..18 }
                     if (out > 0f) for (k in 0 until 4) {
                         val sx = x + 0.08f + k * 0.22f; val top = y + 1f - 0.82f * out
                         xs[0] = sx; ys[0] = y + 0.92f; xs[1] = sx + 0.09f; ys[1] = top; xs[2] = sx + 0.18f; ys[2] = y + 0.92f
@@ -1009,7 +1067,7 @@ class Renderer {
                     }
                 }
                 T.CRUMBLE -> {
-                    val k = sim.crumbleT[lv.crumbleIndex[cy * Level.W + cx]]
+                    val k = sim.crumbleT[lv.crumbleIndex[cy * lv.cols + cx]]
                     if (k < 0) {
                         if (k > -30) g.fillRoundRect(x + 0.05f, y + 0.05f, 0.9f, 0.9f, 0.1f, Fill.solid(Col.withA(0xB08860, (-k) * 4)))
                         g.strokeRoundRect(x + 0.08f, y + 0.08f, 0.84f, 0.84f, 0.1f, 0.025f, Col.alpha(Col.rgb(0xB08860), 0.25f))
@@ -1043,7 +1101,7 @@ class Renderer {
                     g.line(sx + 0.15f, y + 0.52f, sx + 0.08f, y + 0.95f, 0.025f, Col.WHITE)
                 }
                 T.LOCK -> {
-                    val open = (sim.locksOpen shr lv.lockGroup[cy * Level.W + cx]) and 1L != 0L
+                    val open = (sim.locksOpen shr lv.lockGroup[cy * lv.cols + cx]) and 1L != 0L
                     if (open) continue
                     g.fillRoundRect(x + 0.02f, y + 0.02f, 0.96f, 0.96f, 0.12f, Fill.linear(x, y, Col.rgb(0xFFD66A), x, y + 1, Col.rgb(0xB07A16)))
                     g.strokeRoundRect(x + 0.08f, y + 0.08f, 0.84f, 0.84f, 0.1f, 0.04f, Col.rgb(0x7A4E0A))
@@ -1086,13 +1144,13 @@ class Renderer {
 
     private fun drawPools(g: Gfx, sim: Sim, time: Float) {
         val lv = sim.level
-        for (cy in 0 until Level.H) {
-            var cx = 0
-            while (cx < Level.W) {
-                val t = lv.tiles[cy * Level.W + cx]
+        for (cy in vy0..vy1) {
+            var cx = vx0
+            while (cx <= vx1) {
+                val t = lv.tiles[cy * lv.cols + cx]
                 if (!T.isPool(t)) { cx++; continue }
                 var ex = cx
-                while (ex + 1 < Level.W && lv.tiles[cy * Level.W + ex + 1] == t) ex++
+                while (ex + 1 < lv.cols && lv.tiles[cy * lv.cols + ex + 1] == t) ex++
                 drawLiquid(g, sim, t, cx.toFloat(), ex + 1f, cy, time)
                 cx = ex + 1
             }
@@ -1618,6 +1676,253 @@ class Renderer {
             g.fillRect(-0.06f, -0.12f, 0.12f, 0.14f, Fill.solid(Col.rgb(0x3A3E46)))
             g.restore()
         }
+    }
+
+    // ------------------------------------------------------------------ guns and rotating hazards
+    private val boltTmp = FloatArray(64)
+
+    /** A toothed circular saw blade, spinning. */
+    private fun blade(g: Gfx, x: Float, y: Float, rot: Float, r: Float) {
+        g.save(); g.translate(x, y); g.rotate(rot)
+        val n = 16
+        for (k in 0 until n) {
+            val a0 = k * 6.2831855f / n; val a1 = a0 + 6.2831855f / n * 0.55f
+            xs[0] = cos(a0) * r * 0.8f; ys[0] = sin(a0) * r * 0.8f; xs[1] = cos(a0 + 0.12f) * r; ys[1] = sin(a0 + 0.12f) * r; xs[2] = cos(a1) * r * 0.8f; ys[2] = sin(a1) * r * 0.8f
+            g.fillPoly(xs, ys, 3, Fill.solid(Col.rgb(0xC8CED8)))
+        }
+        val rr = r * 0.82f
+        g.fillOval(-rr, -rr, rr * 2, rr * 2, Fill.radial(-rr * 0.3f, -rr * 0.3f, rr * 1.2f, Col.rgb(0xE8ECF2), Col.rgb(0x545A66)))
+        for (k in 0 until 7) { val a = k * 0.8975979f; g.line(cos(a) * rr * 0.25f, sin(a) * rr * 0.25f, cos(a + 0.6f) * rr * 0.8f, sin(a + 0.6f) * rr * 0.8f, 0.02f, Col.argb(120, 40, 44, 52)) }
+        g.strokeOval(-rr * 0.55f, -rr * 0.55f, rr * 1.1f, rr * 1.1f, 0.012f, Col.argb(70, 255, 255, 255))
+        g.fillOval(-rr * 0.22f, -rr * 0.22f, rr * 0.44f, rr * 0.44f, Fill.radial(0f, 0f, rr * 0.22f, Col.rgb(0x8A909A), Col.rgb(0x2A2E36)))
+        g.restore()
+        g.strokeOval(x - r, y - r, r * 2, r * 2, 0.03f, Col.argb(60, 255, 255, 255))   // motion blur of the teeth
+    }
+
+    /** A riveted steel mounting plate. */
+    private fun mountPlate(g: Gfx, cx: Float, cy: Float, r: Float) {
+        g.fillRoundRect(cx - r + 0.04f, cy - r + 0.06f, r * 2, r * 2, 0.12f, Fill.solid(Col.argb(90, 0, 0, 0)))
+        g.fillRoundRect(cx - r, cy - r, r * 2, r * 2, 0.12f, Fill.linear(cx - r, cy - r, Col.rgb(0x6E747E), cx + r, cy + r, Col.rgb(0x262A32)))
+        g.strokeRoundRect(cx - r, cy - r, r * 2, r * 2, 0.12f, 0.02f, Col.argb(120, 220, 230, 240))
+        for (k in 0 until 4) {
+            val rx = cx + (if (k % 2 == 0) -1 else 1) * (r - 0.1f); val ry = cy + (if (k < 2) -1 else 1) * (r - 0.1f)
+            g.fillOval(rx - 0.035f, ry - 0.035f, 0.07f, 0.07f, Fill.radial(rx - 0.01f, ry - 0.01f, 0.04f, Col.rgb(0xC8CCD4), Col.rgb(0x30343C)))
+        }
+    }
+
+    /** A gun barrel along +x from the origin (already rotated). */
+    private fun barrel(g: Gfx, len: Float, w: Float) {
+        g.fillRoundRect(0f, -w / 2, len, w, w * 0.3f, Fill.linear(0f, -w / 2, Col.rgb(0x9AA0AA), 0f, w / 2, Col.rgb(0x1E2228)))
+        g.line(0.05f, -w * 0.25f, len - 0.04f, -w * 0.25f, 0.012f, Col.argb(140, 255, 255, 255))
+        g.fillRoundRect(len - 0.1f, -w * 0.62f, 0.1f, w * 1.24f, 0.03f, Fill.linear(len - 0.1f, -w * 0.6f, Col.rgb(0x7A808A), len - 0.1f, w * 0.6f, Col.rgb(0x22262C)))
+        g.fillOval(len - 0.04f, -w * 0.28f, 0.06f, w * 0.56f, Fill.solid(Col.rgb(0x08080A)))
+    }
+
+    private fun drawGuns(g: Gfx, sim: Sim, time: Float) {
+        val lv = sim.level
+        val t = dt(sim)
+        // wall guns and fan guns
+        lv.turrets.forEachIndexed { gi, o ->
+            val cx = o.x + 0.5f; val cy = o.y + 0.5f
+            mountPlate(g, cx, cy, 0.42f)
+            val base = dirAngle(o.dir)
+            // recoil right after a shot
+            var s0 = 0; while (s0 < sim.stGun.size && sim.stGun[s0] != gi) s0++
+            val age = if (s0 < sim.stGun.size) ((t + sim.stPh[s0]) % sim.stPer[s0]) else 99f
+            val kick = if (age < 8f) (1f - age / 8f) * 0.1f else 0f
+            if (o.type == O.SPREAD) {
+                val n = o.need.coerceAtLeast(1)
+                for (k in 0 until n) {
+                    val a = if (n == 1) base else base - o.range / 2 + o.range * k / (n - 1)
+                    g.save(); g.translate(cx, cy); g.rotate(a); g.translate(-kick, 0f); barrel(g, 0.58f, 0.13f); g.restore()
+                }
+                g.fillOval(cx - 0.3f, cy - 0.3f, 0.6f, 0.6f, Fill.radial(cx - 0.1f, cy - 0.12f, 0.38f, Col.rgb(0xA8AEB8), Col.rgb(0x2A2E36)))
+                g.strokeOval(cx - 0.3f, cy - 0.3f, 0.6f, 0.6f, 0.02f, Col.argb(160, 10, 10, 14))
+            } else {
+                g.save(); g.translate(cx, cy); g.rotate(base); g.translate(-kick, 0f)
+                g.fillRoundRect(-0.28f, -0.22f, 0.4f, 0.44f, 0.08f, Fill.linear(0f, -0.22f, Col.rgb(0x8A909A), 0f, 0.22f, Col.rgb(0x2A2E36)))
+                for (k in 0 until 3) g.line(-0.22f + k * 0.12f, -0.2f, -0.22f + k * 0.12f, 0.2f, 0.02f, Col.argb(140, 20, 22, 28))   // cooling fins
+                barrel(g, 0.62f, 0.17f)
+                g.restore()
+            }
+            // warning lamp
+            val ch = if (s0 < sim.stGun.size) sim.charge(s0, t) else 0f
+            g.fillOval(cx - 0.06f, cy - 0.06f, 0.12f, 0.12f, Fill.radial(cx, cy, 0.06f, Col.mix(Col.rgb(0x501010), Col.rgb(0xFF6040), ch), Col.rgb(0x200808)))
+        }
+        // aimed guns: a turning head on a plate
+        lv.sentries.forEachIndexed { i, o ->
+            val cx = o.x + 0.5f; val cy = o.y + 0.5f
+            mountPlate(g, cx, cy, 0.42f)
+            val per = o.time * 60f
+            val kick = if (sim.sentT[i] < 8) (1f - sim.sentT[i] / 8f) * 0.12f else 0f
+            g.save(); g.translate(cx, cy); g.rotate(sim.sentA[i]); g.translate(-kick, 0f)
+            barrel(g, 0.72f, 0.12f)
+            g.fillRoundRect(0.1f, -0.11f, 0.26f, 0.06f, 0.02f, Fill.solid(Col.rgb(0x30343C)))   // scope
+            g.restore()
+            g.fillOval(cx - 0.3f, cy - 0.3f, 0.6f, 0.6f, Fill.radial(cx - 0.1f, cy - 0.12f, 0.4f, Col.rgb(0x8A909C), Col.rgb(0x1C2026)))
+            val eye = if (sim.sentSee[i]) 0.4f + 0.6f * (sim.sentT[i] / per).coerceIn(0f, 1f) else 0.15f
+            val ex = cx + cos(sim.sentA[i]) * 0.12f; val ey = cy + sin(sim.sentA[i]) * 0.12f
+            g.fillOval(ex - 0.09f, ey - 0.09f, 0.18f, 0.18f, Fill.radial(ex - 0.02f, ey - 0.02f, 0.1f, Col.mix(Col.rgb(0x401010), Col.rgb(0xFF3030), eye), Col.rgb(0x100404)))
+            g.fillOval(ex - 0.04f, ey - 0.05f, 0.04f, 0.03f, Fill.solid(Col.argb(200, 255, 255, 255)))
+        }
+        // rocket launchers and rockets
+        lv.rockets.forEachIndexed { i, o ->
+            val cx = o.x + 0.5f; val cy = o.y + 0.5f
+            mountPlate(g, cx, cy, 0.44f)
+            g.save(); g.translate(cx, cy); g.rotate(dirAngle(o.dir))
+            g.fillRoundRect(-0.2f, -0.24f, 0.78f, 0.48f, 0.1f, Fill.linear(0f, -0.24f, Col.rgb(0x6A7A5A), 0f, 0.24f, Col.rgb(0x22281C)))
+            g.fillRect(0.0f, -0.24f, 0.06f, 0.48f, Fill.solid(Col.rgb(0xD8B030)))
+            g.fillRect(0.12f, -0.24f, 0.06f, 0.48f, Fill.solid(Col.rgb(0x181818)))
+            g.fillOval(0.5f, -0.18f, 0.14f, 0.36f, Fill.solid(Col.rgb(0x0A0A0A)))
+            if (sim.rkLife[i] <= 0 && sim.rkCool[i] < 40) {
+                // the next rocket sliding into the tube
+                g.fillOval(0.48f, -0.1f, 0.14f, 0.2f, Fill.radial(0.55f, 0f, 0.1f, Col.rgb(0xE04030), Col.rgb(0x601010)))
+            }
+            g.restore()
+            if (sim.rkLife[i] > 0) {
+                val rx = sim.rkX[i]; val ry = sim.rkY[i]; val a = sim.rkA[i]
+                g.save(); g.translate(rx, ry); g.rotate(a)
+                g.fillRoundRect(-0.3f, -0.08f, 0.48f, 0.16f, 0.05f, Fill.linear(0f, -0.08f, Col.rgb(0xF2F2EE), 0f, 0.08f, Col.rgb(0x8A8A86)))
+                xs[0] = 0.18f; ys[0] = -0.08f; xs[1] = 0.34f; ys[1] = 0f; xs[2] = 0.18f; ys[2] = 0.08f
+                g.fillPoly(xs, ys, 3, Fill.linear(0.18f, -0.08f, Col.rgb(0xFF5040), 0.18f, 0.08f, Col.rgb(0x801818)))
+                for (sgn in intArrayOf(-1, 1)) {
+                    xs[0] = -0.3f; ys[0] = 0.08f * sgn; xs[1] = -0.36f; ys[1] = 0.18f * sgn; xs[2] = -0.18f; ys[2] = 0.08f * sgn
+                    g.fillPoly(xs, ys, 3, Fill.solid(Col.rgb(0xB02020)))
+                }
+                g.fillRect(-0.05f, -0.08f, 0.05f, 0.16f, Fill.solid(Col.rgb(0x202020)))
+                g.restore()
+                // smoke left behind
+                if (particles.rnd() < 0.8f) particles.add(rx - cos(a) * 0.35f, ry - sin(a) * 0.35f, (particles.rnd() - 0.5f) * 0.4f, -0.3f - particles.rnd() * 0.3f, 1.4f, 0.1f + particles.rnd() * 0.06f, Col.argb(110, 170, 170, 176), -0.2f, 1)
+            }
+        }
+        // fire chains: the hub (the fire itself is drawn in the glow pass)
+        for (o in lv.firebars) {
+            g.fillOval(o.x - 0.32f, o.y - 0.32f, 0.64f, 0.64f, Fill.radial(o.x - 0.1f, o.y - 0.1f, 0.4f, Col.rgb(0x7A5A48), Col.rgb(0x20140E)))
+            g.strokeOval(o.x - 0.32f, o.y - 0.32f, 0.64f, 0.64f, 0.025f, Col.argb(160, 255, 170, 90))
+            g.fillOval(o.x - 0.1f, o.y - 0.1f, 0.2f, 0.2f, Fill.radial(o.x, o.y, 0.1f, Col.rgb(0xFFD080), Col.rgb(0x803010)))
+        }
+        // sweeping laser emitters
+        for (o in lv.spinLasers) {
+            val a0 = sim.spinAngle(o, t)
+            g.fillOval(o.x - 0.4f, o.y - 0.4f, 0.8f, 0.8f, Fill.radial(o.x - 0.12f, o.y - 0.14f, 0.5f, Col.rgb(0x9098A4), Col.rgb(0x1A1E24)))
+            for (b in 0 until o.need) {
+                val a = a0 + b * 6.2831855f / o.need
+                g.save(); g.translate(o.x, o.y); g.rotate(a)
+                g.fillRoundRect(0.12f, -0.1f, 0.34f, 0.2f, 0.05f, Fill.linear(0f, -0.1f, Col.rgb(0xB8BEC8), 0f, 0.1f, Col.rgb(0x2A2E36)))
+                g.fillOval(0.38f, -0.07f, 0.1f, 0.14f, Fill.radial(0.43f, 0f, 0.08f, Col.rgb(0xFFE0E0), Pal.LASER))
+                g.restore()
+            }
+            g.fillOval(o.x - 0.16f, o.y - 0.16f, 0.32f, 0.32f, Fill.radial(o.x - 0.04f, o.y - 0.05f, 0.18f, Col.rgb(0xC8CED8), Col.rgb(0x30343C)))
+        }
+        // windmills of saws
+        for (o in lv.sawArms) {
+            val a0 = sim.spinAngle(o, t)
+            for (arm in 0 until o.need) {
+                val a = a0 + arm * 6.2831855f / o.need
+                val bx = o.x + cos(a) * o.range; val by = o.y + sin(a) * o.range
+                g.line(o.x, o.y + 0.05f, bx, by + 0.05f, 0.2f, Col.argb(80, 0, 0, 0))
+                g.line(o.x, o.y, bx, by, 0.17f, Col.rgb(0x2A2E34))
+                g.line(o.x, o.y, bx, by, 0.09f, Col.rgb(0x6A707A))
+                g.line(o.x, o.y, bx, by, 0.025f, Col.argb(120, 220, 226, 236))
+                blade(g, bx, by, time * 20f + arm, 0.56f)
+            }
+            g.fillOval(o.x - 0.3f, o.y - 0.3f, 0.6f, 0.6f, Fill.radial(o.x - 0.1f, o.y - 0.1f, 0.38f, Col.rgb(0xB0B6C0), Col.rgb(0x22262C)))
+            for (k in 0 until 6) { val a = a0 + k * 1.0471976f; g.fillOval(o.x + cos(a) * 0.19f - 0.03f, o.y + sin(a) * 0.19f - 0.03f, 0.06f, 0.06f, Fill.solid(Col.rgb(0x1A1C20))) }
+        }
+    }
+
+    /** Bolts, tracers, fire and sweeping beams: additive light over the lighting pass. */
+    private fun drawGunGlow(g: Gfx, sim: Sim, time: Float) {
+        val lv = sim.level
+        val t = dt(sim)
+        val l0 = viewL; val t0 = viewT; val l1 = viewL + viewW; val t1 = viewT + viewH
+        g.setAdditive(true)
+        for (s in sim.stX.indices) {
+            val ax = sim.stAx[s]; val ay = sim.stAy[s]
+            val n = sim.bolts(s, t, boltTmp)
+            for (k in 0 until n) {
+                val d = boltTmp[k]
+                val x = sim.stX[s] + ax * d; val y = sim.stY[s] + ay * d
+                if (x < l0 || x > l1 || y < t0 || y > t1) continue
+                val tail = min(d, 0.7f)
+                g.line(x, y, x - ax * tail, y - ay * tail, 0.2f, Col.argb(60, 255, 120, 40))
+                g.line(x, y, x - ax * tail * 0.6f, y - ay * tail * 0.6f, 0.09f, Col.argb(200, 255, 200, 120))
+                g.fillOval(x - 0.26f, y - 0.26f, 0.52f, 0.52f, Fill.radial(x, y, 0.26f, Col.argb(150, 255, 150, 60), Col.argb(0, 255, 80, 20)))
+                g.fillOval(x - 0.09f, y - 0.09f, 0.18f, 0.18f, Fill.radial(x, y, 0.09f, Col.WHITE, Col.argb(0, 255, 220, 160)))
+                // the bolt bursting on the rock
+                if (d > sim.stRange[s] - sim.stSpd[s] * 2f && particles.rnd() < 0.7f)
+                    particles.burst(x, y, 4, 3f, 0.25f, 0.035f, Col.rgb(0xFFC070), 6f)
+            }
+            // muzzle charging up
+            val ch = sim.charge(s, t)
+            if (ch > 0f) { val mx = sim.stX[s]; val my = sim.stY[s]; val r = 0.1f + 0.18f * ch; g.fillOval(mx - r, my - r, r * 2, r * 2, Fill.radial(mx, my, r, Col.argb((200 * ch).toInt(), 255, 170, 90), Col.argb(0, 255, 80, 20))) }
+            val age = (t + sim.stPh[s]) % sim.stPer[s]
+            if (age < 4f) { val mx = sim.stX[s] + ax * 0.15f; val my = sim.stY[s] + ay * 0.15f; val r = 0.5f * (1f - age / 4f); g.fillOval(mx - r, my - r, r * 2, r * 2, Fill.radial(mx, my, r, Col.argb(230, 255, 230, 180), Col.argb(0, 255, 120, 40))) }
+        }
+        // aimed guns: the laser sight hardens as the shot comes, then a tracer
+        lv.sentries.forEachIndexed { i, o ->
+            if (!sim.sentSee[i]) return@forEachIndexed
+            val cx = o.x + 0.5f; val cy = o.y + 0.5f; val a = sim.sentA[i]
+            val ax = cos(a); val ay = sin(a)
+            val len = sim.rayLen(cx + ax * 0.7f, cy + ay * 0.7f, ax, ay, 25f)
+            val k = (sim.sentT[i] / (o.time * 60f)).coerceIn(0f, 1f)
+            val al = (0.15f + 0.6f * k * k) * (if (k > 0.85f) 0.6f + 0.4f * sin(time * 40f) else 1f)
+            g.line(cx + ax * 0.7f, cy + ay * 0.7f, cx + ax * (0.7f + len), cy + ay * (0.7f + len), 0.03f, Col.alpha(Pal.LASER, al))
+            val ex = cx + ax * (0.7f + len); val ey = cy + ay * (0.7f + len)
+            g.fillOval(ex - 0.08f, ey - 0.08f, 0.16f, 0.16f, Fill.radial(ex, ey, 0.08f, Col.alpha(Col.WHITE, al), Col.withA(Pal.LASER, 0)))
+        }
+        for (k in sim.sbLife.indices) {
+            if (sim.sbLife[k] <= 0) continue
+            val x = sim.sbX[k] + sim.sbVX[k] * (alpha - 1f); val y = sim.sbY[k] + sim.sbVY[k] * (alpha - 1f)
+            g.line(x, y, x - sim.sbVX[k] * 5f, y - sim.sbVY[k] * 5f, 0.07f, Col.argb(180, 255, 230, 170))
+            g.fillOval(x - 0.12f, y - 0.12f, 0.24f, 0.24f, Fill.radial(x, y, 0.12f, Col.WHITE, Col.argb(0, 255, 200, 120)))
+        }
+        // rocket exhaust
+        lv.rockets.indices.forEach { i ->
+            if (sim.rkLife[i] <= 0) return@forEach
+            val a = sim.rkA[i]; val x = sim.rkX[i] - cos(a) * 0.36f; val y = sim.rkY[i] - sin(a) * 0.36f
+            val f = 0.8f + 0.2f * sin(time * 50f + i)
+            val ex = x - cos(a) * 0.45f * f; val ey = y - sin(a) * 0.45f * f
+            g.line(x, y, ex, ey, 0.2f * f, Col.argb(160, 255, 140, 50))
+            g.line(x, y, (x + ex) / 2, (y + ey) / 2, 0.1f, Col.argb(230, 255, 240, 200))
+            g.fillOval(x - 0.35f, y - 0.35f, 0.7f, 0.7f, Fill.radial(x, y, 0.35f, Col.argb(120, 255, 160, 60), Col.argb(0, 255, 80, 20)))
+        }
+        // fire chains
+        for (o in lv.firebars) {
+            if (o.x + o.range < l0 || o.x - o.range > l1 || o.y + o.range < t0 || o.y - o.range > t1) continue
+            val a0 = sim.spinAngle(o, t)
+            for (arm in 0 until o.need) {
+                val a = a0 + arm * 6.2831855f / o.need; val ax = cos(a); val ay = sin(a)
+                var r = 0.5f; var q = 0
+                while (r <= o.range + 0.01f) {
+                    val x = o.x + ax * r; val y = o.y + ay * r
+                    val fl = 0.85f + 0.15f * sin(time * 31f + q * 2.3f + arm)
+                    // the trailing smear of a fireball moving fast
+                    val tx = -ay * sign(o.dx) * min(0.5f, abs(o.dx) * r * 0.1f); val ty = ax * sign(o.dx) * min(0.5f, abs(o.dx) * r * 0.1f)
+                    g.line(x, y, x - tx, y - ty, 0.3f, Col.argb(70, 255, 110, 30))
+                    g.fillOval(x - 0.4f * fl, y - 0.4f * fl, 0.8f * fl, 0.8f * fl, Fill.radial(x, y, 0.4f * fl, Col.argb(140, 255, 120, 30), Col.argb(0, 255, 60, 10)))
+                    g.fillOval(x - 0.2f, y - 0.2f, 0.4f, 0.4f, Fill.radial(x - 0.04f, y - 0.05f, 0.2f, Col.argb(255, 255, 250, 210), Col.argb(60, 255, 150, 40)))
+                    if (particles.rnd() < 0.05f) particles.add(x, y, (particles.rnd() - 0.5f) * 0.8f, -0.8f - particles.rnd(), 0.6f, 0.03f, Col.rgb(0xFFB040), -0.5f)
+                    r += 0.5f; q++
+                }
+            }
+        }
+        // sweeping beams
+        for (o in lv.spinLasers) {
+            val a0 = sim.spinAngle(o, t)
+            for (b in 0 until o.need) {
+                val a = a0 + b * 6.2831855f / o.need; val ax = cos(a); val ay = sin(a)
+                val len = sim.beamLen(o, a)
+                val sx = o.x + ax * 0.46f; val sy = o.y + ay * 0.46f; val ex = o.x + ax * len; val ey = o.y + ay * len
+                val w = 0.2f + 0.05f * sin(time * 30f + b)
+                g.line(sx, sy, ex, ey, w, Col.alpha(Pal.LASER, 0.32f))
+                g.line(sx, sy, ex, ey, w * 0.45f, Col.alpha(Pal.LASER, 0.8f))
+                g.line(sx, sy, ex, ey, w * 0.15f, Col.WHITE)
+                g.fillOval(ex - 0.28f, ey - 0.28f, 0.56f, 0.56f, Fill.radial(ex, ey, 0.28f, Col.alpha(Col.WHITE, 0.9f), Col.withA(Pal.LASER, 0)))
+                if (particles.rnd() < 0.35f) particles.add(ex, ey, (particles.rnd() - 0.5f) * 3f, (particles.rnd() - 0.5f) * 3f, 0.3f, 0.05f, Pal.LASER)
+            }
+        }
+        g.setAdditive(false)
     }
 
     private fun drawLasers(g: Gfx, sim: Sim, time: Float) {
@@ -2220,7 +2525,7 @@ class Renderer {
         }
         // exits and gems glow faintly
         for (e in sim.level.exits) { lights[n * 3] = e.x + 0.5f; lights[n * 3 + 1] = e.y + 1f; lights[n * 3 + 2] = 1.3f; n++ }
-        g.darkness(-2f, -2f, Level.W + 4f, Level.H + 4f, Col.argb(242, 3, 2, 8), lights, n)
+        g.darkness(viewL, viewT, viewW, viewH, Col.argb(242, 3, 2, 8), lights, n)
     }
 
     // ------------------------------------------------------------------ events → particles
@@ -2232,6 +2537,9 @@ class Renderer {
             Ev.DIE -> { particles.burst(x, y, 70, 9f, 1.1f, 0.12f, if (who < 0) Pal.LASER else c, 6f); particles.burst(x, y, 30, 4f, 1.4f, 0.2f, Col.WHITE, 0f) }
             Ev.SHIELD -> { particles.burst(x, y, 40, 5f, 0.6f, 0.05f, Col.rgb(0xBFE8FF), 4f); particles.burst(x, y, 8, 0.4f, 0.35f, 0.4f, Col.alpha(Col.WHITE, 0.7f), 0f) }
             Ev.TRAP -> particles.burst(x, y, 6, 2f, 0.3f, 0.04f, Col.rgb(0xFFE0B0), 6f)
+            Ev.SHOOT -> particles.burst(x, y, 5, 1.5f, 0.5f, 0.07f, Col.argb(120, 180, 180, 186), -0.5f)
+            Ev.HIT -> { particles.burst(x, y, 10, 4f, 0.3f, 0.035f, Col.rgb(0xFFD090), 8f); particles.dust(x, y, 3, 0.6f) }
+            Ev.LAUNCH -> particles.burst(x, y, 16, 2.5f, 0.9f, 0.1f, Col.argb(140, 190, 190, 196), -0.3f)
             Ev.CRACK -> particles.dust(x, y, 4, 0.3f)
             Ev.SHATTER -> { particles.burst(x, y, 24, 4f, 0.7f, 0.06f, Col.rgb(0x9A98A6), 14f); particles.dust(x, y, 10, 1.6f); shake = max(shake, 0.4f) }
             Ev.SAVE -> repeat(30) { val a = particles.rnd() * 6.28f; particles.add(x + cos(a) * 0.6f, y + sin(a) * 0.3f, cos(a) * 0.6f, -0.8f - particles.rnd(), 1.2f, 0.035f, Col.rgb(0x9AF8C0), -0.3f) }

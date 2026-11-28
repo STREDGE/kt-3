@@ -361,7 +361,7 @@ object TileBaker {
     private fun solidish(t: Int) = t == T.SOLID || t == T.CONV_L || t == T.CONV_R || t == T.FAKE
 
     fun bake(level: Level, ppt: Int): IntArray {
-        val W = Level.W * ppt; val H = Level.H * ppt
+        val W = level.cols * ppt; val H = level.rows * ppt
         val px = IntArray(W * H)
         val world = level.world.coerceIn(0, 4)
         val th = Pal.THEMES[world]
@@ -369,18 +369,18 @@ object TileBaker {
         val wall = Materials.get("wall$world", TEX)
         val tex = rock.size
         val texScale = tex / (ppt * 5f) // one texture repeat spans 5 tiles
-        fun solid(cx: Int, cy: Int) = if (cx < 0 || cy < 0 || cx >= Level.W || cy >= Level.H) true else solidish(level.tiles[cy * Level.W + cx])
+        fun solid(cx: Int, cy: Int) = if (cx < 0 || cy < 0 || cx >= level.cols || cy >= level.rows) true else solidish(level.tiles[cy * level.cols + cx])
         // distance into the rock (for occlusion) and out into the air (for soft shadows on the back wall)
         fun bfs(seedSolid: Boolean): IntArray {
-            val d = IntArray(Level.W * Level.H) { 9 }
+            val d = IntArray(level.cols * level.rows) { 9 }
             val q = ArrayDeque<Int>()
             for (i in d.indices) if (solidish(level.tiles[i]) == seedSolid) { d[i] = 0; q.add(i) }
             while (q.isNotEmpty()) {
-                val c = q.removeFirst(); val cx = c % Level.W; val cy = c / Level.W
+                val c = q.removeFirst(); val cx = c % level.cols; val cy = c / level.cols
                 for (k in 0..3) {
                     val nx = cx + DX[k]; val ny = cy + DY[k]
-                    if (nx !in 0 until Level.W || ny !in 0 until Level.H) continue
-                    val n = ny * Level.W + nx
+                    if (nx !in 0 until level.cols || ny !in 0 until level.rows) continue
+                    val n = ny * level.cols + nx
                     if (d[n] > d[c] + 1) { d[n] = d[c] + 1; q.add(n) }
                 }
             }
@@ -388,13 +388,13 @@ object TileBaker {
         }
         val depth = bfs(false)
         val air = bfs(true)
-        fun field(f: IntArray, fx: Float, fy: Float, outside: Float): Float = fieldAt(f, fx, fy, outside)
+        fun field(f: IntArray, fx: Float, fy: Float, outside: Float): Float = fieldAt(f, fx, fy, outside, level.cols, level.rows)
         // irregular natural outline: a smooth 1D noise along every rock edge
         fun edgeNoise(t: Float, line: Int, side: Int): Float =
             Noise.value(t * 2.3f, (line * 4 + side).toFloat(), 4096, 501) * 0.65f + Noise.value(t * 7.1f, (line * 4 + side).toFloat(), 4096, 502) * 0.35f
         val fog = Col.mix(th.bgBottom, th.far, 0.5f)
         // low-frequency variation fields, sampled on a coarse grid and interpolated
-        val GS = 4; val gw = Level.W * GS + 2; val gh = Level.H * GS + 2
+        val GS = 4; val gw = level.cols * GS + 2; val gh = level.rows * GS + 2
         val bigR = FloatArray(gw * gh); val bigW = FloatArray(gw * gh)
         for (j in 0 until gh) for (i in 0 until gw) {
             val wx = i / GS.toFloat(); val wy = j / GS.toFloat()
@@ -409,13 +409,13 @@ object TileBaker {
         val r = 0.24f
         val lightTop = Col.argb(255, 255, 250, 240)
         // rows of tiles are independent: bake them on all cores
-        java.util.stream.IntStream.range(0, Level.H).parallel().forEach { cy -> for (cx in 0 until Level.W) {
+        java.util.stream.IntStream.range(0, level.rows).parallel().forEach { cy -> for (cx in 0 until level.cols) {
             val isSolid = solid(cx, cy)
             val up = !solid(cx, cy - 1); val dn = !solid(cx, cy + 1); val lf = !solid(cx - 1, cy); val rt = !solid(cx + 1, cy)
             // neighbours of air tiles for outward bulges (ceilings and walls, never floors)
             val ceil = !isSolid && solid(cx, cy - 1) && cy > 0
             val wallL = !isSolid && solid(cx - 1, cy) && cx > 0
-            val wallR = !isSolid && solid(cx + 1, cy) && cx < Level.W - 1
+            val wallR = !isSolid && solid(cx + 1, cy) && cx < level.cols - 1
             for (py in 0 until ppt) for (pxl in 0 until ppt) {
                 val gx = cx * ppt + pxl; val gy = cy * ppt + py
                 val fx = (pxl + 0.5f) / ppt; val fy = (py + 0.5f) / ppt
@@ -455,7 +455,7 @@ object TileBaker {
                     c = if (big > 0.5f) Col.lighten(c, (big - 0.5f) * 0.2f) else Col.darken(c, (0.5f - big) * 0.3f)
                     c = Col.mix(c, fog, 0.3f)
                     // light from above fades with depth into the cave
-                    c = Col.mix(c, Col.lighten(c, 0.15f), (1f - wy / Level.H) * 0.4f)
+                    c = Col.mix(c, Col.lighten(c, 0.15f), (1f - wy / level.rows) * 0.4f)
                     // soft contact occlusion near rock, and a shadow cast down-right
                     val near = field(air, wx, wy, 0f)
                     val occ = (1f - (near - 0.5f) / 1.4f).coerceIn(0f, 1f) * 0.5f
@@ -491,14 +491,14 @@ object TileBaker {
         return px
     }
 
-    private fun fieldAt(f: IntArray, fx: Float, fy: Float, outside: Float): Float {
+    private fun fieldAt(f: IntArray, fx: Float, fy: Float, outside: Float, cols: Int, rows: Int): Float {
         val x = fx - 0.5f; val y = fy - 0.5f
         val x0 = floor(x).toInt(); val y0 = floor(y).toInt(); val tx = x - x0; val ty = y - y0
-        val a = cell(f, x0, y0, outside); val b = cell(f, x0 + 1, y0, outside); val c = cell(f, x0, y0 + 1, outside); val e = cell(f, x0 + 1, y0 + 1, outside)
+        val a = cell(f, x0, y0, outside, cols, rows); val b = cell(f, x0 + 1, y0, outside, cols, rows); val c = cell(f, x0, y0 + 1, outside, cols, rows); val e = cell(f, x0 + 1, y0 + 1, outside, cols, rows)
         return a + (b - a) * tx + (c - a) * ty + (a - b - c + e) * tx * ty
     }
-    private fun cell(f: IntArray, cx: Int, cy: Int, outside: Float): Float =
-        if (cx < 0 || cy < 0 || cx >= Level.W || cy >= Level.H) outside else min(f[cy * Level.W + cx], 4).toFloat()
+    private fun cell(f: IntArray, cx: Int, cy: Int, outside: Float, cols: Int, rows: Int): Float =
+        if (cx < 0 || cy < 0 || cx >= cols || cy >= rows) outside else min(f[cy * cols + cx], 4).toFloat()
 
     private fun blend(under: Int, over: Int, k: Float): Int {
         val ua = ((under ushr 24) and 255) / 255f

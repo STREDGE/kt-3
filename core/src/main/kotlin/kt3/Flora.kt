@@ -31,6 +31,10 @@ class Flora(val level: Level) {
     // light shafts: x at the top, width, slant
     private val sx = ArrayList<Float>(); private val sw = ArrayList<Float>()
 
+    /** The visible world rectangle: plants outside it are not drawn (big scrolling maps). */
+    var viewL = -1e9f; var viewT = -1e9f; var viewR = 1e9f; var viewB = 1e9f
+    private fun off(x: Float, y: Float) = x < viewL || x > viewR || y < viewT || y > viewB
+
     /** Drips that just hit the ground this frame: x, y, pool tile (0 = stone). Consumed by the app for sound. */
     val landed = ArrayList<FloatArray>()
 
@@ -40,7 +44,7 @@ class Flora(val level: Level) {
     }
 
     init {
-        for (cy in 0 until Level.H) for (cx in 0 until Level.W) {
+        for (cy in 0 until level.rows) for (cx in 0 until level.cols) {
             val t = level.tile(cx, cy)
             val x = cx.toFloat(); val y = cy.toFloat()
             // growth on top surfaces
@@ -60,7 +64,7 @@ class Flora(val level: Level) {
                 }
             }
             // things hanging from ceilings
-            if (solid(cx, cy) && cy < Level.H - 1 && !solid(cx, cy + 1) && cx in 1 until Level.W - 1) {
+            if (solid(cx, cy) && cy < level.rows - 1 && !solid(cx, cy + 1) && cx in 1 until level.cols - 1) {
                 val n = hash(cx, cy, 77)
                 if ((world == 0 || world == 3) && n > 0.55f) {
                     vx += x + 0.2f + 0.6f * hash(cx, cy, 79); vy += y + 1f; vl += 0.25f + 0.6f * hash(cx, cy, 78)
@@ -69,13 +73,13 @@ class Flora(val level: Level) {
                 // water seeps through the rock and drips
                 if (world != 1 && hash(cx, cy, 81) > 0.8f) {
                     var ly = cy + 1; var pool = 0
-                    while (ly < Level.H) {
+                    while (ly < level.rows) {
                         val lt = level.tile(cx, ly)
                         if (T.isPool(lt)) { pool = lt; break }
                         if (lt == T.SOLID || lt == T.CONV_L || lt == T.CONV_R || lt == T.ONEWAY || lt == T.CRUMBLE || lt == T.SPRING || lt == T.LOCK) break
                         ly++
                     }
-                    if (ly < Level.H && ly - cy >= 2) {
+                    if (ly < level.rows && ly - cy >= 2) {
                         dx += x + 0.25f + 0.5f * hash(cx, cy, 82); dy += y + 1f
                         dLand += ly + (if (pool != 0) Phys.POOL_TOP else 0f); dPool += pool
                         dPer += 2.5f + 4f * hash(cx, cy, 83); dPh += 9f * hash(cx, cy, 84); dCycle += -1
@@ -84,7 +88,7 @@ class Flora(val level: Level) {
             }
         }
         // a few light shafts falling through the cave (not in the lab)
-        if (world != 2) for (i in 0 until 3) { sx += 4f + 24f * hash(i, 33, world + 7 * level.index); sw += 0.8f + 1.2f * hash(i, 34, world) }
+        if (world != 2) for (i in 0 until 3 * ((level.cols + 31) / 32)) { sx += 4f + (level.cols - 8f) * hash(i, 33, world + 7 * level.index); sw += 0.8f + 1.2f * hash(i, 34, world) }
     }
 
     private fun addBlade(x: Float, y: Float, h: Float, c: Int, seed: Int) { bx += x; by += y; bh += h; bc += c; bp += hash(seed, 5) * 6.28f }
@@ -111,13 +115,13 @@ class Flora(val level: Level) {
                 val a = 0.05f + 0.025f * sin(time * 0.35f + i * 2.1f)
                 val x0 = sx[i]; val w0 = sw[i] * 0.35f; val w1 = sw[i]; val slant = 3.5f
                 xs[0] = x0 - w0; ys[0] = 0f; xs[1] = x0 + w0; ys[1] = 0f
-                xs[2] = x0 + slant + w1; ys[2] = Level.H.toFloat(); xs[3] = x0 + slant - w1; ys[3] = Level.H.toFloat()
-                g.fillPoly(xs, ys, 4, Fill.linear(x0, 0f, Col.alpha(theme.topLight, a), x0 + slant * 0.6f, Level.H * 0.8f, Col.withA(theme.topLight, 0)))
+                xs[2] = x0 + slant + w1; ys[2] = level.rows.toFloat(); xs[3] = x0 + slant - w1; ys[3] = level.rows.toFloat()
+                g.fillPoly(xs, ys, 4, Fill.linear(x0, 0f, Col.alpha(theme.topLight, a), x0 + slant * 0.6f, level.rows * 0.8f, Col.withA(theme.topLight, 0)))
                 // dust turning slowly inside the beam
                 for (k in 0 until 10) {
                     val t = ((time * (0.03f + 0.02f * hash(k, i, 3)) + hash(k, i, 1)) % 1f)
-                    val yy = t * Level.H * 0.8f
-                    val xx = x0 + slant * yy / Level.H + (hash(k, i, 2) - 0.5f) * (w0 + (w1 - w0) * yy / Level.H) * 1.6f + 0.15f * sin(time * 0.7f + k)
+                    val yy = t * level.rows * 0.8f
+                    val xx = x0 + slant * yy / level.rows + (hash(k, i, 2) - 0.5f) * (w0 + (w1 - w0) * yy / level.rows) * 1.6f + 0.15f * sin(time * 0.7f + k)
                     val al = (0.5f + 0.5f * sin(time * 1.3f + k * 1.7f)) * (1f - t) * 0.5f
                     g.fillOval(xx - 0.025f, yy - 0.025f, 0.05f, 0.05f, Fill.solid(Col.alpha(theme.dust, al)))
                 }
@@ -132,12 +136,14 @@ class Flora(val level: Level) {
             val grow = 0.9f
             val x = dx[i]
             if (ph < grow) {
+                if (off(x, dy[i])) continue
                 val r = 0.012f + 0.022f * (ph / grow)
                 g.fillOval(x - r, dy[i] - 0.005f, r * 2, r * 2.3f, Fill.radial(x - r * 0.3f, dy[i] + r * 0.6f, r * 1.4f, Col.argb(200, 220, 240, 255), Col.argb(120, 120, 160, 200)))
             } else {
                 val ft = ph - grow
                 val y = dy[i] + 0.5f * 22f * ft * ft
                 if (y < dLand[i]) {
+                    if (off(x, y)) continue
                     val v = 22f * ft
                     val len = min(0.16f, 0.02f + v * 0.012f)
                     g.line(x, y - len, x, y, 0.028f, Col.argb(170, 210, 235, 255))
@@ -155,6 +161,7 @@ class Flora(val level: Level) {
         // hanging roots: a short chain of segments swinging like a pendulum
         for (i in vx.indices) {
             val x0 = vx[i]; val y0 = vy[i]; val len = vl[i]
+            if (off(x0, y0)) continue
             val sw = sin(time * (1.1f + len) + x0 * 2.3f) * 0.12f * (0.6f + gust) + push(x0, y0 + len, px, py) * 0.6f
             var x = x0; var y = y0
             val segs = 5
@@ -179,6 +186,7 @@ class Flora(val level: Level) {
         // grass: each blade a slightly curved stroke, bending with the draft and away from feet
         for (i in bx.indices) {
             val x = bx[i]; val y = by[i]; val h = bh[i]
+            if (off(x, y)) continue
             val bend = sin(time * 1.7f + bp[i] + x * 0.8f) * 0.18f * (0.5f + gust) + push(x, y - 0.1f, px, py)
             val mx = x + bend * h * 0.4f; val my = y - h * 0.55f
             val tx = x + bend * h; val ty = y - h * (1f - 0.25f * abs(bend))
@@ -188,6 +196,7 @@ class Flora(val level: Level) {
         // flowers nod on their stems
         for (i in fx.indices) {
             val x = fx[i]; val y = fy[i]; val h = fh[i]
+            if (off(x, y)) continue
             val bend = sin(time * 1.3f + x * 1.7f) * 0.12f * (0.5f + gust) + push(x, y - 0.1f, px, py) * 0.8f
             val tx = x + bend * h; val ty = y - h
             g.line(x, y, x + bend * h * 0.4f, y - h * 0.5f, 0.022f, Col.rgb(0x3A7A3A))
