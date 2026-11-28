@@ -48,6 +48,7 @@ class LevelsTest {
             repeat(30) { sim.step(0, 0) }
             r.drawBackground(g, Pal.THEMES[l.world], l.world, 1f)
             r.drawWorld(g, sim, 1f, -1, 1 / 60f)
+            assertEquals(0, g.depth, "${l.index + 1}: unbalanced save/restore in drawWorld")
             // grid labels to help reviewing
             r.beginWorld(g)
             for (x in 0 until Level.W step 2) g.text("$x", x + 0.5f, 0.7f, 0.45f, Col.alpha(Col.WHITE, 0.55f), 1)

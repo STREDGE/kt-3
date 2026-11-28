@@ -26,6 +26,7 @@ class AwtImage(val img: BufferedImage) : GImage {
 
 class AwtGfx(private val g: Graphics2D, override val width: Float, override val height: Float) : Gfx {
     private val stack = ArrayList<Pair<AffineTransform, java.awt.Shape?>>()
+    val depth get() = stack.size
 
     init {
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)

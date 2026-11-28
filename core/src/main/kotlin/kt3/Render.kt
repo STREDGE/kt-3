@@ -518,43 +518,68 @@ class Renderer {
                 g.line(x + 0.5f, y, x + 0.5f, y + 0.3f, 0.04f, Col.rgb(0x8A4A20))
             }
         }
-        // moss / glow strips on top surfaces
+        // natural top edges: no stylised strips, just what grows or settles there
         for (cy in 0 until Level.H) for (cx in 0 until Level.W) {
             val t = level.tile(cx, cy)
             if (!isSolidish(t) || solid(cx, cy - 1)) continue
             if (t == T.CONV_L || t == T.CONV_R) continue
             val x = cx.toFloat(); val y = cy.toFloat()
-            g.fillRect(x, y - 0.02f, 1f, 0.12f, Fill.linear(x, y, th.topLight, x, y + 0.14f, th.top))
             val dn = hash(cx, cy, 120)
+            // light catching the edge
+            g.fillRect(x, y, 1f, 0.035f, Fill.solid(Col.argb(60, 255, 255, 255)))
             when (world) {
-                0 -> if (dn > 0.82f) for (k in 0 until 3) {
-                    // crystal shards
-                    val kx = x + 0.25f + k * 0.2f; val len = 0.2f + 0.25f * hash(cx, cy, 121 + k)
-                    xs[0] = kx - 0.06f; ys[0] = y; xs[1] = kx + (k - 1) * 0.05f; ys[1] = y - len; xs[2] = kx + 0.06f; ys[2] = y
-                    g.fillPoly(xs, ys, 3, Fill.linear(kx, y - len, Col.rgb(0xCFF8FF), kx, y, Pal.ION))
+                0 -> {
+                    // sparse dark moss patches with a few blades, and rare crystal shards
+                    if (dn > 0.35f) {
+                        val mx = x + 0.1f + 0.5f * hash(cx, cy, 125); val mw = 0.25f + 0.35f * hash(cx, cy, 126)
+                        g.fillOval(mx, y - 0.04f, mw, 0.1f, Fill.solid(Col.argb(210, 38, 74, 52)))
+                        for (k in 0 until 5) {
+                            val bx = mx + mw * hash(cx, cy, 130 + k); val bh = 0.05f + 0.1f * hash(cx, cy, 140 + k)
+                            g.line(bx, y, bx + (hash(cx, cy, 150 + k) - 0.5f) * 0.06f, y - bh, 0.018f, Col.argb(220, 70, 120, 80))
+                        }
+                    }
+                    if (dn > 0.88f) for (k in 0 until 3) {
+                        val kx = x + 0.25f + k * 0.2f; val len = 0.18f + 0.22f * hash(cx, cy, 121 + k)
+                        xs[0] = kx - 0.05f; ys[0] = y; xs[1] = kx + (k - 1) * 0.04f; ys[1] = y - len; xs[2] = kx + 0.05f; ys[2] = y
+                        g.fillPoly(xs, ys, 3, Fill.linear(kx, y - len, Col.rgb(0xCFF8FF), kx, y, Col.rgb(0x2A7AA8)))
+                    }
                 }
-                1 -> { g.fillOval(x + 0.12f, y + 0.18f, 0.08f, 0.08f, Fill.solid(Col.rgb(0x3A2418))); g.fillOval(x + 0.8f, y + 0.18f, 0.08f, 0.08f, Fill.solid(Col.rgb(0x3A2418))) }
-                2 -> g.fillRect(x, y + 0.02f, 1f, 0.04f, Fill.solid(Col.alpha(Col.WHITE, 0.6f)))
-                3 -> if (dn > 0.6f) {
-                    val fx = x + 0.2f + 0.6f * hash(cx, cy, 122)
-                    g.line(fx, y, fx, y - 0.22f, 0.03f, Col.rgb(0x3A8A3A))
-                    val fc = if (dn > 0.8f) Col.rgb(0xFF8AD0) else Col.rgb(0xFFE070)
-                    for (k in 0 until 5) { val an = k * 1.2566f; g.fillOval(fx + cos(an) * 0.06f - 0.045f, y - 0.24f + sin(an) * 0.06f - 0.045f, 0.09f, 0.09f, Fill.solid(fc)) }
+                1 -> {
+                    // soot and ash, a rare smouldering ember
+                    g.fillRect(x, y + 0.02f, 1f, 0.07f, Fill.linear(x, y, Col.argb(120, 20, 16, 14), x, y + 0.1f, Col.argb(0, 20, 16, 14)))
+                    for (k in 0 until 3) {
+                        val ax = x + hash(cx, cy, 160 + k) * 0.9f
+                        g.fillOval(ax, y - 0.03f, 0.1f + 0.08f * hash(cx, cy, 170 + k), 0.05f, Fill.solid(Col.argb(170, 70, 66, 62)))
+                    }
+                    if (dn > 0.9f) {
+                        val ex = x + 0.3f + 0.4f * hash(cx, cy, 175)
+                        g.fillOval(ex - 0.035f, y - 0.05f, 0.07f, 0.05f, Fill.solid(Col.rgb(0xFF9A40)))
+                        g.fillOval(ex - 0.2f, y - 0.2f, 0.4f, 0.3f, Fill.radial(ex, y - 0.03f, 0.2f, Col.argb(90, 255, 120, 40), Col.argb(0, 255, 120, 40)))
+                    }
                 }
-                else -> if (dn > 0.75f) {
-                    val kx = x + 0.3f + 0.4f * hash(cx, cy, 123); val len = 0.3f + 0.3f * hash(cx, cy, 124)
-                    xs[0] = kx - 0.08f; ys[0] = y; xs[1] = kx + 0.02f; ys[1] = y - len; xs[2] = kx + 0.08f; ys[2] = y
-                    g.fillPoly(xs, ys, 3, Fill.linear(kx, y - len, th.topLight, kx, y, th.top))
+                2 -> if (cx % 3 != 1) {
+                    g.fillRect(x + 0.06f, y + 0.03f, 0.88f, 0.025f, Fill.solid(Col.argb(230, 150, 240, 255)))
+                    g.fillRect(x, y - 0.12f, 1f, 0.2f, Fill.linear(x, y - 0.12f, Col.argb(0, 80, 220, 255), x, y + 0.04f, Col.argb(70, 80, 220, 255)))
                 }
-            }
-            for (k in 0 until 4) {
-                val bx = x + 0.1f + k * 0.25f + hash(cx, cy, k) * 0.08f
-                val bh = 0.08f + hash(cx, cy, k + 10) * 0.12f
-                g.fillOval(bx - 0.06f, y + 0.04f, 0.12f, bh + 0.06f, Fill.solid(th.top))
-                if (hash(cx, cy, k + 20) > 0.8f) {
-                    // tiny tufts
-                    g.line(bx, y, bx - 0.04f, y - 0.12f, 0.03f, th.topLight)
-                    g.line(bx + 0.05f, y, bx + 0.08f, y - 0.09f, 0.03f, th.top)
+                3 -> {
+                    // dense grass with the odd flower
+                    for (k in 0 until 9) {
+                        val bx = x + (k + hash(cx, cy, 180 + k)) / 9f; val bh = 0.07f + 0.14f * hash(cx, cy, 190 + k)
+                        val gc = Col.mix(Col.rgb(0x2E6A34), Col.rgb(0x7AB84A), hash(cx, cy, 200 + k))
+                        g.line(bx, y + 0.02f, bx + (hash(cx, cy, 210 + k) - 0.5f) * 0.08f, y - bh, 0.022f, gc)
+                    }
+                    if (dn > 0.6f) {
+                        val fx = x + 0.2f + 0.6f * hash(cx, cy, 122)
+                        g.line(fx, y, fx, y - 0.22f, 0.025f, Col.rgb(0x3A7A3A))
+                        val fc = if (dn > 0.8f) Col.rgb(0xF08ACA) else Col.rgb(0xF0D870)
+                        for (k in 0 until 5) { val an = k * 1.2566f; g.fillOval(fx + cos(an) * 0.05f - 0.04f, y - 0.24f + sin(an) * 0.05f - 0.04f, 0.08f, 0.08f, Fill.solid(fc)) }
+                        g.fillOval(fx - 0.025f, y - 0.265f, 0.05f, 0.05f, Fill.solid(Col.rgb(0xB07A20)))
+                    }
+                }
+                else -> if (dn > 0.7f) {
+                    val kx = x + 0.3f + 0.4f * hash(cx, cy, 123); val len = 0.25f + 0.3f * hash(cx, cy, 124)
+                    xs[0] = kx - 0.07f; ys[0] = y; xs[1] = kx + 0.02f; ys[1] = y - len; xs[2] = kx + 0.07f; ys[2] = y
+                    g.fillPoly(xs, ys, 3, Fill.linear(kx, y - len, th.topLight, kx, y, Col.darken(th.top, 0.4f)))
                 }
             }
         }
@@ -866,75 +891,121 @@ class Renderer {
         }
     }
 
+    /** Surface height offset of a liquid at x (several overlapping waves). */
+    private fun wave(t: Int, x: Float, time: Float): Float = when (t) {
+        T.GOO -> 0.03f * sin(x * 1.6f + time * 1.1f) + 0.014f * sin(x * 3.7f - time * 1.6f)
+        T.PLASMA -> 0.028f * sin(x * 2.3f + time * 2.4f) + 0.016f * sin(x * 5.1f - time * 3.3f) + 0.008f * sin(x * 11f + time * 6f)
+        else -> 0.02f * sin(x * 1.3f + time * 0.7f) + 0.01f * sin(x * 2.9f - time * 0.9f)
+    }
+
     private fun drawPools(g: Gfx, sim: Sim, time: Float) {
         val lv = sim.level
-        for (cy in 0 until Level.H) for (cx in 0 until Level.W) {
-            val t = lv.tiles[cy * Level.W + cx]
-            if (!T.isPool(t)) continue
-            val (top, mid, deep) = when (t) {
-                T.PLASMA -> Triple(Pal.PLASMA_TOP, Pal.PLASMA, Pal.PLASMA_DEEP)
-                T.GOO -> Triple(Pal.GOO_TOP, Pal.GOO, Pal.GOO_DEEP)
-                else -> Triple(Pal.VOID_TOP, Pal.VOID, Pal.VOID_DEEP)
-            }
-            val x = cx.toFloat(); val y = cy.toFloat()
-            val sy = y + Phys.POOL_TOP - 0.06f
-            // basin
-            g.fillRect(x, y + 0.3f, 1f, 0.7f, Fill.solid(Col.rgb(0x15151E)))
-            val n = 8
-            for (k in 0..n) {
-                val wx = x + k / n.toFloat()
-                xs[k] = wx
-                ys[k] = sy + 0.05f * sin(wx * 4.5f + time * 3.2f) + 0.03f * sin(wx * 9f - time * 2.1f)
-            }
-            xs[n + 1] = x + 1f; ys[n + 1] = y + 0.95f
-            xs[n + 2] = x; ys[n + 2] = y + 0.95f
-            g.fillPoly(xs, ys, n + 3, Fill.linear(x, sy, mid, x, y + 1f, deep))
-            g.strokePoly(xs, ys, n + 1, false, 0.06f, top)
-            // glow
-            g.setAdditive(true)
-            g.fillRect(x, sy - 0.5f, 1f, 0.6f, Fill.linear(x, sy - 0.5f, Col.withA(mid, 0), x, sy + 0.1f, Col.alpha(mid, 0.35f)))
-            g.setAdditive(false)
-            // edges merge into the floor
-            if (!T.isPool(lv.tile(cx - 1, cy))) g.fillRect(x - 0.04f, y + 0.3f, 0.08f, 0.7f, Fill.solid(Col.rgb(0x2A2A36)))
-            if (!T.isPool(lv.tile(cx + 1, cy))) g.fillRect(x + 0.96f, y + 0.3f, 0.08f, 0.7f, Fill.solid(Col.rgb(0x2A2A36)))
-        }
-        // mirror reflections of nearby characters in each pool
         for (cy in 0 until Level.H) {
             var cx = 0
             while (cx < Level.W) {
                 val t = lv.tiles[cy * Level.W + cx]
                 if (!T.isPool(t)) { cx++; continue }
                 var ex = cx
-                while (ex + 1 < Level.W && T.isPool(lv.tiles[cy * Level.W + ex + 1])) ex++
-                val x0 = cx.toFloat(); val x1 = ex + 1f
-                val sy = cy + Phys.POOL_TOP - 0.02f
-                for (p in 0..1) {
-                    if (sim.phase == Sim.DEAD && sim.deadWho == p) continue
-                    val v = vis[p]
-                    if (v.rx.isNaN()) continue
-                    val fx = v.rx + Phys.PW / 2; val feet = v.ry + Phys.PH
-                    val hgt = sy - feet
-                    if (fx < x0 - 0.4f || fx > x1 + 0.4f || hgt < -0.3f || hgt > 3.5f) continue
-                    g.save()
-                    g.clipRect(x0, sy, x1 - x0, cy + 0.95f - sy)
-                    g.translate(0f, 2 * sy); g.scale(1f, -1f)
-                    drawCharacter(g, p, fx, feet, 1f, 1f, sim.pface[p], 0f, 0f, time, p)
-                    g.restore()
-                }
-                val (_, mid, deep) = when (t) {
-                    T.PLASMA -> Triple(Pal.PLASMA_TOP, Pal.PLASMA, Pal.PLASMA_DEEP)
-                    T.GOO -> Triple(Pal.GOO_TOP, Pal.GOO, Pal.GOO_DEEP)
-                    else -> Triple(Pal.VOID_TOP, Pal.VOID, Pal.VOID_DEEP)
-                }
-                // liquid over the reflection, plus a glinting surface line
-                g.fillRect(x0, sy, x1 - x0, cy + 0.95f - sy, Fill.linear(x0, sy, Col.alpha(mid, 0.45f), x0, cy + 0.95f, Col.alpha(deep, 0.85f)))
-                g.setAdditive(true)
-                val gx = x0 + ((time * 0.6f + cy * 0.37f) % 1f) * (x1 - x0)
-                g.line(gx - 0.25f, sy + 0.04f, gx + 0.25f, sy + 0.04f, 0.04f, Col.argb(160, 255, 255, 255))
-                g.setAdditive(false)
+                while (ex + 1 < Level.W && lv.tiles[cy * Level.W + ex + 1] == t) ex++
+                drawLiquid(g, sim, t, cx.toFloat(), ex + 1f, cy, time)
                 cx = ex + 1
             }
         }
+    }
+
+    private fun drawLiquid(g: Gfx, sim: Sim, t: Int, x0: Float, x1: Float, cy: Int, time: Float) {
+        val (top, mid, deep) = when (t) {
+            T.PLASMA -> Triple(Pal.PLASMA_TOP, Pal.PLASMA, Pal.PLASMA_DEEP)
+            T.GOO -> Triple(Pal.GOO_TOP, Pal.GOO, Pal.GOO_DEEP)
+            else -> Triple(Pal.VOID_TOP, Pal.VOID, Pal.VOID_DEEP)
+        }
+        val base = cy + Phys.POOL_TOP - 0.03f
+        val bottom = cy + 0.97f
+        val w = x1 - x0
+        // basin: dark stone walls with a wet rim
+        g.fillRect(x0, cy + 0.25f, w, 0.75f, Fill.linear(x0, cy + 0.25f, Col.rgb(0x1A1A22), x0, cy + 1f, Col.rgb(0x0C0C12)))
+        val n = (w * 12).toInt().coerceAtLeast(4)
+        val sx = FloatArray(n + 3); val sy = FloatArray(n + 3)
+        for (k in 0..n) { val x = x0 + w * k / n; sx[k] = x; sy[k] = base + wave(t, x, time) }
+        // meniscus: liquid climbs a little at the walls
+        sy[0] -= 0.035f; sy[n] -= 0.035f
+        sx[n + 1] = x1; sy[n + 1] = bottom; sx[n + 2] = x0; sy[n + 2] = bottom
+        // body: lighter near the surface, deep and dense below
+        g.fillPoly(sx, sy, n + 3, Fill.linear(x0, base, Col.alpha(mid, 0.92f), x0, bottom, Col.alpha(deep, 0.98f)))
+        // reflections of characters standing above
+        g.save(); g.clipRect(x0, base - 0.05f, w, bottom - base + 0.05f)
+        for (p in 0..1) {
+            if (sim.phase == Sim.DEAD && sim.deadWho == p) continue
+            val v = vis[p]
+            if (v.rx.isNaN()) continue
+            val fx = v.rx + Phys.PW / 2; val feet = v.ry + Phys.PH
+            val hgt = base - feet
+            if (fx < x0 - 0.4f || fx > x1 + 0.4f || hgt < -0.3f || hgt > 3.5f) continue
+            g.save(); g.translate(0f, 2 * base); g.scale(1f, -1f)
+            drawCharacter(g, p, fx, feet, 1f, 1f, sim.pface[p], 0f, 0f, time, p)
+            g.restore()
+        }
+        g.restore()
+        // liquid over the reflection (it fades with depth)
+        g.fillPoly(sx, sy, n + 3, Fill.linear(x0, base, Col.alpha(mid, 0.45f), x0, bottom, Col.alpha(deep, 0.92f)))
+        g.setAdditive(true)
+        // caustics: wandering light bands under the surface
+        val speed = if (t == T.GOO) 0.5f else 1f
+        for (b in 0 until 4) {
+            val m = (w * 6).toInt().coerceAtLeast(3)
+            val cxs = FloatArray(m + 1); val cys = FloatArray(m + 1)
+            for (k in 0..m) {
+                val x = x0 + w * k / m
+                cxs[k] = x
+                cys[k] = base + 0.1f + b * 0.12f + 0.04f * sin(x * (3f + b) + time * speed * (1.3f + b * 0.4f)) + 0.02f * sin(x * 7.3f - time * speed * 2f)
+            }
+            g.strokePoly(cxs, cys, m + 1, false, 0.03f, Col.alpha(top, 0.16f - b * 0.03f))
+        }
+        when (t) {
+            T.PLASMA -> {
+                // electric arcs flickering inside
+                val seed = (time * 9f).toInt()
+                for (a in 0 until (w * 0.8f).toInt().coerceAtLeast(1)) {
+                    if (hash(a, seed, cy) < 0.55f) continue
+                    val ax = x0 + hash(a, seed, 3) * w
+                    val m = 6
+                    val axs = FloatArray(m); val ays = FloatArray(m)
+                    for (k in 0 until m) { axs[k] = ax + (k - m / 2f) * 0.09f; ays[k] = base + 0.15f + (hash(a * 7 + k, seed, 5) - 0.5f) * 0.18f + k * 0.03f }
+                    g.strokePoly(axs, ays, m, false, 0.02f, Col.argb(220, 210, 245, 255))
+                }
+            }
+            T.GOO -> {
+                // thick bubbles rising and popping
+                for (bb in 0 until (w * 2).toInt()) {
+                    val ph = (time * 0.35f + hash(bb, cy, 9)) % 1f
+                    val bx = x0 + (bb + 0.5f) / (w * 2) * w + sin(time + bb) * 0.04f
+                    val r = 0.035f + 0.05f * hash(bb, cy, 10)
+                    val by = bottom - 0.08f - ph * (bottom - base - 0.08f)
+                    g.strokeOval(bx - r, by - r, r * 2, r * 2, 0.02f, Col.alpha(top, 0.55f * (1f - ph)))
+                    g.fillOval(bx - r * 0.4f, by - r * 0.6f, r * 0.5f, r * 0.4f, Fill.solid(Col.argb((160 * (1f - ph)).toInt(), 255, 255, 230)))
+                    if (ph > 0.93f) g.strokeOval(bx - r * 2.5f, base - r, r * 5f, r * 2f, 0.02f, Col.alpha(top, 0.6f))
+                }
+            }
+            else -> {
+                // the void: slow swirl with violet sparks
+                for (k in 0 until (w * 4).toInt()) {
+                    val a = time * 0.6f + k * 1.7f
+                    val px = x0 + w * hash(k, cy, 11) + cos(a) * 0.08f; val py = base + 0.1f + (bottom - base - 0.15f) * hash(k, cy, 12) + sin(a) * 0.05f
+                    val tw = 0.5f + 0.5f * sin(time * 3f + k)
+                    g.fillOval(px - 0.025f, py - 0.025f, 0.05f, 0.05f, Fill.solid(Col.argb((200 * tw).toInt(), 200, 150, 255)))
+                }
+            }
+        }
+        // glossy surface film with moving glints
+        g.strokePoly(sx, sy, n + 1, false, 0.045f, Col.alpha(Col.lighten(top, 0.3f), 0.9f))
+        for (k in 0 until (w * 1.5f).toInt().coerceAtLeast(1)) {
+            val gx = x0 + ((time * (0.15f + 0.1f * hash(k, cy, 13)) + hash(k, cy, 14)) % 1f) * w
+            val gy = base + wave(t, gx, time) + 0.02f
+            g.line(gx - 0.12f, gy, gx + 0.12f, gy, 0.03f, Col.argb(180, 255, 255, 255))
+        }
+        // soft glow over the surface
+        g.fillRect(x0, base - 0.6f, w, 0.65f, Fill.linear(x0, base - 0.6f, Col.withA(mid, 0), x0, base + 0.05f, Col.alpha(mid, 0.28f)))
+        g.setAdditive(false)
     }
 
     private val objImg = HashMap<String, GImage>()
