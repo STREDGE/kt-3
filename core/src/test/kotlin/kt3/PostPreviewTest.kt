@@ -48,7 +48,7 @@ object PostPreview {
         for (y in 0 until h) for (x in 0 until w) {
             val dx = x.toFloat() / w - 0.5f; val dy = y.toFloat() / h - 0.5f
             val r2 = dx * dx + dy * dy
-            val cax = (dx * r2 * 7f * w / w).toInt(); val cay = (dy * r2 * 7f).toInt()
+            val cax = (dx * r2 * 2.5f).toInt(); val cay = (dy * r2 * 2.5f).toInt()
             val cs = floatArrayOf(at(r, x + cax, y + cay), at(g, x, y), at(b, x - cax, y - cay))
             val chans = arrayOf(r, g, b)
             for (k in 0..2) {
@@ -57,14 +57,14 @@ object PostPreview {
                 val n = at(a, x, y - 1); val s = at(a, x, y + 1); val e = at(a, x + 1, y); val wv = at(a, x - 1, y)
                 val mn = min(c, min(min(n, s), min(e, wv))); val mx = max(c, max(max(n, s), max(e, wv)))
                 val amp = sqrt((min(mn, 1 - mx) / max(mx, 0.0001f)).coerceIn(0f, 1f))
-                val wt = -amp * 0.14f
+                val wt = -amp * 0.10f
                 cs[k] = (c + (n + s + e + wv) * wt) / (1 + 4 * wt)
                 cs[k] = filmic(cs[k] * 1.05f)
             }
             val l = 0.2126f * cs[0] + 0.7152f * cs[1] + 0.0722f * cs[2]
             val tints = floatArrayOf(tr, tg, tb)
             val vig = 1f - smooth(0.18f, 0.75f, r2) * 0.5f
-            val grain = (((sin((x * 12.9898f + y * 78.233f + time * 97f)) * 43758.5453f) % 1f + 1f) % 1f - 0.5f) * 0.03f
+            val grain = (((sin((x * 12.9898f + y * 78.233f + time * 97f)) * 43758.5453f) % 1f + 1f) % 1f - 0.5f) * 0.012f
             var px = 0
             for (k in 0..2) {
                 var v = l + (cs[k] - l) * 1.18f

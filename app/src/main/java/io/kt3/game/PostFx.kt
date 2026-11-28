@@ -30,6 +30,7 @@ import kotlin.math.min
 class PostFx {
     private val scene = RenderNode("kt3-scene").apply { setUseCompositingLayer(true, Paint(Paint.FILTER_BITMAP_FLAG)) }
     private val out = RenderNode("kt3-post")
+    private val ui = RenderNode("kt3-ui")
     private var bright: RuntimeShader? = null
     private var grade: RuntimeShader? = null
 
@@ -39,10 +40,10 @@ class PostFx {
     var shaderMode = "GPU"
         private set
 
-    // frame pacing for the adaptive resolution
-    private var ema = 0f
-    private var goodFrames = 0
-    private var cooldown = 0
+    // frame pacing for the adaptive resolution: decided on real FPS per second
+    private var winFrames = 0
+    private var winTime = 0f
+    private var goodWindows = 0
 
     init {
         if (Build.VERSION.SDK_INT >= 33) {
@@ -58,27 +59,30 @@ class PostFx {
         }
     }
 
-    /** Feed the measured frame interval to adapt the internal resolution. */
-    fun pace(frameMs: Float, targetMs: Float) {
-        ema = if (ema == 0f) frameMs else ema * 0.9f + frameMs * 0.1f
-        if (cooldown > 0) { cooldown--; return }
-        if (ema > targetMs * 1.3f && scale > 0.6f) {
-            scale = max(0.6f, scale - 0.05f); cooldown = 45; goodFrames = 0
-        } else if (ema < targetMs * 1.08f) {
-            goodFrames++
-            if (goodFrames > 180 && scale < 1f) { scale = min(1f, scale + 0.05f); goodFrames = 0; cooldown = 45 }
-        } else goodFrames = 0
+    /** Feed each frame interval; once per second the internal resolution is adjusted. */
+    fun pace(frameMs: Float, refreshHz: Float) {
+        winFrames++; winTime += frameMs
+        if (winTime < 1000f) return
+        val fps = winFrames * 1000f / winTime
+        winFrames = 0; winTime = 0f
+        if (fps < refreshHz * 0.85f && scale > 0.8f) { scale = max(0.8f, scale - 0.05f); goodWindows = 0 }
+        else if (fps > refreshHz * 0.95f) { goodWindows++; if (goodWindows >= 2 && scale < 1f) { scale = min(1f, scale + 0.05f); goodWindows = 0 } }
+        else goodWindows = 0
     }
 
-    fun frame(target: Canvas, w: Int, h: Int, time: Float, tint: Int, draw: (Canvas) -> Unit) {
+    /** Records the world (processed) and the UI (crisp, native resolution) and composites them. */
+    fun frame(target: Canvas, w: Int, h: Int, time: Float, tint: Int, draw: (world: Canvas, ui: Canvas) -> Unit) {
         val sw = max(1, (w * scale).toInt()); val sh = max(1, (h * scale).toInt())
         scene.setPosition(0, 0, sw, sh)
+        ui.setPosition(0, 0, w, h)
         val rc = scene.beginRecording(sw, sh)
+        val uc = ui.beginRecording(w, h)
         try {
             rc.scale(sw / w.toFloat(), sh / h.toFloat())
-            draw(rc)
+            draw(rc, uc)
         } finally {
             scene.endRecording()
+            ui.endRecording()
         }
         out.setPosition(0, 0, w, h)
         out.setRenderEffect(effect(w, h, time, tint))
@@ -90,6 +94,7 @@ class PostFx {
             out.endRecording()
         }
         target.drawRenderNode(out)
+        target.drawRenderNode(ui)
     }
 
     private fun effect(w: Int, h: Int, time: Float, tint: Int): RenderEffect {
@@ -115,7 +120,7 @@ class PostFx {
         return if (g != null) {
             g.setFloatUniform("size", w.toFloat(), h.toFloat())
             g.setFloatUniform("time", time % 1000f)
-            g.setFloatUniform("sharp", if (scale < 0.98f) 0.22f else 0.14f)
+            g.setFloatUniform("sharp", if (scale < 0.98f) 0.16f else 0.10f)
             g.setFloatUniform("exposure", 1.05f)
             g.setFloatUniform("tint", ((tint shr 16) and 255) / 255f, ((tint shr 8) and 255) / 255f, (tint and 255) / 255f)
             RenderEffect.createChainEffect(RenderEffect.createRuntimeShaderEffect(g, "content"), bloom)
@@ -166,7 +171,7 @@ class PostFx {
                 float2 uv = p / size;
                 float2 d = uv - 0.5;
                 float r2 = dot(d, d);
-                float2 ca = d * r2 * 7.0;
+                float2 ca = d * r2 * 2.5;
                 float3 c = float3(content.eval(p + ca).r, content.eval(p).g, content.eval(p - ca).b);
                 float3 n = content.eval(p + float2(0.0, -1.0)).rgb;
                 float3 s = content.eval(p + float2(0.0, 1.0)).rgb;
@@ -182,7 +187,7 @@ class PostFx {
                 c = mix(float3(l), c, 1.18);
                 c *= mix(float3(1.0), tint, 0.10);
                 c *= 1.0 - smoothstep(0.18, 0.75, r2) * 0.5;
-                c += (hash(p + fract(time) * 97.0) - 0.5) * 0.03;
+                c += (hash(floor(p * 0.5) + floor(time * 12.0) * 7.0) - 0.5) * 0.012;
                 return half4(clamp(c, 0.0, 1.0), 1.0);
             }
         """

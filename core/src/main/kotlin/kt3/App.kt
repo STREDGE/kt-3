@@ -125,7 +125,11 @@ class App(val platform: Platform) {
     fun onPause() { if (screen == Screen.GAME && session?.mode == Session.LOCAL) paused = true }
 
     // ================================================================== update
-    fun frame(g: Gfx, dt: Float) {
+    /** True while the game world is on screen (only then GPU post-processing is worth it). */
+    val showsWorld get() = screen == Screen.GAME
+
+    /** Draws one frame. The world goes to [g]; menus, HUD and text go to [ui] (crisp, unprocessed). */
+    fun frame(g: Gfx, dt: Float, ui: Gfx = g) {
         val d = dt.coerceIn(0f, 0.1f)
         if (dt > 0f) fpsEma = fpsEma * 0.95f + (1f / dt.coerceAtLeast(0.001f)) * 0.05f
         time += d
@@ -135,7 +139,7 @@ class App(val platform: Platform) {
         if (steps == 5) acc = 0f
         renderer.alpha = if (paused && session?.mode == Session.LOCAL) 1f else (acc / Phys.DT).coerceIn(0f, 1f)
         handleTaps()
-        render(g, d)
+        render(g, ui, d)
     }
 
     private fun sfx(id: Int, vol: Float = 1f, pitch: Float = 1f) { if (soundOn && id >= 0) platform.playSound(id, vol, pitch) }
@@ -458,7 +462,7 @@ class App(val platform: Platform) {
     }
 
     // ================================================================== render
-    private fun render(g: Gfx, dt: Float) {
+    private fun render(world: Gfx, g: Gfx, dt: Float) {
         nextHits = ArrayList()
         when (screen) {
             Screen.MAIN -> drawMain(g)
@@ -467,7 +471,7 @@ class App(val platform: Platform) {
             Screen.CONNECTING -> drawConnecting(g)
             Screen.LOBBY -> drawLobby(g)
             Screen.LEVELS -> drawLevels(g)
-            Screen.GAME -> drawGame(g, dt)
+            Screen.GAME -> drawGame(world, g, dt)
             Screen.SETTINGS -> drawSettings(g)
             Screen.CHARS -> drawChars(g)
         }
@@ -918,7 +922,7 @@ class App(val platform: Platform) {
     }
 
     // ================================================================== game screen
-    private fun drawGame(g: Gfx, dt: Float) {
+    private fun drawGame(world: Gfx, g: Gfx, dt: Float) {
         val s = session ?: run { screen = Screen.MAIN; return }
         val sim = s.sim ?: run { screen = Screen.LOBBY; return }
         val lv = sim.level
@@ -926,9 +930,9 @@ class App(val platform: Platform) {
         tint = th.top
         val topBar = g.height * 0.075f
         renderer.skins[0] = s.skins[0]; renderer.skins[1] = s.skins[1]
-        renderer.layout(g, topBar)
-        renderer.drawBackground(g, th, lv.world, time)
-        renderer.drawWorld(g, sim, time, s.localIdx, dt)
+        renderer.layout(world, topBar)
+        renderer.drawBackground(world, th, lv.world, time)
+        renderer.drawWorld(world, sim, time, s.localIdx, dt)
 
         // top bar
         g.fillRect(0f, 0f, g.width, topBar, Fill.linear(0f, 0f, Col.argb(230, 8, 10, 20), 0f, topBar, Col.argb(160, 8, 10, 20)))

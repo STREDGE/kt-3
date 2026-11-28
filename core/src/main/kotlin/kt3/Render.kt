@@ -677,6 +677,36 @@ class Renderer {
         lv.receivers.forEachIndexed { i, o -> if (sim.recvHit[i]) light(o.x + 0.5f, o.y + 0.5f, 2f) }
         val amb = when (lv.world) { 1 -> 92; 2 -> 100; else -> 108 }
         g.darkness(-2f, -2f, Level.W + 4f, Level.H + 4f, Col.argb(amb, 4, 5, 18), lightBuf, n)
+        scatter(g, sim, time)
+    }
+
+    /** Coloured light that spills onto nearby rock: plasma glows blue, goo green, lasers red… */
+    private fun scatter(g: Gfx, sim: Sim, time: Float) {
+        val lv = sim.level
+        g.setAdditive(true)
+        fun glow(x: Float, y: Float, r: Float, c: Int, a: Float) = g.fillOval(x - r, y - r, r * 2, r * 2, Fill.radial(x, y, r, Col.alpha(c, a), Col.withA(c, 0)))
+        for (cy in 0 until Level.H) for (cx in 0 until Level.W) {
+            val t = lv.tiles[cy * Level.W + cx]
+            if (T.isPool(t) && cx % 2 == 0) {
+                val c = when (t) { T.PLASMA -> Pal.PLASMA; T.GOO -> Pal.GOO; else -> Pal.VOID_TOP }
+                glow(cx + 1f, cy + 0.3f, 2.4f, c, 0.16f + 0.03f * sin(time * 2f + cx))
+            }
+        }
+        for (p in 0..1) {
+            if (sim.phase == Sim.DEAD && sim.deadWho == p) continue
+            glow(ipx(sim, p) + Phys.PW / 2, ipy(sim, p) + Phys.PH / 2, 2.6f, if (p == ION) Pal.ION else Pal.SPORE, 0.13f)
+        }
+        for (e in lv.exits) glow(e.x + 0.5f, e.y + 1f, 2.6f, if (e.element == ION) Pal.ION else Pal.SPORE, 0.12f)
+        lv.lasers.forEachIndexed { i, o ->
+            val len = sim.laserLen[i]
+            if (len <= 0f) return@forEachIndexed
+            val ddx = when (o.dir) { 0 -> 1f; 2 -> -1f; else -> 0f }; val ddy = when (o.dir) { 1 -> 1f; 3 -> -1f; else -> 0f }
+            var d = 0.5f
+            while (d < len) { glow(o.x + 0.5f + ddx * (0.5f + d), o.y + 0.5f + ddy * (0.5f + d), 1.3f, Pal.LASER, 0.1f); d += 1.5f }
+        }
+        if (sim.dronesActive) lv.drones.indices.forEach { glow(sim.droneX(it, dt(sim)), sim.droneY(it, dt(sim)), 1.7f, Pal.LASER, 0.16f) }
+        lv.mines.forEachIndexed { i, m -> if (sim.mineT[i] > 0) glow(m.x + 0.5f, m.y + 0.7f, 2.2f, Pal.LASER, 0.2f) }
+        g.setAdditive(false)
     }
 
     private fun groundBelow(sim: Sim, x: Float, y: Float): Float {
@@ -1341,6 +1371,12 @@ class Renderer {
             }
             g.setAdditive(false)
         }
+        // volume: darker underside, soft sheen and a specular highlight
+        g.fillOval(x + w * 0.08f, y + h * 0.42f, w * 0.84f, h * 0.55f, Fill.linear(x, y + h * 0.55f, Col.argb(0, 0, 0, 0), x, y + h * 0.97f, Col.argb(80, 0, 0, 20)))
+        g.setAdditive(true)
+        g.fillOval(x + w * 0.12f, y + h * 0.28f, w * 0.5f, h * 0.36f, Fill.radial(x + w * 0.34f, y + h * 0.42f, w * 0.3f, Col.argb(55, 255, 255, 255), Col.argb(0, 255, 255, 255)))
+        g.fillOval(x + w * 0.2f, y + h * 0.34f, w * 0.14f, h * 0.09f, Fill.solid(Col.argb(150, 255, 255, 255)))
+        g.setAdditive(false)
         // eyes
         val blink = ((time + seed * 1.7f) % 3.3f) < 0.12f
         val ey = when {

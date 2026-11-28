@@ -125,6 +125,7 @@ class GameView(ctx: Context) : SurfaceView(ctx), SurfaceHolder.Callback {
     @Volatile var platform: AndroidPlatform? = null
     @Volatile var refreshHz = 60f
     private var post: Any? = null
+    private var uiGfx: CanvasGfx? = null
     private var postBroken = false
     private var clock = 0f
     private val queue = ConcurrentLinkedQueue<() -> Unit>()
@@ -173,11 +174,13 @@ class GameView(ctx: Context) : SurfaceView(ctx), SurfaceHolder.Callback {
                 val a = app
                 val pl = platform
                 val ultra = pl?.graphicsQuality == 0 && Build.VERSION.SDK_INT >= 31 && !postBroken && c.isHardwareAccelerated
-                if (ultra && a != null) {
+                if (ultra && a != null && a.showsWorld) {
                     val fx = (post as? PostFx) ?: PostFx().also { post = it }
+                    val ug = uiGfx ?: CanvasGfx(c, c.width.toFloat(), c.height.toFloat()).also { uiGfx = it }
+                    ug.width = c.width.toFloat(); ug.height = c.height.toFloat()
                     try {
-                        fx.pace(dt * 1000f, 1000f / refreshHz)
-                        fx.frame(c, c.width, c.height, clock, a.tint) { rc -> g.canvas = rc; a.frame(g, dt) }
+                        fx.pace(dt * 1000f, refreshHz)
+                        fx.frame(c, c.width, c.height, clock, a.tint) { wc, uc -> g.canvas = wc; ug.canvas = uc; a.frame(g, dt, ug) }
                         pl?.status = "${fx.shaderMode} · ${refreshHz.toInt()} Гц · рендер ${(fx.scale * 100).toInt()}%"
                     } catch (e: Throwable) {
                         android.util.Log.e("kt3", "post-processing disabled", e)
@@ -187,7 +190,7 @@ class GameView(ctx: Context) : SurfaceView(ctx), SurfaceHolder.Callback {
                     }
                 } else {
                     a?.frame(g, dt)
-                    pl?.status = "${refreshHz.toInt()} Гц" + if (postBroken) " · постобработка недоступна" else ""
+                    pl?.status = "${refreshHz.toInt()} Гц" + when { postBroken -> " · постобработка недоступна"; ultra -> " · меню без эффектов"; else -> "" }
                 }
             } catch (e: Exception) {
                 android.util.Log.e("kt3", "frame", e)
