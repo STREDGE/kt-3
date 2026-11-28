@@ -16,6 +16,8 @@ object Key {
     const val JUMP2 = 6
     const val BACK = 7
     const val OK = 8
+    const val DOWN = 9
+    const val DOWN2 = 10
 }
 
 private class Pointer(var x: Float, var y: Float, val sx: Float, val sy: Float, val t: Long) {
@@ -26,7 +28,7 @@ private class Hit(val x: Float, val y: Float, val w: Float, val h: Float, val ac
 
 /** The whole game UI: menus, network screens, lobby, level select and gameplay. */
 class App(val platform: Platform) {
-    enum class Screen { MAIN, NETWORK, HOSTING, CONNECTING, LOBBY, LEVELS, GAME, SETTINGS }
+    enum class Screen { MAIN, NETWORK, HOSTING, CONNECTING, LOBBY, LEVELS, GAME, SETTINGS, CHARS }
 
     var screen = Screen.MAIN
     private var time = 0f
@@ -50,6 +52,8 @@ class App(val platform: Platform) {
     var vibrateOn = platform.prefGet("vibrate") != "0"
     var controlScale = (platform.prefGet("ctrl") ?: "1.0").toFloatOrNull() ?: 1f
     var difficulty = (platform.prefGet("diff") ?: "1").toIntOrNull()?.coerceIn(0, 2) ?: Diff.HARD
+    /** Preferred look for each team on this device. */
+    val mySkin = IntArray(2) { (platform.prefGet("skin$it") ?: "0").toIntOrNull()?.coerceIn(0, Skins.COUNT - 1) ?: 0 }
     val nightmare = BooleanArray(30) { platform.prefGet("nm$it") == "1" }
     var unlocked = (platform.prefGet("unlocked") ?: "0").toIntOrNull() ?: 0
     val stars = IntArray(30) { (platform.prefGet("stars$it") ?: "0").toIntOrNull() ?: 0 }
@@ -141,7 +145,15 @@ class App(val platform: Platform) {
 
         val s = session ?: return
         s.poll(now)
-        if (s.lobbyChanged) { s.lobbyChanged = false }
+        if (s.mode == Session.HOST && s.roleRequest >= 0) {
+            val want = s.roleRequest; s.roleRequest = -1
+            if (want in 0..1 && s.hostRole == want) { s.hostRole = 1 - want; s.skins[s.hostRole] = mySkin[s.hostRole]; s.sendLobby(lobbyLevel) }
+        }
+        if (s.lobbyChanged) {
+            s.lobbyChanged = false
+            if (s.mode == Session.HOST) s.sendLobby(lobbyLevel)
+            else if (s.mode == Session.CLIENT) { val me = s.localIdx; if (s.skins[me] != mySkin[me]) s.sendSkin(me, mySkin[me]) }
+        }
         if (s.mode == Session.CLIENT && s.startRequested >= 0) {
             val idx = s.startRequested; s.startRequested = -1
             beginLevel(idx)
@@ -192,20 +204,26 @@ class App(val platform: Platform) {
     private fun layoutControls(g: Gfx, local: Boolean) {
         ctrl.clear()
         val h = g.height; val w = g.width
-        val r = h * 0.085f * controlScale
-        val m = r * 0.35f
-        val by = h - m - r
         if (!local) {
+            val r = h * 0.085f * controlScale
+            val m = r * 0.35f
+            val by = h - m - r
             ctrl += Btn(m + r, by, r, 0, 0)
             ctrl += Btn(m + r * 3.3f, by, r, 1, 0)
             ctrl += Btn(w - m - r * 1.25f, by - r * 0.15f, r * 1.25f, 2, 0)
+            ctrl += Btn(w - m - r * 3.55f, by + r * 0.2f, r * 0.8f, 3, 0)
         } else {
+            val r = h * 0.072f * controlScale
+            val m = r * 0.35f
+            val by = h - m - r
             ctrl += Btn(m + r, by, r, 0, 0)
-            ctrl += Btn(m + r * 3.3f, by, r, 1, 0)
-            ctrl += Btn(m + r * 2.15f, by - r * 2.35f, r, 2, 0)
-            ctrl += Btn(w - m - r * 3.3f, by, r, 0, 1)
+            ctrl += Btn(m + r * 3.2f, by, r * 0.85f, 3, 0)
+            ctrl += Btn(m + r * 5.4f, by, r, 1, 0)
+            ctrl += Btn(m + r * 3.2f, by - r * 2.3f, r, 2, 0)
+            ctrl += Btn(w - m - r * 5.4f, by, r, 0, 1)
+            ctrl += Btn(w - m - r * 3.2f, by, r * 0.85f, 3, 1)
             ctrl += Btn(w - m - r, by, r, 1, 1)
-            ctrl += Btn(w - m - r * 2.15f, by - r * 2.35f, r, 2, 1)
+            ctrl += Btn(w - m - r * 3.2f, by - r * 2.3f, r, 2, 1)
         }
     }
 
@@ -225,15 +243,15 @@ class App(val platform: Platform) {
         val bits = IntArray(2)
         if (!paused) for (p in pointers.values) {
             val b = overBtn(p.x, p.y) ?: continue
-            bits[b.who] = bits[b.who] or when (b.kind) { 0 -> In.LEFT; 1 -> In.RIGHT; else -> In.JUMP }
+            bits[b.who] = bits[b.who] or when (b.kind) { 0 -> In.LEFT; 1 -> In.RIGHT; 2 -> In.JUMP; else -> In.DOWN }
         }
         fun k(code: Int, bit: Int, who: Int) { if (code in keys) bits[who] = bits[who] or bit }
         if (local) {
-            k(Key.LEFT, In.LEFT, 0); k(Key.RIGHT, In.RIGHT, 0); k(Key.JUMP, In.JUMP, 0)
-            k(Key.LEFT2, In.LEFT, 1); k(Key.RIGHT2, In.RIGHT, 1); k(Key.JUMP2, In.JUMP, 1)
+            k(Key.LEFT, In.LEFT, 0); k(Key.RIGHT, In.RIGHT, 0); k(Key.JUMP, In.JUMP, 0); k(Key.DOWN, In.DOWN, 0)
+            k(Key.LEFT2, In.LEFT, 1); k(Key.RIGHT2, In.RIGHT, 1); k(Key.JUMP2, In.JUMP, 1); k(Key.DOWN2, In.DOWN, 1)
         } else {
-            k(Key.LEFT, In.LEFT, 0); k(Key.RIGHT, In.RIGHT, 0); k(Key.JUMP, In.JUMP, 0)
-            k(Key.LEFT2, In.LEFT, 0); k(Key.RIGHT2, In.RIGHT, 0); k(Key.JUMP2, In.JUMP, 0)
+            k(Key.LEFT, In.LEFT, 0); k(Key.RIGHT, In.RIGHT, 0); k(Key.JUMP, In.JUMP, 0); k(Key.DOWN, In.DOWN, 0)
+            k(Key.LEFT2, In.LEFT, 0); k(Key.RIGHT2, In.RIGHT, 0); k(Key.JUMP2, In.JUMP, 0); k(Key.DOWN2, In.DOWN, 0)
         }
         // cancel contradictory directions
         for (i in 0..1) if (bits[i] and 3 == 3) bits[i] = bits[i] and 3.inv()
@@ -274,6 +292,7 @@ class App(val platform: Platform) {
         when (screen) {
             Screen.MAIN -> platform.exit()
             Screen.NETWORK, Screen.SETTINGS -> screen = Screen.MAIN
+            Screen.CHARS -> screen = Screen.LEVELS
             Screen.HOSTING, Screen.CONNECTING -> leaveSession()
             Screen.LOBBY -> leaveSession()
             Screen.LEVELS -> screen = if (session?.mode == Session.LOCAL) Screen.MAIN else Screen.LOBBY
@@ -283,7 +302,7 @@ class App(val platform: Platform) {
 
     // ================================================================== flows
     private fun startLocal() {
-        session = Session(Session.LOCAL, null, diff = difficulty)
+        session = Session(Session.LOCAL, null, diff = difficulty).also { it.skins[0] = mySkin[0]; it.skins[1] = mySkin[1] }
         screen = Screen.LEVELS
     }
 
@@ -347,6 +366,7 @@ class App(val platform: Platform) {
     private fun onConnected(c: Connection, mode: Int) {
         beacon?.stop(); beacon = null
         val s = Session(mode, c, diff = difficulty)
+        if (mode == Session.HOST) s.skins[s.hostRole] = mySkin[s.hostRole]
         session = s
         s.sendHello(playerName, unlocked)
         if (mode == Session.HOST) s.sendLobby(lobbyLevel)
@@ -434,6 +454,7 @@ class App(val platform: Platform) {
             Screen.LEVELS -> drawLevels(g)
             Screen.GAME -> drawGame(g, dt)
             Screen.SETTINGS -> drawSettings(g)
+            Screen.CHARS -> drawChars(g)
         }
         if (messageT > 0f) {
             messageT -= dt
@@ -730,25 +751,23 @@ class App(val platform: Platform) {
         names[1 - s.hostRole] = if (s.mode == Session.CLIENT) playerName else s.remoteName
         for (who in 0..1) {
             val x = w / 2 + (if (who == 0) -gap / 2 - cw else gap / 2)
-            val y = h * 0.18f
-            val c = if (who == ION) Pal.ION else Pal.SPORE
-            g.fillRoundRect(x, y, cw, ch, cw * 0.08f, Fill.linear(x, y, Col.alpha(Col.darken(c, 0.55f), 0.9f), x, y + ch, Col.argb(220, 10, 12, 24)))
-            g.strokeRoundRect(x, y, cw, ch, cw * 0.08f, 3f, Col.alpha(c, 0.8f))
-            g.save(); g.translate(x + cw / 2, y + ch * 0.62f); val sc = ch * 0.34f; g.scale(sc, sc)
-            menuRenderer.drawCharacter(g, who, 0f, 0.3f, 1f, 1f, if (who == 0) 1 else -1, 0f, 0f, time, who)
-            g.restore()
-            g.text(if (who == ION) "ИОН" else "СПОРА", x + cw / 2, y + ch * 0.14f, ch * 0.09f, c, 1, true)
             val me = s.localIdx == who
-            g.text(names[who].ifEmpty { "…" } + if (me) " (вы)" else "", x + cw / 2, y + ch * 0.9f, ch * 0.065f, Col.WHITE, 1, me)
+            charCard(g, x, h * 0.17f, cw, ch, who, s.skins[who], names[who].ifEmpty { "…" } + if (me) " (вы)" else "", me,
+                onPick = if (me) null else ({
+                    if (s.mode == Session.HOST) { s.hostRole = who; s.skins[who] = mySkin[who]; s.sendLobby(lobbyLevel) }
+                    else s.requestRole(who)
+                }),
+                onSkin = if (me) ({ d -> val n = (s.skins[who] + d + Skins.COUNT) % Skins.COUNT; mySkin[who] = n; platform.prefPut("skin$who", "$n"); if (s.mode == Session.HOST) { s.skins[who] = n; s.sendLobby(lobbyLevel) } else s.sendSkin(who, n) }) else null)
         }
-        g.text("Сложность: ${Diff.NAMES[s.diff]}" + (if (s.mode == Session.HOST) "" else "  (выбирает хост)"), w / 2, h * 0.65f, h * 0.035f, diffColor(s.diff), 1, true)
+        g.text("Нажмите на карточку героя, чтобы играть за него · стрелки — выбор персонажа", w / 2, h * 0.62f, h * 0.026f, Col.argb(170, 220, 230, 255), 1)
+        g.text("Сложность: ${Diff.NAMES[s.diff]}" + (if (s.mode == Session.HOST) "" else "  (выбирает хост)"), w / 2, h * 0.67f, h * 0.035f, diffColor(s.diff), 1, true)
         val ping = if (s.rttMs >= 0) "Пинг: ${s.rttMs} мс" else ""
         g.text(ping, w * 0.97f, h * 0.06f, h * 0.03f, Col.argb(180, 200, 255, 200), 2)
         val bh = h * 0.09f
         val bw = min(w * 0.22f, h * 0.5f)
         val y = h * 0.7f
         if (s.mode == Session.HOST) {
-            button(g, w / 2 - bw * 1.55f, y, bw, bh, "Поменяться", Col.rgb(0x6A4BC4)) { s.hostRole = 1 - s.hostRole; s.sendLobby(lobbyLevel) }
+            button(g, w / 2 - bw * 1.55f, y, bw, bh, "Поменяться", Col.rgb(0x6A4BC4)) { s.hostRole = 1 - s.hostRole; s.skins[s.hostRole] = mySkin[s.hostRole]; s.sendLobby(lobbyLevel) }
             button(g, w / 2 - bw / 2, y, bw, bh, "Уровни", Col.rgb(0x34407A)) { screen = Screen.LEVELS }
             button(g, w / 2 + bw * 0.55f, y + bh * 1.25f, bw, bh * 0.8f, Diff.NAMES[s.diff], diffColor(s.diff), small = true) { cycleDifficulty() }
             val next = lobbyLevel.coerceAtMost(maxUnlocked())
@@ -803,9 +822,50 @@ class App(val platform: Platform) {
             val cur = s?.diff ?: difficulty
             button(g, w / 2 + h * 0.28f, gy + gh + bh * 0.4f, h * 0.5f, bh, "Сложность: ${Diff.NAMES[cur]}", diffColor(cur), small = true) { cycleDifficulty() }
         }
+        if (s == null || s.mode == Session.LOCAL) button(g, w / 2 - h * 0.25f, gy + gh + bh * 0.4f, h * 0.5f, bh, "Персонажи", Col.rgb(0x6A4BC4), small = true) { screen = Screen.CHARS }
         button(g, w / 2 - h * 0.78f, gy + gh + bh * 0.4f, h * 0.5f, bh, "Назад", Col.rgb(0x505A80)) {
             screen = if (session?.mode == Session.LOCAL) { session = null; Screen.MAIN } else Screen.LOBBY
         }
+    }
+
+    private fun charCard(g: Gfx, x: Float, y: Float, cw: Float, ch: Float, who: Int, skin: Int, player: String, highlight: Boolean,
+                         onPick: (() -> Unit)?, onSkin: ((Int) -> Unit)?) {
+        val c = if (who == ION) Pal.ION else Pal.SPORE
+        g.fillRoundRect(x, y, cw, ch, cw * 0.08f, Fill.linear(x, y, Col.alpha(Col.darken(c, 0.55f), 0.9f), x, y + ch, Col.argb(220, 10, 12, 24)))
+        g.strokeRoundRect(x, y, cw, ch, cw * 0.08f, if (highlight) 5f else 2.5f, Col.alpha(if (highlight) Col.WHITE else c, 0.85f))
+        g.text(if (who == ION) "команда плазмы" else "команда слизи", x + cw / 2, y + ch * 0.08f, ch * 0.05f, Col.alpha(c, 0.9f), 1, false)
+        g.text(Skins.name(who, skin).uppercase(), x + cw / 2, y + ch * 0.18f, ch * 0.085f, c, 1, true)
+        g.save(); g.translate(x + cw / 2, y + ch * 0.6f); val sc = ch * 0.3f; g.scale(sc, sc)
+        menuRenderer.drawCharacter(g, who, 0f, 0.3f, 1f, 1f, if (who == 0) 1 else -1, 0f, 0f, time, who, skin)
+        g.restore()
+        g.text(Skins.ABOUT[who][skin.coerceIn(0, Skins.COUNT - 1)], x + cw / 2, y + ch * 0.8f, ch * 0.04f, Col.argb(190, 220, 230, 255), 1)
+        g.text(player, x + cw / 2, y + ch * 0.92f, ch * 0.06f, Col.WHITE, 1, highlight)
+        if (onPick != null) {
+            hit(x, y, cw, ch, onPick)
+            g.text("нажмите, чтобы играть", x + cw / 2, y + ch * 0.29f, ch * 0.04f, Col.argb(200, 255, 255, 200), 1)
+        }
+        if (onSkin != null) {
+            val bs = ch * 0.14f
+            button(g, x + cw * 0.04f, y + ch * 0.5f, bs, bs, "◀", Col.rgb(0x34407A)) { onSkin(-1) }
+            button(g, x + cw * 0.96f - bs, y + ch * 0.5f, bs, bs, "▶", Col.rgb(0x34407A)) { onSkin(1) }
+        }
+    }
+
+    private fun drawChars(g: Gfx) {
+        menuBackground(g)
+        val h = g.height; val w = g.width
+        title(g, "Персонажи", h * 0.12f, h * 0.065f)
+        val cw = min(w * 0.3f, h * 0.55f); val ch = h * 0.52f
+        val gap = cw * 0.15f
+        for (who in 0..1) {
+            val x = w / 2 + (if (who == 0) -gap / 2 - cw else gap / 2)
+            charCard(g, x, h * 0.18f, cw, ch, who, mySkin[who], if (who == 0) "левая половина экрана" else "правая половина экрана", false, null) { d ->
+                mySkin[who] = (mySkin[who] + d + Skins.COUNT) % Skins.COUNT
+                platform.prefPut("skin$who", "${mySkin[who]}")
+                session?.skins?.set(who, mySkin[who])
+            }
+        }
+        button(g, w / 2 - h * 0.25f, h * 0.8f, h * 0.5f, h * 0.085f, "Готово", Col.rgb(0x2F9E5B)) { screen = Screen.LEVELS }
     }
 
     private fun diffColor(d: Int) = when (d) { Diff.NORMAL -> Col.rgb(0x2E9E5B); Diff.HARD -> Col.rgb(0xC46A1A); else -> Col.rgb(0xB01A3A) }
@@ -839,6 +899,7 @@ class App(val platform: Platform) {
         val lv = sim.level
         val th = Pal.THEMES[lv.world.coerceIn(0, 4)]
         val topBar = g.height * 0.075f
+        renderer.skins[0] = s.skins[0]; renderer.skins[1] = s.skins[1]
         renderer.layout(g, topBar)
         renderer.drawBackground(g, th, lv.world, time)
         renderer.drawWorld(g, sim, time, s.localIdx, dt)
@@ -894,6 +955,7 @@ class App(val platform: Platform) {
             when (b.kind) {
                 0 -> { xs[0] = b.x - ar; ys[0] = b.y; xs[1] = b.x + ar * 0.6f; ys[1] = b.y - ar; xs[2] = b.x + ar * 0.6f; ys[2] = b.y + ar }
                 1 -> { xs[0] = b.x + ar; ys[0] = b.y; xs[1] = b.x - ar * 0.6f; ys[1] = b.y - ar; xs[2] = b.x - ar * 0.6f; ys[2] = b.y + ar }
+                3 -> { xs[0] = b.x; ys[0] = b.y + ar; xs[1] = b.x + ar; ys[1] = b.y - ar * 0.6f; xs[2] = b.x - ar; ys[2] = b.y - ar * 0.6f }
                 else -> { xs[0] = b.x; ys[0] = b.y - ar; xs[1] = b.x + ar; ys[1] = b.y + ar * 0.6f; xs[2] = b.x - ar; ys[2] = b.y + ar * 0.6f }
             }
             g.fillPoly(xs, ys, 3, Fill.solid(Col.alpha(Col.WHITE, if (pressed) 0.95f else 0.7f)))
@@ -903,14 +965,14 @@ class App(val platform: Platform) {
         if (sim.phase == Sim.DEAD) {
             val k = (sim.phaseT / 20f).coerceAtMost(1f)
             g.fillRect(0f, 0f, g.width, g.height, Fill.solid(Col.argb((70 * k).toInt(), 120, 0, 20)))
-            val who = if (sim.deadWho == ION) "Ион" else "Спора"
+            val who = if (sim.deadWho in 0..1) Skins.name(sim.deadWho, s.skins[sim.deadWho]) else ""
             val text = when (sim.cause) {
-                Cause.POOL -> if (sim.deadWho == SPORE) "Спора растворилась в плазме" else "Ион увяз в слизи"
+                Cause.POOL -> if (sim.deadWho == SPORE) "$who — в плазме!" else "$who — в слизи!"
                 Cause.VOID -> "$who — в бездне"
-                Cause.SPIKE -> "$who наткнулся на шипы".replace("Спора наткнулся", "Спора наткнулась")
-                Cause.LASER -> "$who попал под лазер".replace("Спора попал", "Спора попала")
+                Cause.SPIKE -> "$who — на шипах"
+                Cause.LASER -> "$who — под лазером"
                 Cause.TETHER -> "Нить порвалась — держитесь ближе!"
-                Cause.DRONE -> if (sim.deadWho == ION) "Иона поймал страж" else "Спору поймал страж"
+                Cause.DRONE -> "$who — пойман стражем"
                 Cause.TIME -> "Время вышло!"
                 else -> "Попробуйте ещё раз"
             }

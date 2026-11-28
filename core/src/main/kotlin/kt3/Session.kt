@@ -21,6 +21,8 @@ class Session(val mode: Int, val conn: Connection?, var hostRole: Int = ION, var
     var rttMs = -1
     var lastPingSent = 0L
     var deaths = 0
+    /** Look chosen for each team (index into Skins). */
+    val skins = IntArray(2)
     var wins = 0
 
     /** Which character this device controls. -1 in LOCAL mode (both). */
@@ -47,6 +49,7 @@ class Session(val mode: Int, val conn: Connection?, var hostRole: Int = ION, var
     var lobbyChanged = false
     var remoteProgress = 0
     var startRequested = -1
+    var roleRequest = -1
     var toLobby = false
     var helloOk = mode != CLIENT
 
@@ -56,20 +59,24 @@ class Session(val mode: Int, val conn: Connection?, var hostRole: Int = ION, var
         send(msg(Proto.HELLO) { writeInt(Proto.VERSION); writeUTF(name); writeInt(progress) })
     }
 
-    fun sendLobby(level: Int) { send(msg(Proto.LOBBY) { writeByte(hostRole); writeInt(level); writeByte(diff) }) }
+    fun sendLobby(level: Int) { send(msg(Proto.LOBBY) { writeByte(hostRole); writeInt(level); writeByte(diff); writeByte(skins[0]); writeByte(skins[1]) }) }
+
+    /** Client: ask the host to let us play [role]. */
+    fun requestRole(role: Int) { send(msg(Proto.ROLE) { writeByte(role) }) }
+    fun sendSkin(role: Int, skin: Int) { skins[role] = skin; send(msg(Proto.SKIN) { writeByte(role); writeByte(skin) }) }
 
     fun startLevel(index: Int) {
         levelIndex = index
         sim = Sim(Levels.all[index], diff).also { it.authority = mode != CLIENT }
         clientQueue.clear(); clientBits = 0; ackSeq = 0; seq = 0; pendingSnap = null; hostBits = 0
         deaths = 0
-        if (mode == HOST) send(msg(Proto.START) { writeInt(index); writeByte(hostRole); writeByte(diff) })
+        if (mode == HOST) send(msg(Proto.START) { writeInt(index); writeByte(hostRole); writeByte(diff); writeByte(skins[0]); writeByte(skins[1]) })
     }
 
     fun restartLevel() {
         when (mode) {
             CLIENT -> send(msg(Proto.RESTART))
-            else -> { sim?.reset(); if (mode == HOST) send(msg(Proto.START) { writeInt(levelIndex); writeByte(hostRole); writeByte(diff) }) }
+            else -> { sim?.reset(); if (mode == HOST) send(msg(Proto.START) { writeInt(levelIndex); writeByte(hostRole); writeByte(diff); writeByte(skins[0]); writeByte(skins[1]) }) }
         }
     }
 
@@ -89,9 +96,11 @@ class Session(val mode: Int, val conn: Connection?, var hostRole: Int = ION, var
                     if (v != Proto.VERSION) { disconnectReason = "Разные версии игры ($v ≠ ${Proto.VERSION})"; c.close(); break }
                     remoteName = r.readUTF(); remoteProgress = r.readInt(); helloOk = true; lobbyChanged = true
                 }
-                Proto.LOBBY -> { hostRole = r.readByte().toInt(); r.readInt(); diff = r.readByte().toInt(); lobbyChanged = true }
+                Proto.LOBBY -> { hostRole = r.readByte().toInt(); r.readInt(); diff = r.readByte().toInt(); skins[0] = r.readByte().toInt(); skins[1] = r.readByte().toInt(); lobbyChanged = true }
+                Proto.ROLE -> if (mode == HOST) { roleRequest = r.readByte().toInt() }
+                Proto.SKIN -> { val role = r.readByte().toInt(); val sk = r.readByte().toInt(); if (role in 0..1) skins[role] = sk.coerceIn(0, Skins.COUNT - 1); lobbyChanged = true }
                 Proto.START -> {
-                    val idx = r.readInt(); hostRole = r.readByte().toInt(); diff = r.readByte().toInt()
+                    val idx = r.readInt(); hostRole = r.readByte().toInt(); diff = r.readByte().toInt(); skins[0] = r.readByte().toInt(); skins[1] = r.readByte().toInt()
                     if (mode == CLIENT) { startRequested = idx }
                 }
                 Proto.INPUT -> if (mode == HOST) {

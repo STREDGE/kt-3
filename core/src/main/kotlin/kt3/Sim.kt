@@ -13,6 +13,7 @@ object In {
     const val LEFT = 1
     const val RIGHT = 2
     const val JUMP = 4
+    const val DOWN = 8
 }
 
 object Phys {
@@ -73,9 +74,9 @@ object Diff {
     fun coyote(d: Int) = when (d) { NORMAL -> 6; HARD -> 4; else -> 2 }
     fun buffer(d: Int) = when (d) { NORMAL -> 7; HARD -> 5; else -> 3 }
     fun crumble(d: Int) = when (d) { NORMAL -> 32; HARD -> 26; else -> 20 }
-    fun droneSpeed(d: Int) = when (d) { NORMAL -> 0f; HARD -> 1f; else -> 1.35f }
+    fun droneSpeed(d: Int) = when (d) { NORMAL -> 0f; HARD -> 1.15f; else -> 1.5f }
     /** Seconds allowed per level, or 0 for no limit. */
-    fun timeLimit(d: Int, par: Int) = when (d) { NORMAL -> 0; HARD -> par * 2 + 30; else -> (par * 1.3f).toInt() + 15 }
+    fun timeLimit(d: Int, par: Int) = when (d) { NORMAL -> 0; HARD -> (par * 1.6f).toInt() + 20; else -> (par * 1.15f).toInt() + 10 }
 }
 
 class Sim(val level: Level, val diff: Int = Diff.HARD) {
@@ -135,6 +136,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
     val pair = IntArray(2)
     val ppush = BooleanArray(2)
     val pin = IntArray(2)
+    val pdrop = IntArray(2) // ticks left while dropping through one-way platforms
 
     // boxes
     private val nb = level.boxes.size
@@ -167,7 +169,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
         for (p in 0..1) {
             px[p] = level.spawn[p][0] - Phys.PW / 2; py[p] = level.spawn[p][1] - Phys.PH
             pvx[p] = 0f; pvy[p] = 0f; pground[p] = 0; pface[p] = 1; pcoyote[p] = 0; pbuf[p] = 0
-            pprevJump[p] = false; pkey[p] = -1; ptpLock[p] = -1; pair[p] = 0; ppush[p] = false; pin[p] = 0
+            pprevJump[p] = false; pdrop[p] = 0; pkey[p] = -1; ptpLock[p] = -1; pair[p] = 0; ppush[p] = false; pin[p] = 0
         }
         level.boxes.forEachIndexed { i, o -> bx[i] = o.x; by[i] = o.y; bvx[i] = 0f; bvy[i] = 0f; bground[i] = 0 }
         level.platforms.forEachIndexed { i, _ -> platT[i] = 0f; platDir[i] = 1 }
@@ -185,7 +187,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
         for (p in 0..1) {
             o.writeFloat(px[p]); o.writeFloat(py[p]); o.writeFloat(pvx[p]); o.writeFloat(pvy[p])
             o.writeInt(pground[p]); o.writeByte(pface[p]); o.writeByte(pcoyote[p]); o.writeByte(pbuf[p]); o.writeBoolean(pprevJump[p])
-            o.writeByte(pkey[p]); o.writeByte(ptpLock[p]); o.writeShort(pair[p]); o.writeBoolean(ppush[p]); o.writeByte(pin[p])
+            o.writeByte(pdrop[p]); o.writeByte(pkey[p]); o.writeByte(ptpLock[p]); o.writeShort(pair[p]); o.writeBoolean(ppush[p]); o.writeByte(pin[p])
         }
         for (i in 0 until nb) { o.writeFloat(bx[i]); o.writeFloat(by[i]); o.writeFloat(bvx[i]); o.writeFloat(bvy[i]); o.writeInt(bground[i]) }
         for (i in platT.indices) { o.writeFloat(platT[i]); o.writeByte(platDir[i]) }
@@ -208,7 +210,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
         for (p in 0..1) {
             px[p] = i.readFloat(); py[p] = i.readFloat(); pvx[p] = i.readFloat(); pvy[p] = i.readFloat()
             pground[p] = i.readInt(); pface[p] = i.readByte().toInt(); pcoyote[p] = i.readByte().toInt(); pbuf[p] = i.readByte().toInt(); pprevJump[p] = i.readBoolean()
-            pkey[p] = i.readByte().toInt(); ptpLock[p] = i.readByte().toInt(); pair[p] = i.readShort().toInt(); ppush[p] = i.readBoolean(); pin[p] = i.readByte().toInt()
+            pdrop[p] = i.readByte().toInt(); pkey[p] = i.readByte().toInt(); ptpLock[p] = i.readByte().toInt(); pair[p] = i.readShort().toInt(); ppush[p] = i.readBoolean(); pin[p] = i.readByte().toInt()
         }
         for (k in 0 until nb) { bx[k] = i.readFloat(); by[k] = i.readFloat(); bvx[k] = i.readFloat(); bvy[k] = i.readFloat(); bground[k] = i.readInt() }
         for (k in platT.indices) { platT[k] = i.readFloat(); platDir[k] = i.readByte().toInt() }
@@ -316,9 +318,11 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
         collect(x, min(y, y + dy), x + w, max(y + h, y + h + dy), self, el, excludeRef)
         var d = dy
         hitRef = 0
+        val dropping = self < 2 && pdrop[self] > 0
         for (k in 0 until rn) {
             if (x + w <= rx[k] + Phys.EPS || x >= rx[k] + rw[k] - Phys.EPS) continue
             if (roneway[k]) {
+                if (dropping) continue
                 if (d > 0 && y + h <= ry[k] + Phys.EPS) { val lim = ry[k] - (y + h); if (lim < d) { d = max(0f, lim); hitRef = rref[k] } }
                 continue
             }
@@ -528,6 +532,11 @@ class Sim(val level: Level, val diff: Int = Diff.HARD) {
         if (phase == DEAD && deadWho == p) return
         val dir = (if (inp and In.RIGHT != 0) 1 else 0) - (if (inp and In.LEFT != 0) 1 else 0)
         val jump = inp and In.JUMP != 0
+        if (pdrop[p] > 0) pdrop[p]--
+        // "down" on a one-way board (or on the partner's head) drops through it
+        if (inp and In.DOWN != 0 && pground[p] != 0 && (groundTile(pground[p]) == T.ONEWAY || pground[p] in 3000 until 3002)) {
+            pdrop[p] = 12; pground[p] = 0; pcoyote[p] = 0
+        }
         val grounded = pground[p] != 0
         if (dir != 0) pface[p] = dir
 

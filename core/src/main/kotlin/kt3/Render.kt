@@ -121,6 +121,17 @@ class Particles {
 
 class Ping(val x: Float, val y: Float, val who: Int, var t: Float = 0f)
 
+/** Playable characters: three looks for each element team. */
+object Skins {
+    const val COUNT = 3
+    val NAMES = arrayOf(arrayOf("Ион", "Нова", "Вольт"), arrayOf("Спора", "Лиана", "Желе"))
+    val ABOUT = arrayOf(
+        arrayOf("Искра-попрыгун с молнией на макушке", "Живой кристалл, за ней летает звезда", "Маленький робот с антенной"),
+        arrayOf("Светящийся гриб-путешественник", "Росток, что шелестит листьями", "Дрожащий кубик слизи"),
+    )
+    fun name(who: Int, skin: Int) = NAMES[who][skin.coerceIn(0, COUNT - 1)]
+}
+
 /**
  * Draws the world. All world drawing happens in tile units after [beginWorld].
  */
@@ -135,6 +146,8 @@ class Renderer {
     val vis = arrayOf(PlayerVis(), PlayerVis())
     val particles = Particles()
     val pings = ArrayList<Ping>()
+    /** Selected look for each team (index into [Skins]). */
+    val skins = IntArray(2)
     /** Debug/preview: draw dark levels fully lit. */
     var noDark = false
     private val xs = FloatArray(64); private val ys = FloatArray(64)
@@ -810,7 +823,8 @@ class Renderer {
     }
 
     /** Draws a character with feet at (fx, fy). Public for menus. */
-    fun drawCharacter(g: Gfx, who: Int, fx: Float, fy: Float, sx: Float, sy: Float, face: Int, vx: Float, walk: Float, time: Float, seed: Int) {
+    fun drawCharacter(g: Gfx, who: Int, fx: Float, fy: Float, sx: Float, sy: Float, face: Int, vx: Float, walk: Float, time: Float, seed: Int, skinOverride: Int = -1) {
+        val skin = (if (skinOverride >= 0) skinOverride else skins[who]).coerceIn(0, Skins.COUNT - 1)
         val w = Phys.PW * sx; val h = Phys.PH * sy
         val x = fx - w / 2; val y = fy - h
         val main = if (who == ION) Pal.ION else Pal.SPORE
@@ -829,7 +843,11 @@ class Renderer {
         g.translate(fx, fy)
         g.rotate(lean)
         g.translate(-fx, -fy)
-        if (who == ION) {
+        if (who == ION && skin == 1) drawNova(g, x, y, w, h, fx, time, seed)
+        else if (who == ION && skin == 2) drawVolt(g, x, y, w, h, fx, time, seed)
+        else if (who == SPORE && skin == 1) drawLiana(g, x, y, w, h, fx, time, seed)
+        else if (who == SPORE && skin == 2) drawJelly(g, x, y, w, h, fx, time, seed)
+        else if (who == ION) {
             // body
             g.fillRoundRect(x, y + h * 0.12f, w, h * 0.86f, w * 0.45f, Fill.radial(x + w * 0.35f, y + h * 0.35f, h * 0.9f, Col.lighten(main, 0.35f), dark))
             // core
@@ -865,8 +883,28 @@ class Renderer {
         }
         // eyes
         val blink = ((time + seed * 1.7f) % 3.3f) < 0.12f
-        val ey = if (who == ION) y + h * 0.42f else y + h * 0.58f
+        val ey = when {
+            who == ION && skin == 0 -> y + h * 0.42f
+            who == ION && skin == 1 -> y + h * 0.5f
+            who == ION -> y + h * 0.45f
+            skin == 1 -> y + h * 0.6f
+            skin == 2 -> y + h * 0.55f
+            else -> y + h * 0.58f
+        }
         val ex = fx + face * w * 0.1f
+        if (who == ION && skin == 2) {
+            // robot: LED eyes on a visor
+            for (s in -1..1 step 2) {
+                val cx = ex + s * w * 0.16f
+                val eh = if (blink) h * 0.02f else h * 0.1f
+                g.setAdditive(true)
+                g.fillOval(cx - w * 0.14f, ey - h * 0.12f, w * 0.28f, h * 0.24f, Fill.radial(cx, ey, w * 0.14f, Col.argb(120, 120, 240, 255), Col.argb(0, 120, 240, 255)))
+                g.setAdditive(false)
+                g.fillRoundRect(cx - w * 0.06f, ey - eh / 2, w * 0.12f, eh, w * 0.04f, Fill.solid(Col.rgb(0xB8F6FF)))
+            }
+            g.restore()
+            return
+        }
         for (s in -1..1 step 2) {
             val cx = ex + s * w * 0.17f
             if (blink) g.line(cx - w * 0.08f, ey, cx + w * 0.08f, ey, 0.035f, Col.rgb(0x10202A))
@@ -877,6 +915,87 @@ class Renderer {
             }
         }
         g.restore()
+    }
+
+    private fun drawNova(g: Gfx, x: Float, y: Float, w: Float, h: Float, fx: Float, time: Float, seed: Int) {
+        // faceted crystal body
+        val cy = y + h * 0.58f
+        val n = 6
+        for (i in 0 until n) {
+            val a = -PI.toFloat() / 2 + i * 2 * PI.toFloat() / n
+            xs[i] = fx + cos(a) * w * 0.55f; ys[i] = cy + sin(a) * h * 0.46f
+        }
+        g.fillPoly(xs, ys, n, Fill.linear(fx - w / 2, y, Col.rgb(0xC8F6FF), fx + w / 2, y + h, Pal.ION_DARK))
+        for (i in 0 until n) g.line(fx, cy, xs[i], ys[i], 0.02f, Col.argb(90, 255, 255, 255))
+        g.strokePoly(xs, ys, n, true, 0.035f, Col.rgb(0x9FEFFF))
+        g.setAdditive(true)
+        g.fillOval(fx - w * 0.25f, cy - h * 0.1f, w * 0.5f, h * 0.35f, Fill.radial(fx, cy + h * 0.05f, w * 0.3f, Col.argb(170, 255, 255, 255), Col.argb(0, 120, 230, 255)))
+        // orbiting star
+        val a = time * 2.5f + seed
+        val sx = fx + cos(a) * w * 0.75f; val sy = y - h * 0.05f + sin(a) * h * 0.12f
+        for (k in 0 until 8) {
+            val aa = -PI.toFloat() / 2 + k * PI.toFloat() / 4
+            val rr = if (k % 2 == 0) w * 0.16f else w * 0.06f
+            xs[k] = sx + cos(aa) * rr; ys[k] = sy + sin(aa) * rr
+        }
+        g.fillPoly(xs, ys, 8, Fill.solid(Col.rgb(0xFFF4A0)))
+        g.fillOval(sx - w * 0.3f, sy - w * 0.3f, w * 0.6f, w * 0.6f, Fill.radial(sx, sy, w * 0.3f, Col.argb(140, 255, 240, 150), Col.argb(0, 255, 240, 150)))
+        g.setAdditive(false)
+    }
+
+    private fun drawVolt(g: Gfx, x: Float, y: Float, w: Float, h: Float, fx: Float, time: Float, seed: Int) {
+        val by = y + h * 0.22f
+        // antenna
+        g.line(fx, by, fx + w * 0.08f, y - h * 0.08f, 0.04f, Col.rgb(0xA8B8D8))
+        val glow = 0.6f + 0.4f * sin(time * 9f + seed)
+        g.setAdditive(true)
+        g.fillOval(fx + w * 0.08f - w * 0.3f, y - h * 0.08f - w * 0.3f, w * 0.6f, w * 0.6f, Fill.radial(fx + w * 0.08f, y - h * 0.08f, w * 0.3f, Col.argb((180 * glow).toInt(), 255, 230, 90), Col.argb(0, 255, 230, 90)))
+        g.setAdditive(false)
+        g.fillOval(fx + w * 0.08f - w * 0.09f, y - h * 0.08f - w * 0.09f, w * 0.18f, w * 0.18f, Fill.solid(Col.rgb(0xFFE45A)))
+        // metal body
+        g.fillRoundRect(x + w * 0.02f, by, w * 0.96f, h * 0.76f, w * 0.2f, Fill.linear(x, by, Col.rgb(0xB8D8FF), x, by + h * 0.76f, Col.rgb(0x2A5AA8)))
+        g.strokeRoundRect(x + w * 0.02f, by, w * 0.96f, h * 0.76f, w * 0.2f, 0.03f, Col.rgb(0x1A3A78))
+        // visor
+        g.fillRoundRect(x + w * 0.12f, by + h * 0.1f, w * 0.76f, h * 0.26f, w * 0.1f, Fill.solid(Col.rgb(0x0C1830)))
+        // chest light and bolts
+        g.fillOval(fx - w * 0.07f, by + h * 0.46f, w * 0.14f, w * 0.14f, Fill.solid(Pal.ION_GLOW))
+        g.fillOval(x + w * 0.08f, by + h * 0.58f, w * 0.08f, w * 0.08f, Fill.solid(Col.rgb(0x6A88C0)))
+        g.fillOval(x + w * 0.84f, by + h * 0.58f, w * 0.08f, w * 0.08f, Fill.solid(Col.rgb(0x6A88C0)))
+    }
+
+    private fun drawLiana(g: Gfx, x: Float, y: Float, w: Float, h: Float, fx: Float, time: Float, seed: Int) {
+        // leaves swaying on top
+        for (s in -1..1 step 2) {
+            g.save()
+            g.translate(fx + s * w * 0.12f, y + h * 0.32f)
+            g.rotate(s * (0.55f + 0.15f * sin(time * 3f + seed + s)))
+            leaf(g, 0f, -h * 0.2f, h * 0.2f, Col.rgb(0x4FCB4A))
+            g.restore()
+        }
+        g.line(fx, y + h * 0.36f, fx, y + h * 0.12f, 0.04f, Col.rgb(0x2E8A2E))
+        // round body with a flower
+        g.fillOval(x, y + h * 0.3f, w, h * 0.7f, Fill.radial(x + w * 0.35f, y + h * 0.5f, h * 0.7f, Col.rgb(0xB8F07A), Pal.SPORE_DARK))
+        val bx = x + w * 0.82f; val bby = y + h * 0.42f
+        for (k in 0 until 5) {
+            val a = k * 2 * PI.toFloat() / 5 + time * 0.5f
+            g.fillOval(bx + cos(a) * w * 0.08f - w * 0.07f, bby + sin(a) * w * 0.08f - w * 0.07f, w * 0.14f, w * 0.14f, Fill.solid(Col.rgb(0xFF9AD8)))
+        }
+        g.fillOval(bx - w * 0.05f, bby - w * 0.05f, w * 0.1f, w * 0.1f, Fill.solid(Col.rgb(0xFFE070)))
+    }
+
+    private fun drawJelly(g: Gfx, x: Float, y: Float, w: Float, h: Float, fx: Float, time: Float, seed: Int) {
+        val wob = sin(time * 6f + seed) * 0.05f
+        val jw = w * (1.04f + wob); val jh = h * (0.82f - wob)
+        val jx = fx - jw / 2; val jy = y + h - jh
+        g.fillRoundRect(jx, jy, jw, jh, jw * 0.28f, Fill.linear(jx, jy, Col.argb(230, 200, 255, 140), jx, jy + jh, Col.argb(235, 60, 160, 50)))
+        g.strokeRoundRect(jx, jy, jw, jh, jw * 0.28f, 0.03f, Col.argb(200, 230, 255, 190))
+        // bubbles inside
+        for (k in 0 until 3) {
+            val bx = jx + jw * (0.25f + 0.25f * k)
+            val bby = jy + jh * (0.85f - ((time * 0.4f + k * 0.33f + seed * 0.1f) % 1f) * 0.6f)
+            g.strokeOval(bx - jw * 0.05f, bby - jw * 0.05f, jw * 0.1f, jw * 0.1f, 0.02f, Col.argb(170, 255, 255, 255))
+        }
+        g.fillRoundRect(jx + jw * 0.14f, jy + jh * 0.08f, jw * 0.3f, jh * 0.08f, jh * 0.04f, Fill.solid(Col.argb(150, 255, 255, 255)))
     }
 
     fun bolt(g: Gfx, cx: Float, cy: Float, s: Float, c: Int) {

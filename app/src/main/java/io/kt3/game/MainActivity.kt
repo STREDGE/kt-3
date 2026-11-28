@@ -70,6 +70,8 @@ class MainActivity : Activity() {
         KeyEvent.KEYCODE_A -> Key.LEFT
         KeyEvent.KEYCODE_D -> Key.RIGHT
         KeyEvent.KEYCODE_W, KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_B -> Key.JUMP
+        KeyEvent.KEYCODE_S -> Key.DOWN
+        KeyEvent.KEYCODE_DPAD_DOWN -> Key.DOWN2
         KeyEvent.KEYCODE_DPAD_LEFT -> Key.LEFT2
         KeyEvent.KEYCODE_DPAD_RIGHT -> Key.RIGHT2
         KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BUTTON_X -> Key.JUMP2
