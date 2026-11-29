@@ -74,3 +74,20 @@ class HintsSpeedTest {
         assertTrue(ms < 3.0, "hints too slow: $ms ms")
     }
 }
+
+/** A sweeping laser over a walkway must leave a real gap to run through. */
+class SweepGapTest {
+    @Test
+    fun everySweepLeavesTimeToCross() {
+        for (l in Levels.all) for (o in l.spinLasers) {
+            val sim = Sim(l, Diff.NORMAL)
+            // the beam is dangerous to someone crossing below while it points into the lower half (with margins for jumps)
+            val danger = Math.toRadians(160.0).toFloat()
+            val perBeam = (2f * Math.PI.toFloat() / o.need) - danger
+            val gap = perBeam / (kotlin.math.abs(o.dx) * sim.calm)
+            assertTrue(gap >= 4f, "${l.index + 1} ${l.name}: a sweeping laser leaves only ${"%.1f".format(gap)} s to cross")
+            val hard = perBeam / kotlin.math.abs(o.dx)
+            assertTrue(hard >= 3.2f, "${l.index + 1} ${l.name}: on Hard only ${"%.1f".format(hard)} s")
+        }
+    }
+}

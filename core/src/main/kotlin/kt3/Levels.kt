@@ -999,7 +999,7 @@ object Levels {
             '5' to turret(4, period = 2.0f, speed = 6f, phase = 0.0f)
             '6' to sawArm(len = 4.2f, spin = 1.1f, arms = 2, phase = 0.0f)
             '7' to turret(0, period = 1.4f, speed = 6f, phase = 0.0f)
-            '8' to spinLaser(spin = 0.7f, beams = 2, phase = 0.0f)
+            '8' to spinLaser(spin = 0.6f, beams = 1, phase = 0.0f)
             '9' to sentry(4, period = 2.2f, speed = 9f, phase = 0.0f)
             'd' to rocket(4, period = 2.6f, speed = 4.6f)
             'e' to spread(2, count = 5, arc = 1.4f, period = 2.2f, speed = 5.0f, phase = 0.0f)
@@ -1111,7 +1111,7 @@ object Levels {
             '9' to firebar(len = 3.0f, spin = -1.15f, arms = 2, phase = 0.0f)
             'd' to rocket(0, period = 3.8f, speed = 3.8f)
             'e' to sawArm(len = 2.8f, spin = 0.65f, arms = 3, phase = 0.0f)
-            'f' to spinLaser(spin = 0.55f, beams = 2, phase = 0.0f)
+            'f' to spinLaser(spin = 0.7f, beams = 1, phase = 0.0f)
             'g' to sentry(2, period = 3.0f, speed = 8f, phase = 0.0f)
             'h' to spread(2, count = 4, arc = 1.4f, period = 3.0f, speed = 4.5f, phase = 0.0f)
             'j' to fan(range = 10f)
@@ -1451,9 +1451,9 @@ object Levels {
             '8' to turret(0, period = 1.4f, speed = 6f, phase = 0.75f)
             '9' to turret(4, period = 1.4f, speed = 6f, phase = 0.5f)
             'd' to sentry(2, period = 2.2f, speed = 9f, phase = 0.0f)
-            'e' to spinLaser(spin = 1.0f, beams = 2, phase = 0.0f)
+            'e' to spinLaser(spin = 0.8f, beams = 1, phase = 0.0f)
             'f' to rocket(0, period = 2.8f, speed = 4.6f)
-            'g' to spinLaser(spin = 0.55f, beams = 3, phase = 0.0f)
+            'g' to spinLaser(spin = 0.45f, beams = 1, phase = 0.0f)
             'h' to platform(3, dx = 12f, speed = 1.4f)
             'j' to sentry(4, period = 2.4f, speed = 9f, phase = 0.0f)
         }
@@ -1522,7 +1522,7 @@ object Levels {
                 #.................6.............7.................?....................#
                 #.................................................?....................#
                 #.................................................?....................#
-                #.................................................?.......8............#
+                #.................................................?.......0............#
                 #........................b..........a.............?....................#
                 #.................................................?....................#
                 #.................................................?....#..b..#.........#
@@ -1562,7 +1562,7 @@ object Levels {
             'f' to fakeExit(ION)
             'g' to fakeExit(SPORE)
             't' to teleport()
-            '0' to spinLaser(spin = 0.8f, beams = 2, phase = 0.0f)
+            '0' to spinLaser(spin = 0.7f, beams = 1, phase = 0.0f)
             '1' to sentry(4, period = 2.2f, speed = 9f, phase = 0.0f)
             '2' to firebar(len = 3.0f, spin = 1.6f, arms = 2, phase = 0.0f)
             '3' to sawArm(len = 3.0f, spin = 1.2f, arms = 2, phase = 0.0f)
@@ -1570,7 +1570,6 @@ object Levels {
             '5' to firebar(len = 3.2f, spin = -1.5f, arms = 2, phase = 0.0f)
             '6' to spread(2, count = 5, arc = 1.4f, period = 2.0f, speed = 5.0f, phase = 0.0f)
             '7' to sentry(2, period = 2.0f, speed = 9f, phase = 0.0f)
-            '8' to spinLaser(spin = 0.9f, beams = 2, phase = 0.0f)
         }
         add {
             name = "Колодец"; world = 3; par = 110; tether = 5.0f; rope = true; chapter = 1
@@ -1893,7 +1892,7 @@ object Levels {
             '6' to firebar(len = 3.0f, spin = 1.6f, arms = 2, phase = 0.0f)
             '7' to spread(0, count = 3, arc = 1.0f, period = 2.4f, speed = 5.0f, phase = 0.0f)
             '8' to sentry(2, period = 2.2f, speed = 9f, phase = 0.0f)
-            '9' to spinLaser(spin = 0.8f, beams = 2, phase = 0.0f)
+            '9' to spinLaser(spin = 0.7f, beams = 1, phase = 0.0f)
             'd' to firebar(len = 3.0f, spin = 1.4f, arms = 3, phase = 0.0f)
             'e' to turret(2, period = 1.5f, speed = 7f, phase = 0.33f)
             'f' to turret(2, period = 1.5f, speed = 7f, phase = 0.66f)
@@ -2004,7 +2003,7 @@ object Levels {
             '5' to sentry(0, period = 2.2f, speed = 9f, phase = 0.0f)
             '6' to turret(4, period = 1.3f, speed = 6f, phase = 0.0f)
             '7' to saw(dx = 12f, speed = 3.5f)
-            '8' to spinLaser(spin = 0.85f, beams = 2, phase = 0.0f)
+            '8' to spinLaser(spin = 0.75f, beams = 1, phase = 0.0f)
             '9' to firebar(len = 2.8f, spin = -1.8f, arms = 2, phase = 0.0f)
             'd' to pendulum(len = 3.9f, amp = 0.9f, period = 2.4f, phase = 0.00f)
             'e' to pendulum(len = 3.9f, amp = 0.9f, period = 2.4f, phase = 0.50f)
