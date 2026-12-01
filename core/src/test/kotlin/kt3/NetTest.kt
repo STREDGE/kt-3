@@ -75,4 +75,36 @@ class NetTest {
         b.stop(); d.stop()
         assertTrue(found, "beacon should be discovered")
     }
+
+    @Test
+    fun secondPlayersShieldOverTheNetwork() {
+        val listener = HostListener(0)
+        val clientConn = Connection.connect("127.0.0.1", listener.port)
+        var hostConn: Connection? = null
+        repeat(100) { if (hostConn == null) { Thread.sleep(20); hostConn = listener.accepted } }
+        val host = Session(Session.HOST, hostConn!!, hostRole = ION, diff = Diff.NORMAL)
+        val client = Session(Session.CLIENT, clientConn, diff = Diff.NORMAL)
+        fun pump(ms: Long) { Thread.sleep(ms); val now = System.currentTimeMillis(); host.poll(now); client.poll(now) }
+        // Spore (the client) bought a shield in the shop
+        client.sendPerks(SPORE, Perks().also { it.shield[SPORE] = 2 })
+        pump(100)
+        assertEquals(2, host.perks.shield[SPORE])
+        host.startLevel(30)
+        pump(100)
+        client.startRequested = -1
+        client.startLevel(30)
+        assertEquals(2, host.sim!!.shieldLeft[SPORE]); assertEquals(2, client.sim!!.shieldLeft[SPORE])
+        // the client presses its shield button for a few frames
+        var raised = false
+        for (t in 0 until 90) {
+            val now = System.currentTimeMillis(); host.poll(now); client.poll(now)
+            host.tick(0); client.tick(if (t in 5..10) In.SHIELD else 0)
+            if (host.sim!!.shieldOn[SPORE] > 0) raised = true
+            Thread.sleep(2)
+        }
+        assertTrue(raised, "the host raised Spore's shield")
+        assertEquals(1, host.sim!!.shieldLeft[SPORE], "one shield used on the host")
+        assertEquals(0, host.sim!!.shieldOn[ION], "Ion's shield untouched")
+        listener.stop(); host.close(); client.close()
+    }
 }

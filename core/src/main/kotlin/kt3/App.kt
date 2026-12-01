@@ -528,7 +528,7 @@ class App(val platform: Platform) {
             val o = ctlOverride[key]
             val joyHidden = ctlStyle == 1 && kind != 2 && kind != 4
             // the shield button is only there while you have a shield to raise (always in the editor)
-            if (kind == 4 && screen != Screen.CONTROLS) { val sm = session?.sim; if (sm == null || (sm.shieldLeft[who] <= 0 && sm.shieldOn[who] <= 0)) return }
+            if (kind == 4 && screen != Screen.CONTROLS) { val sm = session?.sim; val pi = shieldOwner(who); if (sm == null || (sm.shieldLeft[pi] <= 0 && sm.shieldOn[pi] <= 0)) return }
             if (joyHidden) return
             if (o != null) ctrl += Btn(o[0] * w, o[1] * h, r * o[2], kind, who, key)
             else ctrl += Btn(mx, y, r, kind, who, key)
@@ -557,6 +557,15 @@ class App(val platform: Platform) {
             add(m + r * 5.4f, by - r * 2.3f, r * 0.85f, 4, 0)
             add(w - m - r * 5.4f, by - r * 2.3f, r * 0.85f, 4, 1)
         }
+    }
+
+    /**
+     * Whose shields a shield button shows. On one screen the buttons belong to Ion (0) and Spore (1);
+     * over the network every phone has one set of buttons — they belong to whoever plays on it.
+     */
+    private fun shieldOwner(who: Int): Int {
+        val s = session ?: return who
+        return if (s.mode == Session.LOCAL) who else s.localIdx.coerceIn(0, 1)
     }
 
     /** Which player's joystick zone a touch belongs to (-1 = none). */
@@ -659,7 +668,8 @@ class App(val platform: Platform) {
             if (b.kind == 4) {
                 // a shield crest with the number of shields left; the remaining time rings it while raised
                 val sm = session?.sim
-                val left = sm?.shieldLeft?.get(b.who) ?: 1; val on = sm?.shieldOn?.get(b.who) ?: 0
+                val pi = shieldOwner(b.who)
+                val left = sm?.shieldLeft?.get(pi) ?: 1; val on = sm?.shieldOn?.get(pi) ?: 0
                 val sx = b.x; val sy = b.y - ar * 0.1f; val sw = ar * 0.85f
                 val px = floatArrayOf(sx - sw, sx + sw, sx + sw, sx, sx - sw); val py = floatArrayOf(sy - sw, sy - sw, sy + sw * 0.15f, sy + sw * 1.2f, sy + sw * 0.15f)
                 g.fillPoly(px, py, 5, Fill.linear(sx, sy - sw, Col.argb(230, 200, 240, 255), sx, sy + sw, Col.argb(230, 80, 150, 220)))
