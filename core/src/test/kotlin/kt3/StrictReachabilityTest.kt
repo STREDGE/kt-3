@@ -88,6 +88,13 @@ class StrictReachabilityTest {
             }
         }
 
+        /** How far one can walk from cell j along its row, in the better direction. */
+        fun room(j: Int): Int {
+            val y = j / W; var best = 0
+            for (d in intArrayOf(-1, 1)) { var x = j % W; var n = 0; while (stand(x + d, y)) { x += d; n++ }; best = max(best, n) }
+            return best
+        }
+
         /** Every standing cell reachable from cell i in one move. */
         fun next(i: Int, out: MutableList<Int>) {
             out.clear()
@@ -98,7 +105,8 @@ class StrictReachabilityTest {
             // a jump plus a boost (3), or on the chain a haul as far as it reaches (checked by HaulTest)
             var rise = if (l.rope) max(3, minOf(l.tether.toInt(), 5)) else 3
             if (spring[i]) rise = 5
-            for ((fi, f) in l.fans.withIndex()) if (f.x.toInt() == cx && cy <= f.y.toInt()) rise = max(rise, cy - (f.y + 0.6f - l.fanReach[fi]).toInt() + 1)
+            var lifted = spring[i]
+            for ((fi, f) in l.fans.withIndex()) if (f.x.toInt() == cx && cy <= f.y.toInt()) { rise = max(rise, cy - (f.y + 0.6f - l.fanReach[fi]).toInt() + 1); lifted = true }
             for (up in 1..rise) {
                 val peak = cy - up
                 if (!pass(cx, peak)) break
@@ -107,7 +115,14 @@ class StrictReachabilityTest {
                     val tx = cx + dx
                     var ok = true; val step = if (dx > 0) 1 else -1; var c = cx
                     while (c != tx) { c += step; if (!pass(c, peak)) { ok = false; break } }
-                    if (ok) add(land(tx, peak))
+                    if (!ok) continue
+                    val j = land(tx, peak)
+                    if (j < 0) continue
+                    // higher than a jump: on the chain the one above must walk away from the edge to haul,
+                    // so there has to be room up there (the last one up cannot be boosted by anyone)
+                    val lift = cy - j / W
+                    if (l.rope && !lifted && lift > 2 && room(j) < lift + 1) continue
+                    add(j)
                 }
             }
             // jumping across at the same height or down: up to 4 across
