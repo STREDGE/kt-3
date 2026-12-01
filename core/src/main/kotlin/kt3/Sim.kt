@@ -229,6 +229,9 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
     val rkLife = IntArray(level.rockets.size); val rkCool = IntArray(level.rockets.size)
 
     // ------------------------------------------------------------ checkpoints
+    /** The flag the last checkpoint was taken at (-1: none). */
+    var lastFlag = -1
+
     /** After a return to a checkpoint: nothing moves until a player does. */
     var hold = false
 
@@ -258,7 +261,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         level.doors.forEachIndexed { i, d -> doorOpen[i] = if (d.invert) 1f else 0f }
         level.levers.forEachIndexed { i, l -> leverOn[i] = l.initial }
         buttonT.fill(0); recvHit.fill(false); laserLen.fill(0f); keyState.fill(-1); locksOpen = 0; crumbleT.fill(0); plateDown.fill(false); mineT.fill(0)
-        cpFlags = 0L; checkpoint = null; cpWant = false; chainTaut = false; hold = false
+        cpFlags = 0L; checkpoint = null; cpWant = false; chainTaut = false; hold = false; lastFlag = -1
         trapT.fill(0); fallState.fill(0); fallV.fill(0f); level.fallers.forEachIndexed { i, f -> fallY[i] = f.y }
         perks.shield.copyInto(shieldLeft); invuln.fill(0); shieldOn.fill(0); pShieldPrev.fill(false)
         level.sentries.forEachIndexed { i, o -> sentA[i] = dirAngle(o.dir); sentT[i] = -(o.phase * o.time * 60f).toInt(); sentSee[i] = false }
@@ -288,7 +291,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         for (v in crumbleT) o.writeShort(v)
         for (v in plateDown) o.writeBoolean(v)
         for (v in mineT) o.writeShort(v)
-        o.writeLong(cpFlags); o.writeBoolean(hold)
+        o.writeLong(cpFlags); o.writeBoolean(hold); o.writeByte(lastFlag)
         for (p in 0..1) { o.writeByte(shieldLeft[p]); o.writeShort(invuln[p]); o.writeShort(shieldOn[p]); o.writeBoolean(pShieldPrev[p]) }
         for (v in trapT) o.writeShort(v)
         for (k in fallState.indices) { o.writeShort(fallState[k]); o.writeFloat(fallY[k]); o.writeFloat(fallV[k]) }
@@ -319,7 +322,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         for (k in crumbleT.indices) crumbleT[k] = i.readShort().toInt()
         for (k in plateDown.indices) plateDown[k] = i.readBoolean()
         for (k in mineT.indices) mineT[k] = i.readShort().toInt()
-        cpFlags = i.readLong(); hold = i.readBoolean()
+        cpFlags = i.readLong(); hold = i.readBoolean(); lastFlag = i.readByte().toInt()
         for (p in 0..1) { shieldLeft[p] = i.readByte().toInt(); invuln[p] = i.readShort().toInt(); shieldOn[p] = i.readShort().toInt(); pShieldPrev[p] = i.readBoolean() }
         for (k in trapT.indices) trapT[k] = i.readShort().toInt()
         for (k in fallState.indices) { fallState[k] = i.readShort().toInt(); fallY[k] = i.readFloat(); fallV[k] = i.readFloat() }
@@ -500,6 +503,19 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
                     // back to the last checkpoint: the world as it was, both players together and still
                     load(cp); phase = PLAY; phaseT = 0; deadWho = -1; cause = Cause.NONE
                     for (p in 0..1) { pvx[p] = 0f; pvy[p] = 0f }
+                    // both stand at the flag, side by side, inside its calm
+                    if (lastFlag in level.checkpoints.indices) {
+                        val c = level.checkpoints[lastFlag]
+                        // side by side (not inside each other); if the ledge is too narrow, one stands on the other's shoulders
+                        val y0 = c.y + 1f - Phys.PH - 0.02f
+                        val lx = c.x + 0.5f - Phys.PW - 0.04f; val rx = c.x + 0.5f + 0.04f
+                        val fits = !overlapsAny(lx, y0, Phys.PW, Phys.PH, 99, -1) && !overlapsAny(rx, y0, Phys.PW, Phys.PH, 99, -1)
+                        for (p in 0..1) {
+                            if (fits) { px[p] = if (p == 0) lx else rx; py[p] = y0 }
+                            else { px[p] = c.x + 0.5f - Phys.PW / 2; py[p] = y0 - (if (p == 1) Phys.PH + 0.02f else 0f) }
+                            pground[p] = 0; pdrop[p] = 0; ptpLock[p] = -1; pair[p] = 0
+                        }
+                    }
                     hold = true
                     emit(Ev.RESPAWN, (px[0] + px[1]) / 2 + Phys.PW / 2, (py[0] + py[1]) / 2 + Phys.PH / 2)
                 } else reset()
@@ -619,21 +635,49 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
             if (!chainTaut && rel > 3f) emit(Ev.CHAIN, if (bent) cx else (ax + bx2) / 2, if (bent) cy else (ay + by2) / 2)
         }
         chainTaut = true
+        // hauled up a wall: once the lip is within reach, the hanging player climbs over it
+        for (p in 0..1) {
+            val q = 1 - p
+            val upPull = if (p == 0) nay else nby
+            if (pground[p] != 0 || upPull > -0.3f || py[q] + Phys.PH > py[p] + Phys.PH - 0.5f) continue
+            mantle(p)
+        }
     }
+
+    /** Climb onto a ledge whose top is less than a tile above the feet (used when hauled up on the chain). */
+    private fun mantle(p: Int): Boolean {
+        val feet = py[p] + Phys.PH
+        for (side in intArrayOf(1, -1)) {
+            val wx = if (side > 0) floor(px[p] + Phys.PW + 0.06f).toInt() else floor(px[p] - 0.06f).toInt()
+            var r = floor(feet - 0.05f).toInt()
+            // the top of the wall beside us
+            while (r > floor(feet - 1.1f).toInt() && solidTile(wx, r - 1)) r--
+            if (!solidTile(wx, r)) continue
+            val top = r.toFloat()
+            if (top >= feet - 0.02f || top < feet - 1.1f) continue
+            val nx = if (side > 0) wx + 0.05f else wx + 1f - Phys.PW - 0.05f
+            val ny = top - Phys.PH - 0.01f
+            if (overlapsAny(nx, ny, Phys.PW, Phys.PH, p, p)) continue
+            px[p] = nx; py[p] = ny; pvy[p] = 0f; pvx[p] = 0f
+            emit(Ev.LAND, px[p] + Phys.PW / 2, top, p)
+            return true
+        }
+        return false
+    }
+    private fun solidTile(cx: Int, cy: Int): Boolean { val t = level.tile(cx, cy); return t == T.SOLID || t == T.ICE || t == T.CONV_L || t == T.CONV_R || t == T.CRUMBLE || (t == T.LOCK && (locksOpen shr level.lockGroup[cy * level.cols + cx]) and 1L == 0L) }
 
     // ------------------------------------------------------------ checkpoints
     private fun checkpoints() {
         if (phase != PLAY || !authority) return
         level.checkpoints.forEachIndexed { i, c ->
             if (cpFlags shr i and 1L != 0L) return@forEachIndexed
-            for (p in 0..1) if (overlap(px[p], py[p], Phys.PW, Phys.PH, c.x, c.y - 1f, 1f, 2f)) { cpFlags = cpFlags or (1L shl i); cpWant = true }
+            for (p in 0..1) if (overlap(px[p], py[p], Phys.PW, Phys.PH, c.x, c.y - 1f, 1f, 2f)) { cpFlags = cpFlags or (1L shl i); lastFlag = i; cpWant = true }
         }
-        // save once both stand on the ground somewhere nothing can reach them in the next seconds
-        if (cpWant && tick % 6 == 0 && pground[0] != 0 && pground[1] != 0 && pground[0] !in 3000 until 3002 && pground[1] !in 3000 until 3002 &&
-            safeSpot(0) && safeSpot(1)) {
+        if (cpWant) {
             cpWant = false
             checkpoint = save()
-            emit(Ev.SAVE, (px[0] + px[1]) / 2 + Phys.PW / 2, min(py[0], py[1]))
+            val c = level.checkpoints[lastFlag]
+            emit(Ev.SAVE, c.x + 0.5f, c.y)
         }
     }
 
@@ -707,7 +751,6 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
 
     private fun emit(type: Int, x: Float, y: Float, who: Int = -1) {
         if (!authority && Ev.authoritative(type)) return
-        if (type == Ev.LEVER || type == Ev.KEY || type == Ev.UNLOCK || type == Ev.GEM || type == Ev.TELEPORT) cpWant = true
         events.add(floatArrayOf(type.toFloat(), x, y, who.toFloat()))
     }
 
@@ -1386,6 +1429,8 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
     fun inSafeZone(p: Int): Boolean {
         val cx = px[p] + Phys.PW / 2; val feet = py[p] + Phys.PH
         for (c in level.checkpoints) if (abs(cx - (c.x + 0.5f)) < SAFE_R && abs(feet - (c.y + 1f)) < 0.7f) return true
+        // the exits are a calm too: once you are at the door nothing may take it from you
+        for (e in level.exits) if (abs(cx - (e.x + 0.5f)) < SAFE_R && abs(feet - (e.y + 2f)) < 0.8f) return true
         return false
     }
     private fun wrapAngle(a: Float): Float { var v = a; while (v > 3.1415927f) v -= 6.2831855f; while (v < -3.1415927f) v += 6.2831855f; return v }
@@ -1508,7 +1553,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         if (phase != PLAY) return
         if (inExit(0) && inExit(1)) {
             exitT++
-            if (exitT >= 40 && authority) {
+            if (exitT >= 20 && authority) {
                 phase = WIN; phaseT = 0
                 emit(Ev.WIN, (px[0] + px[1]) / 2, (py[0] + py[1]) / 2)
             }

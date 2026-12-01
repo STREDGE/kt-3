@@ -41,6 +41,11 @@ class CheckpointSafetyTest {
         assertTrue(sim.tick == t0 && sim.phase == Sim.PLAY, "nothing moves while nobody does")
         sim.step(In.RIGHT, 0)
         assertTrue(!sim.hold && sim.tick == t0 + 1, "the first move starts the clock again")
+        // both stand by the flag and can walk away from it
+        val flag = l.checkpoints[sim.lastFlag]
+        for (p in 0..1) assertTrue(kotlin.math.abs(sim.px[p] + Phys.PW / 2 - (flag.x + 0.5f)) < 1.2f, "player $p by the flag")
+        repeat(30) { sim.step(In.RIGHT, In.RIGHT) }
+        assertTrue(sim.phase == Sim.PLAY && sim.pground[0] != 0 && sim.pground[1] != 0, "both on their feet after the return")
     }
 
     @Test

@@ -1462,6 +1462,14 @@ class Renderer {
             } else g.fillOval(bx0 - 0.04f, c.y - 1.06f, 0.08f, 0.08f, Fill.solid(Col.rgb(0x3A3E46)))
         }
         lastCpFlags = sim.cpFlags; lastCpLevel = lv
+        // the calm at each exit: guns, blades and fire cannot take the finish from you
+        for (e in lv.exits) {
+            val zr = Sim.SAFE_R; val zc = e.x + 0.5f; val base = e.y + 2f
+            g.setAdditive(true)
+            g.fillOval(zc - zr, base - 0.75f, zr * 2, 0.9f, Fill.radial(zc, base - 0.1f, zr, Col.argb(40, 120, 255, 170), Col.argb(0, 120, 255, 170)))
+            g.setAdditive(false)
+            g.strokeOval(zc - zr, base - 0.12f, zr * 2, 0.24f, 0.025f, Col.argb(80, 140, 255, 190))
+        }
         // doors: heavy riveted blast doors running in a recessed steel track
         if (doorPrev.size != lv.doors.size * 4) doorPrev = FloatArray(lv.doors.size * 4) { -1f }
         lv.doors.forEachIndexed { i, d ->

@@ -16,6 +16,7 @@ tasks.test {
     useJUnitPlatform()
     maxHeapSize = "2g"
     systemProperty("java.awt.headless", "true")
+    System.getenv("STRICT_DUMP")?.let { environment("STRICT_DUMP", it) }
     systemProperty("kt3.out", rootProject.layout.buildDirectory.dir("shots").get().asFile.absolutePath)
     testLogging { events("failed"); showStandardStreams = true; exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
 }
