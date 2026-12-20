@@ -42,6 +42,8 @@ class View3D {
         private set
     /** Lever handle angle and speed per lever. */
     var leverAng = FloatArray(0)
+    /** Which way each drone looks (about the vertical, 0 = towards +x; NaN until it has seen someone). */
+    var droneYaw = FloatArray(0)
     /** Time since each spring cell last threw someone (by cell index). */
     val springT = HashMap<Int, Float>()
     /** Checkpoint banners being hoisted: index -> 0..1. */
@@ -73,9 +75,28 @@ class View3D {
             leverAng = FloatArray(lv.levers.size * 2) { if (it % 2 == 0) (if (lv.levers[it / 2].initial) 0.6f else -0.6f) else 0f }
             lastCp = sim.cpFlags
             doorPrev = FloatArray(lv.doors.size * 4) { -1f }
+            droneYaw = FloatArray(lv.drones.size) { Float.NaN }
             cam.level = lv
         }
         for (p in 0..1) animate(sim, p, dt, time)
+        // drones turn their eye on the nearest hero (eased: a hero passing underneath does not make them spin)
+        if (sim.dronesActive) for (i in lv.drones.indices) {
+            val tt = t(sim)
+            val cx = sim.droneX(i, tt); val cy = sim.droneY(i, tt); val cz = lerpSnap(sim.prevDnZ[i], sim.dnZ[i])
+            var best = -1; var bd = Float.MAX_VALUE
+            for (p in 0..1) {
+                if (sim.phase == Sim.DEAD && sim.deadWho == p) continue
+                val dx = ipx(sim, p) + Phys.PW / 2 - cx; val dy = ipy(sim, p) + Phys.PH / 2 - cy; val dz = ipz(sim, p) - cz
+                val d = dx * dx + dy * dy + dz * dz
+                if (d < bd) { bd = d; best = p }
+            }
+            if (best < 0) continue
+            val dx = ipx(sim, best) + Phys.PW / 2 - cx; val dz = ipz(sim, best) - cz
+            if (dx * dx + dz * dz < 0.04f) continue
+            val target = atan2(-dz, dx)
+            val cur = droneYaw[i]
+            droneYaw[i] = if (cur.isNaN()) target else cur + wrap(target - cur) * min(1f, dt * 5f)
+        }
         // levers swing with a little overshoot
         for (i in lv.levers.indices) {
             val tgt = if (sim.leverOn[i]) 0.6f else -0.6f
@@ -136,11 +157,11 @@ class View3D {
         while (itp.hasNext()) { val q = itp.next(); q[3] += dt; if (q[3] > 0.7f) itp.remove() }
         val itg = pings.iterator()
         while (itg.hasNext()) { val g = itg.next(); g.t += dt; if (g.t > 2.5f) itg.remove() }
-        // fire and smoke trailing from rockets (a salvo across the band)
+        // smoke trailing from rockets, where each one flies
         for (i in lv.rockets.indices) if (sim.rkLife[i] > 0) repeat(2) {
             val a = sim.rkA[i]
-            val z = Z3.ROW5[(particles.rnd() * 5f).toInt().coerceIn(0, 4)]
-            particles.add(sim.rkX[i] - cos(a) * 0.38f, sim.rkY[i] - sin(a) * 0.38f, z + (particles.rnd() - 0.5f) * 0.1f,
+            val z = sim.rkZ[i] - (sim.rkZ[i] - sim.prevRkZ[i]) * 4f
+            particles.add(sim.rkX[i] - cos(a) * 0.4f, sim.rkY[i] - sin(a) * 0.4f, z + (particles.rnd() - 0.5f) * 0.08f,
                 (particles.rnd() - 0.5f) * 0.4f, -0.3f - particles.rnd() * 0.3f, (particles.rnd() - 0.5f) * 0.3f, 1.3f, 0.11f + particles.rnd() * 0.06f, 0xAAAAB0, -0.2f, 1, 0.45f)
         }
     }
@@ -199,13 +220,19 @@ class View3D {
 
     /**
      * Simulation events: light, sparks and dust (the same recipes as the 2D renderer, in depth).
-     * What happens to a hero happens where the hero stands across the band; what happens to a
-     * machine happens all across it.
+     * What happens to a hero happens where the hero stands across the band; a shot, a hit or a
+     * blast happens at the [ez] the simulation gives; anything else spans the band.
      */
-    fun onEvent(type: Int, x: Float, y: Float, who: Int) {
+    fun onEvent(type: Int, x: Float, y: Float, who: Int, ez: Float = Float.NaN) {
         val c = when (who) { ION -> 0x7FEBFF; SPORE -> 0xD8FF7A; else -> 0xFFFFFF }
         val pt = particles
-        val hz = if (who in 0..1 && !anim[who].rx.isNaN()) anim[who].rz else Float.NaN
+        // for guns [who] is the kind of shot, not a hero
+        val machine = type == Ev.SHOOT || type == Ev.HIT || type == Ev.LAUNCH || type == Ev.BOOM || type == Ev.BEEP
+        val hz = when {
+            !ez.isNaN() -> ez
+            !machine && who in 0..1 && !anim[who].rx.isNaN() -> anim[who].rz
+            else -> Float.NaN
+        }
         val wide = hz.isNaN()
         val z = if (wide) 0f else hz
         fun burst(px: Float, py: Float, n: Int, speed: Float, l: Float, s: Float, col: Int, g: Float = 0f, k: Int = 0) {

@@ -12,20 +12,27 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Third-person chase camera of the 3D mode. It hangs behind the hero, a little to the side of
- * the back cliff so the valley opens up ahead, and swings round (over the open side, never
- * through the rock) when the hero runs the other way for good. Under low ceilings it drops
- * to look along the passage; a spring arm pulls it in front of rock that would hide the hero.
- * A drag on the free part of the screen looks around and drifts back a moment after you let
- * go. Pinch to zoom.
+ * Third-person camera of the 3D mode.
+ *
+ * [FREE] (the default) is turned only by you, like in big shooters: a drag on the free part of
+ * the screen swings it all the way round the hero and it stays where you leave it. Turned
+ * towards the back cliff it rises over the hero instead of going into the rock.
+ *
+ * [BEHIND] hangs behind the hero, a little to the side of the back cliff so the valley opens up
+ * ahead, and swings round (over the open side, never through the rock) when the hero runs the
+ * other way for good; a drag looks around and drifts back a moment after you let go.
+ *
+ * Under low ceilings it drops to look along the passage; a spring arm pulls it in front of rock
+ * that would hide the hero. Pinch to zoom.
  *
  * World space: X = map x, Y = -map y (up), Z across the band (+Z towards the open side).
  */
 class Cam3 {
     companion object {
-        /** Camera styles from the settings. */
-        const val BEHIND = 0
+        /** Camera styles from the settings: turned by you; from the side; behind the hero, turning round by itself. */
+        const val FREE = 0
         const val SIDE = 1
+        const val BEHIND = 2
         const val FOV = 0.9f
         const val NEAR = 0.1f
         const val FAR = 420f
@@ -33,7 +40,11 @@ class Cam3 {
         private const val PI_F = Math.PI.toFloat()
     }
 
-    var style = BEHIND
+    var style = FREE
+    /** How fast a drag turns the free camera (1 = normal). */
+    var sens = 1f
+    /** The free camera's angles, set by your drags. */
+    private var freeYaw = 0f; private var freePitch = 0.32f
     /** The level the spring arm and the headroom are measured against. */
     var level: Level? = null
     /** Smoothed point the camera looks at. */
@@ -91,6 +102,8 @@ class Cam3 {
             heading = if (facing < 0) -1f else 1f
             against = 0f
             pair = pairWant
+            // the free camera starts behind the hero, looking the way it faces
+            freeYaw = heading * -(PI_F / 2f + 0.32f); freePitch = 0.32f
             yaw = baseYaw(); pitch = basePitch(); dist = baseDist(spread); arm = dist
             lookAhead = 0f; pitchCap = 1f
             init = true
@@ -101,21 +114,27 @@ class Cam3 {
             if (abs(vx) > 1.2f && vx * heading < 0f) against += d else against = max(0f, against - d * 2f)
             if (against > 0.45f) { heading = -heading; against = 0f }
         }
-        val la = if (style == SIDE) 0f else heading * (abs(vx) / Phys.RUN).coerceIn(0f, 1f) * 1.2f * (if (shared) pair else 1f)
+        val la = if (style == SIDE || free) 0f else heading * (abs(vx) / Phys.RUN).coerceIn(0f, 1f) * 1.2f * (if (shared) pair else 1f)
         lookAhead += (la - lookAhead) * (1f - exp(-d * 2.5f))
         val kx = 1f - exp(-d * 10f); val ky = 1f - exp(-d * 6f); val kz = 1f - exp(-d * 8f)
         tx += (fx + lookAhead - tx) * kx
         ty += (fy - ty) * ky
         tz += (fz - tz) * kz
-        // manual look-around decays back once released
-        if (userHold > 0f) userHold -= d
-        else { val k = 1f - exp(-d * 2.2f); userYaw -= userYaw * k; userPitch -= userPitch * k }
-        // the swing between the two headings goes over the open side (through yaw 0), never through the cliff
-        yaw += (baseYaw() - yaw) * (1f - exp(-d * 3.2f))
+        if (free) {
+            // the free camera points exactly where you turned it
+            userYaw = 0f; userPitch = 0f; userHold = 0f
+            yaw = freeYaw; pitch = freePitch
+        } else {
+            // manual look-around decays back once released
+            if (userHold > 0f) userHold -= d
+            else { val k = 1f - exp(-d * 2.2f); userYaw -= userYaw * k; userPitch -= userPitch * k }
+            // the swing between the two headings goes over the open side (through yaw 0), never through the cliff
+            yaw += (baseYaw() - yaw) * (1f - exp(-d * 3.2f))
+            pitch += (basePitch() - pitch) * (1f - exp(-d * 3f))
+        }
         // stay below low ceilings: look along the passage instead of from above
         val cap = headroomPitch()
         pitchCap += (cap - pitchCap) * (1f - exp(-d * (if (cap < pitchCap) 9f else 2.5f)))
-        pitch += (basePitch() - pitch) * (1f - exp(-d * 3f))
         dist += (baseDist(spread) - dist) * (1f - exp(-d * 2.5f))
         // rock behind the hero (a wall at the start of a level, a pillar): swing round it over the open side
         var k = 0
@@ -136,6 +155,9 @@ class Cam3 {
         compute()
     }
 
+    /** The free camera is on (a shared screen always follows the pair by itself). */
+    private val free get() = style == FREE && !shared
+
     /** 0..1 with an ease, so the swing between "behind" and "side" starts and ends softly. */
     private val pairE get() = pair * pair * (3f - 2f * pair)
     private fun baseYaw(): Float = when {
@@ -147,11 +169,18 @@ class Cam3 {
     private fun basePitch() = if (shared) 0.36f - 0.06f * pairE else if (style == SIDE) 0.24f else 0.3f
     private fun baseDist(spread: Float): Float {
         val side = (9.5f + spread * 0.55f).coerceAtMost(26f)
-        return (if (shared) side + (6.4f + spread * 0.6f - side) * pairE else if (style == SIDE) 8.5f else 5.4f) / zoom
+        return (if (shared) side + (6.4f + spread * 0.6f - side) * pairE else if (style == SIDE) 8.5f else if (style == FREE) 6f else 5.4f) / zoom
     }
 
     /** Looks around: [dx], [dy] are the drag as fractions of the screen size. */
     fun drag(dx: Float, dy: Float) {
+        if (free) {
+            // a drag across the whole screen turns the camera about 200 degrees
+            freeYaw -= dx * 3.5f * sens
+            if (freeYaw > PI_F) freeYaw -= 2f * PI_F else if (freeYaw < -PI_F) freeYaw += 2f * PI_F
+            freePitch = (freePitch + dy * 2.2f * sens).coerceIn(-0.1f, 1.25f)
+            return
+        }
         userYaw = (userYaw - dx * 3.2f).coerceIn(-1.6f, 1.6f)
         userPitch = (userPitch + dy * 1.8f).coerceIn(-0.3f, 0.75f)
         userHold = 1.5f
@@ -179,7 +208,7 @@ class Cam3 {
     private fun headroomPitch(): Float {
         val lv = level ?: return 1f
         if (style == SIDE || (shared && pair < 0.5f)) return 1f
-        val cx = floor(tx).toInt(); val cxb = floor(tx - heading * dist * 0.55f).toInt()
+        val cx = floor(tx).toInt(); val cxb = floor(tx + sin(yaw) * dist * 0.55f).toInt()
         val cy0 = floor(-ty).toInt()
         var room = 9f
         for (e in 0..1) {
@@ -197,13 +226,15 @@ class Cam3 {
     }
 
     /** How long the arm may be before rock gets between the camera and the hero. */
-    private fun clearance(): Float = clearAt(yaw + avoid + userYaw, (min(pitch, pitchCap) + userPitch).coerceIn(-0.05f, 1.2f))
+    private fun clearance(): Float = clearAt(yaw + avoid + userYaw, armPitch())
+
+    /** The pitch of the arm now (under the ceiling's cap). */
+    private fun armPitch() = (min(pitch, pitchCap) + userPitch).coerceIn(-0.12f, 1.3f)
 
     /** The free length of an arm at yaw [y0] and pitch [p] (up to [dist]). */
     private fun clearAt(y0: Float, p: Float): Float {
-        val y = fixYaw(y0, p, dist)
-        val cp = cos(p)
-        val dx = sin(y) * cp; val dy = sin(p); val dz = cos(y) * cp
+        armDir(y0, p, dist, dirT)
+        val dx = dirT[0]; val dy = dirT[1]; val dz = dirT[2]
         var s = 0.3f
         while (s < dist) {
             if (blocked(tx + dx * s, ty + dy * s, tz + dz * s)) return max(0.7f, s - 0.3f)
@@ -212,9 +243,34 @@ class Cam3 {
         return dist
     }
 
+    private val dirT = FloatArray(3)
+
+    /**
+     * The unit direction from the target to the eye for yaw [y0] and pitch [p] at arm length
+     * [len]. The eye never goes behind the back cliff: the chase cameras turn off it, the free one
+     * rises over the hero instead (so it can be turned all the way round without a jump).
+     */
+    private fun armDir(y0: Float, p: Float, len: Float, out: FloatArray) {
+        val cp = cos(p)
+        if (!free) {
+            val y = fixYaw(y0, p, len)
+            out[0] = sin(y) * cp; out[1] = sin(p); out[2] = cos(y) * cp
+            return
+        }
+        var hx = sin(y0) * cp; var hz = cos(y0) * cp; var vy = sin(p)
+        val zMin = -H + 0.6f
+        if (hz < 0f && len > 1e-3f && tz + hz * len < zMin) {
+            val k = ((zMin - tz) / (hz * len)).coerceIn(0f, 1f)
+            hx *= k; hz *= k
+            val up = sqrt((1f - hx * hx - hz * hz).coerceAtLeast(0f))
+            vy = if (vy >= 0f) up else -up
+        }
+        out[0] = hx; out[1] = vy; out[2] = hz
+    }
+
     /** Turns the camera off the back cliff: its eye never goes behind z = -H. */
     private fun fixYaw(y0: Float, p: Float, len: Float): Float {
-        if (style == SIDE) return y0
+        if (style == SIDE || free) return y0
         val cp = cos(p) * len
         if (cp < 1e-3f) return y0
         val minCos = (-H + 0.6f - tz) / cp
@@ -225,19 +281,21 @@ class Cam3 {
 
     /** Builds the matrices from the current state. */
     fun compute() {
-        val p = (min(pitch, pitchCap) + userPitch).coerceIn(-0.05f, 1.2f)
+        val p = armPitch()
         val len = if (init) arm else dist
-        val y = fixYaw(yaw + avoid + userYaw, p, len)
-        val cp = cos(p)
-        ex = tx + jx + len * sin(y) * cp
-        ey = ty + jy + len * sin(p)
-        ez = tz + len * cos(y) * cp
+        armDir(yaw + avoid + userYaw, p, len, dirT)
+        ex = tx + jx + len * dirT[0]
+        ey = ty + jy + len * dirT[1]
+        ez = tz + len * dirT[2]
         M4.lookAt(view, ex, ey, ez, tx + jx, ty + jy, tz, 0f, 1f, 0f)
         M4.perspective(proj, FOV, aspect, NEAR, FAR)
         M4.mul(vp, proj, view)
-        val fx = tx - ex; val fz = tz - ez
-        val l = sqrt(fx * fx + fz * fz)
-        if (l > 1e-3f) { fwdX = fx / l; fwdZ = fz / l }
+        if (free) { fwdX = -sin(yaw); fwdZ = -cos(yaw) }
+        else {
+            val fx = tx - ex; val fz = tz - ez
+            val l = sqrt(fx * fx + fz * fz)
+            if (l > 1e-3f) { fwdX = fx / l; fwdZ = fz / l }
+        }
     }
 
     /** Projects a world point to the screen (0..1, y down). Returns false behind the camera. */

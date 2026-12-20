@@ -51,6 +51,8 @@ class Models3(gl: Gl) {
         private set
     lateinit var mine: Mesh3
         private set
+    lateinit var mineWire: Mesh3
+        private set
     lateinit var banner: Mesh3
         private set
     lateinit var faller: Mesh3
@@ -210,39 +212,45 @@ class Models3(gl: Gl) {
             b.lathe(floatArrayOf(0f, -0.26f, 0.2f, 0.02f, 0.14f, 0.12f, 0f, 0.16f), 8)
             gem = done(gl)
         }
-        // ---- a patrol: five drones flying in a line across the band, held by a rod
+        // ---- a hunter drone: an armoured ball under four guarded rotors, one red eye forward (+x)
         run {
+            b.color(0x4A4E58).mat(Lay.METAL, 0.3f, 0f, 1f)
+            b.sphere(0.24f, 16, 10)
+            // a dark belt round the middle and a sensor dome underneath
             b.color(0x202228).mat(Lay.METAL, 0.35f, 0f, 1f)
-            b.push().rotX(PIf / 2); b.cylinder(0.035f, 0.035f, Z3.ROW5[0], Z3.ROW5[4], 6, false, false); b.pop()
-            for (z in Z3.ROW5) {
-                b.push().translate(0f, 0f, z)
-                b.color(0x4A4E58).mat(Lay.METAL, 0.3f, 0f, 1f)
-                b.sphere(0.24f, 12, 8)
-                b.color(0x202228); b.push().rotX(PIf / 2); b.torus(0.25f, 0.035f, 16, 5); b.pop()
-                b.color(0xFF3040).mat(Lay.SMOOTH, 0.2f, 1f, 0f, Mode.UNLIT)
-                for (s in floatArrayOf(-1f, 1f)) { b.push().translate(s * 0.21f, 0f, 0f); b.sphere(0.065f, 8, 5); b.pop() }
+            b.torus(0.245f, 0.03f, 20, 5)
+            b.push().translate(0f, -0.2f, 0f); b.sphere(0.09f, 10, 6); b.pop()
+            for (k in 0 until 4) {
+                val a = 2 * PIf * k / 4 + PIf / 4
+                val ax = cos(a); val az = sin(a)
+                b.color(0x2A2C32).mat(Lay.METAL, 0.35f, 0f, 1f)
+                b.push().translate(ax * 0.27f, 0.12f, az * 0.27f).rotY(-a); b.box(-0.16f, -0.022f, -0.028f, 0.16f, 0.022f, 0.028f); b.pop()
+                b.push().translate(ax * 0.43f, 0.14f, az * 0.43f); b.torus(0.14f, 0.017f, 16, 4); b.pop()
+                b.push().translate(ax * 0.43f, 0.12f, az * 0.43f); b.cylinder(0.026f, 0.026f, -0.02f, 0.04f, 6); b.pop()
                 b.color(0x9AA0AA).mat(Lay.METAL, 0.2f, 0f, 1f)
-                for (k in 0 until 4) { b.push().rotZ(2 * PIf * k / 4 + PIf / 4); b.translate(0f, 0.22f, 0f); b.cone(0.045f, 0f, 0.14f, 6); b.pop() }
-                b.pop()
+                b.push().translate(ax * 0.43f, 0.15f, az * 0.43f).rotY(a * 2.3f); b.box(-0.125f, -0.005f, -0.02f, 0.125f, 0.005f, 0.02f); b.pop()
             }
+            b.color(0xFF3040).mat(Lay.SMOOTH, 0.2f, 1f, 0f, Mode.UNLIT)
+            b.push().translate(0.205f, 0.03f, 0f); b.sphere(0.07f, 10, 6); b.pop()
+            // claws hanging under it
+            b.color(0x9AA0AA).mat(Lay.METAL, 0.2f, 0f, 1f)
+            for (k in 0 until 3) { val a = 2 * PIf * k / 3; b.push().translate(cos(a) * 0.13f, -0.15f, sin(a) * 0.13f).rotZ(PIf); b.cone(0.035f, 0f, 0.17f, 6); b.pop() }
             drone = done(gl)
         }
-        // ---- a line of floor mines across the band with a tripwire
+        // ---- one floor mine (in 3D a row of them lies across the band, with one gap)
         run {
-            b.color(0x2E3036).mat(Lay.METAL, 0.45f, 0f, 0.9f)
-            b.box(-0.2f, 0f, -Z3.H + 0.25f, 0.2f, 0.03f, Z3.H - 0.25f)
-            for (z in Z3.ROW5) {
-                b.push().translate(0f, 0f, z)
-                b.color(0x3A3C42).mat(Lay.METAL, 0.4f, 0f, 0.9f)
-                b.cylinder(0.32f, 0.3f, 0f, 0.07f, 16)
-                b.color(0x55585E); b.push().translate(0f, 0.07f, 0f); b.lathe(floatArrayOf(0.2f, 0f, 0.17f, 0.08f, 0.08f, 0.14f, 0f, 0.15f), 12); b.pop()
-                b.color(0xE0B020).mat(Lay.SMOOTH, 0.5f)
-                b.push().translate(0f, 0.035f, 0f); b.torus(0.31f, 0.02f, 18, 4); b.pop()
-                b.pop()
-            }
-            b.color(0xFF3040).mat(Lay.SMOOTH, 0.3f, 0.9f, 0f, Mode.UNLIT)
-            b.box(-0.008f, 0.12f, Z3.ROW5[0], 0.008f, 0.135f, Z3.ROW5[4])
+            b.color(0x3A3C42).mat(Lay.METAL, 0.4f, 0f, 0.9f)
+            b.cylinder(0.3f, 0.28f, 0f, 0.07f, 16)
+            b.color(0x55585E); b.push().translate(0f, 0.07f, 0f); b.lathe(floatArrayOf(0.2f, 0f, 0.17f, 0.08f, 0.08f, 0.14f, 0f, 0.15f), 12); b.pop()
+            b.color(0xE0B020).mat(Lay.SMOOTH, 0.5f)
+            b.push().translate(0f, 0.035f, 0f); b.torus(0.29f, 0.02f, 18, 4); b.pop()
+            b.color(0x2A1414).mat(Lay.SMOOTH, 0.3f)
+            b.push().translate(0f, 0.215f, 0f); b.sphere(0.045f, 8, 5); b.pop()
             mine = done(gl)
+            // the wire that links neighbouring mines (unit length along +z, scaled per span)
+            b.color(0x2E3036).mat(Lay.METAL, 0.45f, 0f, 0.9f)
+            b.box(-0.014f, 0f, 0f, 0.014f, 0.025f, 1f)
+            mineWire = done(gl)
         }
         // ---- the banner of a checkpoint: cloth that ripples (uv.y = distance from the mast)
         run {
@@ -268,35 +276,39 @@ class Models3(gl: Gl) {
             }
             faller = done(gl)
         }
-        // ---- the turning drum of a sentry gun: five barrels along +x across the band
+        // ---- an aimed gun's head: it rides a rail across the band (along z) and turns about it; barrel along +x
         run {
-            val len = Z3.H - 0.35f
-            b.color(0x5A606A).mat(Lay.METAL, 0.3f, 0f, 0.95f)
-            b.push().rotX(PIf / 2); b.cylinder(0.25f, 0.25f, -len, len, 14); b.pop()
+            // the sleeve round the rail
             b.color(0x3A3E46).mat(Lay.METAL, 0.35f, 0f, 0.95f)
-            for (z in floatArrayOf(-len, len)) { b.push().translate(0f, 0f, z).rotX(PIf / 2); b.cylinder(0.29f, 0.29f, -0.08f, 0.08f, 14); b.pop() }
-            for (z in Z3.ROW5) {
-                b.color(0x26282E).mat(Lay.METAL, 0.3f, 0f, 1f)
-                b.push().translate(0f, 0f, z).rotZ(-PIf / 2); b.cylinder(0.08f, 0.07f, 0.15f, 0.62f, 10); b.pop()
-                b.color(0xFF3040).mat(Lay.SMOOTH, 0.2f, 1f, 0f, Mode.UNLIT)
-                b.push().translate(0.14f, 0.17f, z); b.sphere(0.045f, 8, 5); b.pop()
-            }
+            b.push().rotX(PIf / 2); b.cylinder(0.19f, 0.19f, -0.32f, 0.32f, 16); b.pop()
+            for (s in floatArrayOf(-1f, 1f)) { b.push().translate(0f, 0f, s * 0.3f).rotX(PIf / 2); b.cylinder(0.22f, 0.22f, -0.035f, 0.035f, 16); b.pop() }
+            // the armoured head
+            b.color(0x5A606A).mat(Lay.METAL, 0.3f, 0f, 0.95f)
+            b.sphere(0.26f, 16, 10)
+            b.color(0x2E3238).mat(Lay.METAL, 0.35f, 0f, 1f)
+            b.push().rotZ(-PIf / 2); b.torus(0.2f, 0.035f, 18, 5); b.pop()
+            // the barrel with a muzzle brake
+            b.color(0x26282E).mat(Lay.METAL, 0.3f, 0f, 1f)
+            b.push().rotZ(-PIf / 2); b.cylinder(0.085f, 0.072f, 0.16f, 0.66f, 12); b.translate(0f, 0.6f, 0f); b.cylinder(0.1f, 0.1f, 0f, 0.09f, 12); b.pop()
+            // a sensor box over the barrel with the red eye
+            b.color(0x34383F).mat(Lay.METAL, 0.35f, 0f, 0.9f)
+            b.box(0.02f, 0.16f, -0.08f, 0.24f, 0.26f, 0.08f)
+            b.color(0xFF3040).mat(Lay.SMOOTH, 0.2f, 1f, 0f, Mode.UNLIT)
+            b.push().translate(0.245f, 0.21f, 0f); b.sphere(0.04f, 8, 5); b.pop()
             sentryHead = done(gl)
         }
-        // ---- a homing salvo: five rockets side by side across the band (noses along +x)
+        // ---- a homing rocket (nose along +x)
         run {
-            for (z in Z3.ROW5) {
-                b.push().translate(0f, 0f, z)
-                b.color(0xE8E8EC).mat(Lay.METAL, 0.3f, 0f, 0.6f)
-                b.push().rotZ(-PIf / 2); b.cylinder(0.09f, 0.09f, -0.28f, 0.16f, 10)
-                b.color(0xD03030).mat(Lay.SMOOTH, 0.35f); b.translate(0f, 0.16f, 0f); b.cone(0.09f, 0f, 0.16f, 10)
-                b.pop()
-                b.color(0x404248).mat(Lay.METAL, 0.4f, 0f, 0.9f)
-                for (k in 0 until 4) { b.push().rotX(PIf / 2 * k); b.box(-0.3f, 0.06f, -0.01f, -0.16f, 0.17f, 0.01f); b.pop() }
-                b.pop()
-            }
+            b.color(0xE8E8EC).mat(Lay.METAL, 0.3f, 0f, 0.6f)
+            b.push().rotZ(-PIf / 2); b.cylinder(0.1f, 0.1f, -0.3f, 0.18f, 12)
+            b.color(0xD03030).mat(Lay.SMOOTH, 0.35f); b.translate(0f, 0.18f, 0f); b.cone(0.1f, 0f, 0.2f, 12)
+            b.pop()
+            b.color(0xD03030).mat(Lay.SMOOTH, 0.35f)
+            b.push().rotZ(-PIf / 2); b.cylinder(0.103f, 0.103f, -0.06f, 0f, 12, false, false); b.pop()
             b.color(0x404248).mat(Lay.METAL, 0.4f, 0f, 0.9f)
-            b.box(-0.22f, -0.02f, Z3.ROW5[0], -0.18f, 0.02f, Z3.ROW5[4])
+            for (k in 0 until 4) { b.push().rotX(PIf / 2 * k + PIf / 4); b.box(-0.32f, 0.07f, -0.012f, -0.16f, 0.2f, 0.012f); b.pop() }
+            b.color(0x2A2A2E).mat(Lay.METAL, 0.45f, 0f, 1f)
+            b.push().rotZ(-PIf / 2); b.cylinder(0.088f, 0.07f, -0.38f, -0.3f, 10, false, false); b.pop()
             rocket = done(gl)
         }
         // ---- three unit arms along +x across the band (scaled per hazard)
@@ -379,7 +391,7 @@ class Models3(gl: Gl) {
     }
 
     fun free(gl: Gl) {
-        for (m in listOf(saw, mace, rod, crate, heavy, leverBase, leverHandle, buttonBase, buttonCap, fanBlades, key, gem, drone, mine, banner, faller,
+        for (m in listOf(saw, mace, rod, crate, heavy, leverBase, leverHandle, buttonBase, buttonCap, fanBlades, key, gem, drone, mine, mineWire, banner, faller,
             sentryHead, rocket, arm, coil, springPad, trapSpikes, crumble, lock, emitterHead, chainLink, shieldOrb)) m.free(gl)
         for (team in chars) for (c in team) for (p in c.parts) p.free(gl)
     }

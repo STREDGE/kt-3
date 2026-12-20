@@ -3,7 +3,7 @@ package kt3
 import kotlin.math.abs
 
 /**
- * Runs one co-op game: either both players on this device (LOCAL), or networked
+ * Runs one co-op game: either solo on this device with the partner AI playing the other hero (LOCAL), or networked
  * (HOST simulates authoritatively, CLIENT predicts its own movement and
  * reconciles with host snapshots).
  */
@@ -27,9 +27,15 @@ class Session(val mode: Int, val conn: Connection?, var hostRole: Int = ION, var
     val skins = IntArray(2)
     var wins = 0
 
-    /** Which character this device controls. -1 in LOCAL mode (both). */
-    val localIdx: Int get() = when (mode) { LOCAL -> -1; HOST -> hostRole; else -> 1 - hostRole }
-    val remoteIdx: Int get() = if (localIdx < 0) -1 else 1 - localIdx
+    /** Solo: the hero the player controls; the partner AI plays the other one. */
+    var me = ION
+    /** Solo: the partner AI (made for each level). */
+    var bot: Bot? = null
+        private set
+
+    /** Which character this device controls (solo: [me]). */
+    val localIdx: Int get() = when (mode) { LOCAL -> me; HOST -> hostRole; else -> 1 - hostRole }
+    val remoteIdx: Int get() = 1 - localIdx
 
     // host side
     private val clientQueue = ArrayDeque<Long>() // (seq shl 32) | bits
@@ -80,6 +86,7 @@ class Session(val mode: Int, val conn: Connection?, var hostRole: Int = ION, var
     fun startLevel(index: Int) {
         levelIndex = index
         sim = Sim(Levels.all[index], diff, Perks().also { it.copyFrom(perks) }).also { it.authority = mode != CLIENT; it.depth = view3d }
+        bot = if (mode == LOCAL) Bot(Levels.all[index]).also { it.hero = 1 - me } else null
         clientQueue.clear(); clientBits = 0; ackSeq = 0; seq = 0; pendingSnap = null; hostBits = 0
         deaths = 0
         if (mode != CLIENT) modeLocked = true
@@ -93,7 +100,7 @@ class Session(val mode: Int, val conn: Connection?, var hostRole: Int = ION, var
     fun restartLevel() {
         when (mode) {
             CLIENT -> send(msg(Proto.RESTART))
-            else -> { sim?.reset(); if (mode == HOST) send(msg(Proto.START) { writeInt(levelIndex); writeByte(hostRole); writeByte(diff); writeByte(skins[0]); writeByte(skins[1]); (sim?.perks ?: Perks()).write(this); writeBoolean(view3d) }) }
+            else -> { sim?.reset(); bot?.reset(); if (mode == HOST) send(msg(Proto.START) { writeInt(levelIndex); writeByte(hostRole); writeByte(diff); writeByte(skins[0]); writeByte(skins[1]); (sim?.perks ?: Perks()).write(this); writeBoolean(view3d) }) }
         }
     }
 
@@ -164,8 +171,22 @@ class Session(val mode: Int, val conn: Connection?, var hostRole: Int = ION, var
         if (now - lastPingSent > 1000) { lastPingSent = now; send(msg(Proto.PING) { writeLong(now) }) }
     }
 
-    /** Advances the game one fixed step. localBits: this device's input (LOCAL: Ion's), local2: Spore's in LOCAL mode. */
-    fun tick(localBits: Int, local2: Int = 0) {
+    /**
+     * Solo: the player takes over the other hero; the partner takes the one left behind and
+     * waits there. False when there is nothing to swap.
+     */
+    fun swap(): Boolean {
+        if (mode != LOCAL) return false
+        val s = sim ?: return false
+        me = 1 - me
+        bot?.takeOver(s, 1 - me)
+        return true
+    }
+
+    private val inp2 = IntArray(2)
+
+    /** Advances the game one fixed step. [localBits]: this device's input (solo: the player's hero; the partner AI drives the other). */
+    fun tick(localBits: Int) {
         val s = sim ?: return
         s.capturePrev()
         events.clear()
@@ -173,7 +194,10 @@ class Session(val mode: Int, val conn: Connection?, var hostRole: Int = ION, var
         when (mode) {
             LOCAL -> {
                 val before = s.phase
-                s.step(localBits, local2)
+                val inp = inp2
+                inp[me] = localBits
+                inp[1 - me] = bot?.input(s, localBits) ?: 0
+                s.step(inp[0], inp[1])
                 events.addAll(s.events)
                 if (before == Sim.PLAY && s.phase == Sim.DEAD) deaths++
             }

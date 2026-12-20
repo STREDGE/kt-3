@@ -3,6 +3,7 @@ package kt3
 import java.awt.image.BufferedImage
 import java.io.File
 import javax.imageio.ImageIO
+import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -30,7 +31,7 @@ class ControlsTest {
         assertTrue(layout.contains("N0k2="), "jump button override saved")
         ImageIO.write(img, "png", File(out, "ui_controls.png"))
 
-        // joystick style in a local game: drag left on the left half -> Ion walks left
+        // joystick style in a solo game: drag left on the left half -> Ion walks left (Spore is the partner AI)
         app.ctlStyle = 1
         val f = App::class.java.getDeclaredMethod("startLocal"); f.isAccessible = true; f.invoke(app)
         val b = App::class.java.getDeclaredMethod("beginLevel", Int::class.java); b.isAccessible = true; b.invoke(app, 0)
@@ -54,6 +55,15 @@ class ControlsTest {
         println("joystick moved Ion from $x0 to $x1, then right to $x2")
         assertTrue(x2 > x1 + 0.5f, "reversing direction works")
         assertTrue(x1 < x0 - 0.3f, "Ion walked left with the joystick")
-        assertEquals(0, sess.sim!!.pvx[SPORE].toInt(), "Spore untouched")
+        assertEquals(SPORE, sess.bot?.hero, "the partner AI plays Spore")
+        // the right half is no second joystick any more: a finger there does not move Ion
+        val x3 = sess.sim!!.px[ION]
+        app.touchDown(3, W * 0.8f, H * 0.7f)
+        app.touchMove(3, W * 0.8f - 200f, H * 0.7f)
+        repeat(30) { frame(app, img) }
+        app.touchUp(3, W * 0.8f - 200f, H * 0.7f)
+        val x4 = sess.sim!!.px[ION]
+        println("a drag on the right half moved Ion from $x3 to $x4")
+        assertTrue(abs(x4 - x3) < 0.2f, "no stick on the right half")
     }
 }

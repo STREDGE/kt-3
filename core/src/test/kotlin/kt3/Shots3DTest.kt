@@ -18,7 +18,7 @@ class Shots3DTest {
         for (k in 0 until ticks) {
             sim.capturePrev()
             sim.step(in0(k), in1(k))
-            for (e in sim.events) view.onEvent(e[0].toInt(), e[1], e[2], e[3].toInt())
+            for (e in sim.events) view.onEvent(e[0].toInt(), e[1], e[2], e[3].toInt(), e.getOrElse(4) { Float.NaN })
             time += 1 / 60f
             view.alpha = 1f
             view.update(sim, 1 / 60f, time, local)

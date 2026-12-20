@@ -270,6 +270,7 @@ class Render3D(private val gl: Gl) {
     private val mA = FloatArray(16); private val mB = FloatArray(16); private val mC = FloatArray(16)
     private val tmp4 = FloatArray(4)
     private val boltTmp = FloatArray(64)
+    private val mineZ = FloatArray(16)
     private var depthPass = false
 
     // the lights of this frame
@@ -550,7 +551,7 @@ class Render3D(private val gl: Gl) {
         val t = view.t(sim)
         for (o in lv.firebars) { val a0 = sim.spinAngle(o, t); for (arm in 0 until min(o.need, 2)) { val a = a0 + arm * 6.2831855f / o.need; val rr = o.range * 0.6f; cand(o.x + cos(a) * rr, -(o.y + sin(a) * rr), 0f, 0xFF7A20, 2.4f, 5f, 2f) } }
         lv.lasers.forEachIndexed { i, o -> val len = sim.laserLen[i]; if (len > 0f) { val ddx = when (o.dir) { 0 -> 1f; 2 -> -1f; else -> 0f }; val ddy = when (o.dir) { 1 -> 1f; 3 -> -1f; else -> 0f }; val m = 0.5f + len / 2; cand(o.x + 0.5f + ddx * m, -(o.y + 0.5f + ddy * m), 0f, 0xFF3B5C, 1.4f, 3.5f + len * 0.3f) } }
-        for (i in lv.rockets.indices) if (sim.rkLife[i] > 0) cand(sim.rkX[i], -sim.rkY[i], 0f, 0xFFA050, 2f, 4.5f, 2f)
+        for (i in lv.rockets.indices) if (sim.rkLife[i] > 0) cand(sim.rkX[i], -sim.rkY[i], sim.rkZ[i], 0xFFA050, 2f, 4.5f, 2f)
         for (i in lv.mines.indices) if (sim.mineT[i] > 0) cand(lv.mines[i].x + 0.5f, -(lv.mines[i].y + 0.7f), 0f, 0xFF3030, 1.4f, 3.5f)
         lv.gems.forEachIndexed { i, o -> if ((sim.gems shr i) and 1L == 0L) cand(o.x + 0.5f, -(o.y + 0.5f), Band.gemZ(o.x, o.y), if (o.element == ION) 0x3FA8FF else 0x2FD26A, 0.9f, 2.4f, 0.8f) }
         // the level's own lamps
@@ -705,26 +706,40 @@ class Render3D(private val gl: Gl) {
                 at(md.saw, o.x + cos(a) * o.range, -(o.y + sin(a) * o.range), 0f, rz = -time * 20f - arm, sx = 1.2f, sy = 1.2f, sz = 1f)
             }
         }
+        // aimed guns ride their rails across the band; the head is kept upright whichever way it aims
         lv.sentries.forEachIndexed { i, o ->
-            if (!vis(o.x + 0.5f, -(o.y + 0.5f), 1f)) return@forEachIndexed
+            val z = view.lerpSnap(sim.prevSentZ[i], sim.sentZ[i])
+            if (!visAt(o.x + 0.5f, -(o.y + 0.5f), z, 1f)) return@forEachIndexed
             val kick = if (sim.sentT[i] < 8) (1f - sim.sentT[i] / 8f) * 0.12f else 0f
             val a = lerpAng(sim.prevSentA[i], sim.sentA[i], view.alpha)
-            at(md.sentryHead, o.x + 0.5f - cos(a) * kick, -(o.y + 0.5f) + sin(a) * kick, 0f, rz = -a)
+            val x = o.x + 0.5f - cos(a) * kick; val y = -(o.y + 0.5f) + sin(a) * kick
+            if (cos(a) >= 0f) at(md.sentryHead, x, y, z, rz = -a) else at(md.sentryHead, x, y, z, ry = PI.toFloat(), rz = a - PI.toFloat())
         }
-        for (i in lv.rockets.indices) if (sim.rkLife[i] > 0) {
-            val x = view.lerpSnap(sim.prevRkX[i], sim.rkX[i]); val y = view.lerpSnap(sim.prevRkY[i], sim.rkY[i])
-            at(md.rocket, x, -y, 0f, rz = -lerpAng(sim.prevRkA[i], sim.rkA[i], view.alpha))
+        // rockets fly in depth: the nose follows where they go, across the band too
+        lv.rockets.forEachIndexed { i, o ->
+            if (sim.rkLife[i] <= 0) return@forEachIndexed
+            val x = view.lerpSnap(sim.prevRkX[i], sim.rkX[i]); val y = view.lerpSnap(sim.prevRkY[i], sim.rkY[i]); val z = view.lerpSnap(sim.prevRkZ[i], sim.rkZ[i])
+            val a = lerpAng(sim.prevRkA[i], sim.rkA[i], view.alpha)
+            val spd = o.speed * (0.5f + 0.5f * sim.calm) / 60f
+            val dz = (sim.rkZ[i] - sim.prevRkZ[i]).coerceIn(-spd, spd)
+            val dx = cos(a) * spd; val dy = -sin(a) * spd
+            at(md.rocket, x, -y, z, ry = atan2(-dz, dx), rz = atan2(dy, sqrt(dx * dx + dz * dz)))
         }
         lv.spinLasers.forEach { o ->
             if (!vis(o.x, -o.y, 1f)) return@forEach
             val a0 = sim.spinAngle(o, t)
             for (bm in 0 until o.need) at(md.emitterHead, o.x, -o.y, 0f, rz = -(a0 + bm * 6.2831855f / o.need))
         }
+        // drones hunt across the band: each turns its eye on the nearest hero and banks as it slides
         if (sim.dronesActive) lv.drones.forEachIndexed { i, _ ->
             val cx = sim.droneX(i, t); val cy = sim.droneY(i, t)
-            if (!vis(cx, -cy, 0.8f)) return@forEachIndexed
+            val z = view.lerpSnap(sim.prevDnZ[i], sim.dnZ[i])
+            if (!visAt(cx, -cy, z, 0.8f)) return@forEachIndexed
             val bob = sin(time * 3.1f + i) * 0.05f
-            at(md.drone, cx, -cy + bob, 0f, rz = sin(time * 0.9f + i * 2f) * 0.12f)
+            val yaw = view.droneYaw.getOrElse(i) { 0f }.let { if (it.isNaN()) 0f else it }
+            // lean into the slide (worked out in the drone's own frame, as the yaw is applied last)
+            val lean = ((sim.dnZ[i] - sim.prevDnZ[i]) * 60f / 3.4f).coerceIn(-1f, 1f) * 0.35f
+            at(md.drone, cx, -cy + bob, z, ry = yaw, rx = lean * cos(yaw), rz = lean * sin(yaw) + sin(time * 0.9f + i * 2f) * 0.08f)
         }
         if (shadowOnly) return
         // mechanisms on the floor
@@ -768,10 +783,20 @@ class Render3D(private val gl: Gl) {
             if (!vis(cx + 0.5f, -(cy + 0.5f), 1f)) continue
             at(md.trapSpikes, cx + 0.5f, -(cy + 1f) + 0.075f - 0.72f * (1f - out), 0f)
         }
+        // a row of mines across the band, wired together on each side of the one gap
         lv.mines.forEachIndexed { i, m ->
             if (sim.mineT[i] < 0) return@forEachIndexed
             if (!vis(m.x + 0.5f, -(m.y + 1f), 1f)) return@forEachIndexed
-            at(md.mine, m.x + 0.5f, -(m.y + 1f), 0f)
+            val n = sim.mineZs(i, mineZ)
+            val g = sim.mineGapZ(i)
+            for (k in 0 until n) {
+                at(md.mine, m.x + 0.5f, -(m.y + 1f), mineZ[k], ry = k * 1.3f)
+                // a wire to the next one out (the list runs outwards from the gap on each side)
+                if (k + 1 < n && (mineZ[k] - g) * (mineZ[k + 1] - g) > 0f) {
+                    val z0 = min(mineZ[k], mineZ[k + 1]) + 0.29f; val z1 = max(mineZ[k], mineZ[k + 1]) - 0.29f
+                    if (z1 > z0) at(md.mineWire, m.x + 0.5f, -(m.y + 1f), z0, sz = z1 - z0)
+                }
+            }
         }
         lv.keys.forEachIndexed { i, o ->
             val stt = sim.keyState[i]
@@ -1151,42 +1176,48 @@ class Render3D(private val gl: Gl) {
                 if (age < 4f) gb.blob(sim.stX[s] + ax * 0.15f, -(sim.stY[s] + ay * 0.15f), z, 0.55f * (1f - age / 4f), 0xFFE6B4, 0.9f, Gl3Fx.BLOB)
             }
         }
+        // aimed guns: the eye, and the laser sight at the rail's z (it passes you by until the gun has lined up)
         lv.sentries.forEachIndexed { i, o ->
             val cx = o.x + 0.5f; val cy = o.y + 0.5f; val a = lerpAng(sim.prevSentA[i], sim.sentA[i], view.alpha)
-            if (!vis(cx, -cy, 1.5f) && !sim.sentSee[i]) return@forEachIndexed
+            val z = view.lerpSnap(sim.prevSentZ[i], sim.sentZ[i])
+            if (!visAt(cx, -cy, z, 1.5f) && !sim.sentSee[i]) return@forEachIndexed
             val ax = cos(a); val ay = sin(a)
+            val up = if (ax >= 0f) 1f else -1f // the head is drawn upright either way
             val eye = if (sim.sentSee[i]) 0.4f + 0.6f * (sim.sentT[i] / (o.time * 60f)).coerceIn(0f, 1f) else 0.15f
-            for (z in Z3.ROW5) gb.blob(cx + ax * 0.14f - ay * 0.17f, -(cy + ay * 0.14f + ax * 0.17f), z, 0.1f + 0.08f * eye, 0xFF3030, eye, Gl3Fx.BLOB)
+            gb.blob(cx + ax * 0.25f + up * 0.21f * ay, -(cy + ay * 0.25f - up * 0.21f * ax), z, 0.1f + 0.08f * eye, 0xFF3030, eye, Gl3Fx.BLOB)
             if (!sim.sentSee[i]) return@forEachIndexed
             val len = sim.rayLen(cx + ax * 0.7f, cy + ay * 0.7f, ax, ay, 25f)
             val k = (sim.sentT[i] / (o.time * 60f)).coerceIn(0f, 1f)
             val al = (0.2f + 0.6f * k * k) * (if (k > 0.85f) 0.6f + 0.4f * sin(time * 40f) else 1f)
-            val x0 = cx + ax * 0.62f; val y0 = cy + ay * 0.62f; val x1 = cx + ax * (0.7f + len); val y1 = cy + ay * (0.7f + len)
-            gb.sheet(x0, -y0, x1, -y1, -H + 0.4f, H - 0.4f, 0xFF3B5C, al * 0.12f, Gl3Fx.SHEET, 0.6f)
-            for (z in Z3.ROW5) {
-                gb.beam(x0, -y0, z, x1, -y1, z, 0.04f, 0xFF3B5C, al * 0.8f, Gl3Fx.HARD_BEAM)
-                gb.blob(x1, -y1, z, 0.1f, 0xFFFFFF, al, Gl3Fx.SPARK)
-            }
+            val x0 = cx + ax * 0.72f; val y0 = cy + ay * 0.72f; val x1 = cx + ax * (0.7f + len); val y1 = cy + ay * (0.7f + len)
+            gb.beam(x0, -y0, z, x1, -y1, z, 0.13f, 0xFF3B5C, al * 0.22f, Gl3Fx.BEAM)
+            gb.beam(x0, -y0, z, x1, -y1, z, 0.035f, 0xFF3B5C, al * 0.9f, Gl3Fx.HARD_BEAM)
+            gb.blob(x1, -y1, z, 0.12f, 0xFFFFFF, al, Gl3Fx.SPARK)
+            gb.blob(x1, -y1, z, 0.35f, 0xFF3B5C, al * 0.4f, Gl3Fx.BLOB)
         }
+        // their bullets: hot slugs with a streak, at the z they were fired from
         for (k in sim.sbLife.indices) {
             if (sim.sbLife[k] <= 0) continue
-            val x = sim.sbX[k] + sim.sbVX[k] * (view.alpha - 1f); val y = sim.sbY[k] + sim.sbVY[k] * (view.alpha - 1f)
+            val x = sim.sbX[k] + sim.sbVX[k] * (view.alpha - 1f); val y = sim.sbY[k] + sim.sbVY[k] * (view.alpha - 1f); val z = sim.sbZ[k]
             val tx0 = x - sim.sbVX[k] * 5f; val ty0 = y - sim.sbVY[k] * 5f
-            gb.sheet(x, -y, tx0, -ty0, -H + 0.4f, H - 0.4f, 0xFFE6AA, 0.3f, Gl3Fx.SHEET)
-            for (z in Z3.ROW5) gb.blob(x, -y, z, 0.13f, 0xFFFFFF, 1f, Gl3Fx.SPARK)
+            gb.beam(x, -y, z, tx0, -ty0, z, 0.12f, 0xFFE6AA, 0.65f, Gl3Fx.BEAM)
+            gb.blob(x, -y, z, 0.26f, 0xFFB050, 0.4f, Gl3Fx.BLOB)
+            gb.blob(x, -y, z, 0.13f, 0xFFFFFF, 1f, Gl3Fx.SPARK)
         }
-        for (i in lv.rockets.indices) {
-            if (sim.rkLife[i] <= 0) continue
+        // rocket flames, along each rocket's own heading in depth
+        lv.rockets.forEachIndexed { i, o ->
+            if (sim.rkLife[i] <= 0) return@forEachIndexed
             val a = lerpAng(sim.prevRkA[i], sim.rkA[i], view.alpha)
-            val rx = view.lerpSnap(sim.prevRkX[i], sim.rkX[i]); val ry = view.lerpSnap(sim.prevRkY[i], sim.rkY[i])
-            val x = rx - cos(a) * 0.36f; val y = ry - sin(a) * 0.36f
+            val rx = view.lerpSnap(sim.prevRkX[i], sim.rkX[i]); val ry = view.lerpSnap(sim.prevRkY[i], sim.rkY[i]); val rz = view.lerpSnap(sim.prevRkZ[i], sim.rkZ[i])
+            val spd = o.speed * (0.5f + 0.5f * sim.calm) / 60f
+            val vx = cos(a) * spd; val vy = sin(a) * spd; val vz = (sim.rkZ[i] - sim.prevRkZ[i]).coerceIn(-spd, spd)
+            val vl = sqrt(vx * vx + vy * vy + vz * vz).coerceAtLeast(1e-5f)
+            val ux = vx / vl; val uy = vy / vl; val uz = vz / vl
+            val x = rx - ux * 0.38f; val y = ry - uy * 0.38f; val z = rz - uz * 0.38f
             val f = 0.8f + 0.2f * sin(time * 50f + i)
-            val ex = x - cos(a) * 0.5f * f; val ey = y - sin(a) * 0.5f * f
-            for (z in Z3.ROW5) {
-                gb.beam(x, -y, z, ex, -ey, z, 0.22f * f, 0xFF8C32, 0.7f, Gl3Fx.BEAM)
-                gb.blob(x, -y, z, 0.32f, 0xFFA03C, 0.45f, Gl3Fx.BLOB)
-                gb.blob(x, -y, z, 0.1f, 0xFFF8E0, 1f, Gl3Fx.SPARK)
-            }
+            gb.beam(x, -y, z, x - ux * 0.55f * f, -(y - uy * 0.55f * f), z - uz * 0.55f * f, 0.22f * f, 0xFF8C32, 0.75f, Gl3Fx.BEAM)
+            gb.blob(x, -y, z, 0.34f, 0xFFA03C, 0.5f, Gl3Fx.BLOB)
+            gb.blob(x, -y, z, 0.1f, 0xFFF8E0, 1f, Gl3Fx.SPARK)
         }
         // fire chains: rows of fire across the band
         for (o in lv.firebars) {
@@ -1209,31 +1240,32 @@ class Render3D(private val gl: Gl) {
             }
         }
         // mines: blinking lamps, the blast radius when armed
+        // mines: a blinking lamp on each, a pale lane through the gap, the blast's reach once lit
         lv.mines.forEachIndexed { i, m ->
             val tt = sim.mineT[i]
             val cx = m.x + 0.5f; val by = -(m.y + 1f)
             if (!vis(cx, by, 1.5f)) return@forEachIndexed
-            if (tt < 0) { gb.flat(cx, by + 0.01f, 0f, 0.6f, H - 0.3f, 0x000000, 0.6f, Gl3Fx.SHEET, 0f); return@forEachIndexed }
+            val n = sim.mineZs(i, mineZ)
+            if (tt < 0) { for (k in 0 until n) gb.flat(cx, by + 0.01f, mineZ[k], 0.5f, 0.5f, 0x000000, 0.7f, Gl3Fx.BLOB, 0f); return@forEachIndexed }
             val armed = tt > 0
-            val lamp = if (armed) ((tt / 4) % 2 == 0) else (time * 1.5f + i) % 1f < 0.2f
-            for (z in Z3.ROW5) {
-                gb.blob(cx, by + 0.24f, z, if (lamp) 0.18f else 0.06f, 0xFF3030, if (lamp) 1f else 0.4f, Gl3Fx.SPARK)
-                if (lamp) gb.blob(cx, by + 0.3f, z, 0.5f, 0xFF2828, 0.4f, Gl3Fx.BLOB)
+            for (k in 0 until n) {
+                val lamp = if (armed) ((tt / 4 + k) % 2 == 0) else (time * 1.5f + i + k * 0.13f) % 1f < 0.2f
+                gb.blob(cx, by + 0.23f, mineZ[k], if (lamp) 0.16f else 0.05f, 0xFF3030, if (lamp) 1f else 0.4f, Gl3Fx.SPARK)
+                if (lamp) gb.blob(cx, by + 0.3f, mineZ[k], 0.45f, 0xFF2828, 0.35f, Gl3Fx.BLOB)
             }
             if (armed) {
                 val k = 1f - tt / Diff.mineFuse(sim.diff).toFloat()
                 val r0 = Diff.mineRadius(sim.diff)
                 gb.flat(cx, by + 0.03f, 0f, r0, H - 0.1f, 0xFF3C28, 0.15f + 0.3f * k, Gl3Fx.SHEET, 0.6f)
-            }
+            } else gb.flat(cx, by + 0.012f, sim.mineGapZ(i), 0.42f, Sim.MINE_GAP - Sim.MINE_TRIG, 0x9AF8C0, 0.1f + 0.04f * sin(time * 2f + i), Gl3Fx.SHEET, 0.5f)
         }
-        // drones: red halos and burning thrusters
+        // drones: a red halo and a burning thruster under each
         if (sim.dronesActive) lv.drones.forEachIndexed { i, _ ->
             val cx = sim.droneX(i, t); val cy = -sim.droneY(i, t) + sin(time * 3.1f + i) * 0.05f
-            if (!vis(cx, cy, 1f)) return@forEachIndexed
-            for (z in Z3.ROW5) {
-                gb.blob(cx, cy, z, 0.75f, 0xFF3C3C, 0.25f, Gl3Fx.BLOB)
-                gb.beam(cx, cy - 0.2f, z, cx, cy - 0.5f - 0.06f * sin(time * 40f + z), z, 0.14f, 0xFFAA5A, 0.7f, Gl3Fx.BEAM)
-            }
+            val z = view.lerpSnap(sim.prevDnZ[i], sim.dnZ[i])
+            if (!visAt(cx, cy, z, 1f)) return@forEachIndexed
+            gb.blob(cx, cy, z, 0.75f, 0xFF3C3C, 0.25f, Gl3Fx.BLOB)
+            gb.beam(cx, cy - 0.24f, z, cx, cy - 0.55f - 0.06f * sin(time * 40f + i), z, 0.14f, 0xFFAA5A, 0.7f, Gl3Fx.BEAM)
         }
         // shields and the light of (re)appearing
         for (p in 0..1) {

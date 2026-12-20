@@ -72,6 +72,8 @@ object Band {
     /** Where a gem floats across the band (the same on every device). */
     fun gemZ(x: Float, y: Float): Float = (((hash(x.toInt(), y.toInt()) ushr 3) and 1023) / 1023f * 2f - 1f) * 2.3f
     fun keyZ(x: Float, y: Float): Float = (((hash(y.toInt() + 17, x.toInt()) ushr 3) and 1023) / 1023f * 2f - 1f) * 1.2f
+    /** The middle of the one gap in a row of mines across the band. */
+    fun mineGap(x: Float, y: Float): Float = (((hash(x.toInt() * 3 + 5, y.toInt() + 41) ushr 3) and 1023) / 1023f * 2f - 1f) * 2f
 }
 
 object Phys {
@@ -154,6 +156,8 @@ object Diff {
     fun mineFuse(d: Int) = when (d) { NORMAL -> 60; HARD -> 27; else -> 18 }
     fun mineRadius(d: Int) = when (d) { NORMAL -> 1.2f; HARD -> 1.5f; else -> 1.7f }
     fun droneSpeed(d: Int) = when (d) { NORMAL -> 0f; HARD -> 1.3f; else -> 1.7f }
+    /** 3D: how fast a drone slides across the band after a hero (tiles/s; a running hero makes 6.2). */
+    fun droneHunt(d: Int) = when (d) { NORMAL -> 0f; HARD -> 2.6f; else -> 3.4f }
     /** Seconds allowed per level, or 0 for no limit (currently always 0). */
     fun timeLimit(d: Int, par: Int) = 0 // no time limit on any difficulty
 }
@@ -261,10 +265,11 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
     val prevFallY = FloatArray(level.fallers.size)
     val prevRkX = FloatArray(level.rockets.size); val prevRkY = FloatArray(level.rockets.size); val prevRkA = FloatArray(level.rockets.size)
     val prevSentA = FloatArray(level.sentries.size)
+    val prevDnZ = FloatArray(level.drones.size); val prevSentZ = FloatArray(level.sentries.size); val prevRkZ = FloatArray(level.rockets.size)
     fun capturePrev() {
         px.copyInto(prevPx); py.copyInto(prevPy); bx.copyInto(prevBx); by.copyInto(prevBy); platT.copyInto(prevPlatT); pz.copyInto(prevPz)
         doorOpen.copyInto(prevDoorOpen); fallY.copyInto(prevFallY); rkX.copyInto(prevRkX); rkY.copyInto(prevRkY); rkA.copyInto(prevRkA)
-        sentA.copyInto(prevSentA)
+        sentA.copyInto(prevSentA); dnZ.copyInto(prevDnZ); sentZ.copyInto(prevSentZ); rkZ.copyInto(prevRkZ)
     }
     val mineT = IntArray(level.mines.size) // 0 idle, >0 fuse ticks left, -1 exploded
     /** Checkpoint flags touched so far (bit per flag). */
@@ -289,6 +294,16 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
     /** Homing rockets: one per launcher (life 0 = none in the air), cooldown before the next. */
     val rkX = FloatArray(level.rockets.size); val rkY = FloatArray(level.rockets.size); val rkA = FloatArray(level.rockets.size)
     val rkLife = IntArray(level.rockets.size); val rkCool = IntArray(level.rockets.size)
+    /*
+     * 3D only (all stay 0 in 2D): the machines that hunt work across the band too.
+     * A drone slides after the nearest hero's z, slower than a hero can run; an aimed gun rides a
+     * rail across the band and only fires once lined up, its bullets keep the z they left at;
+     * a rocket leaves from the hatch nearest its target and steers across the band as well.
+     */
+    val dnZ = FloatArray(level.drones.size)
+    val sentZ = FloatArray(level.sentries.size)
+    val sbZ = FloatArray(level.sentries.size * SB)
+    val rkZ = FloatArray(level.rockets.size)
 
     // ------------------------------------------------------------ checkpoints
     /** The flag the last checkpoint was taken at (-1: none). */
@@ -329,6 +344,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         perks.shield.copyInto(shieldLeft); invuln.fill(0); shieldOn.fill(0); pShieldPrev.fill(false)
         level.sentries.forEachIndexed { i, o -> sentA[i] = dirAngle(o.dir); sentT[i] = -(o.phase * o.time * 60f).toInt(); sentSee[i] = false }
         sbLife.fill(0); rkLife.fill(0); rkCool.fill(60)
+        dnZ.fill(0f); sentZ.fill(0f); sbZ.fill(0f); rkZ.fill(0f)
         events.clear()
     }
 
@@ -362,6 +378,10 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         for (k in sentA.indices) { o.writeFloat(sentA[k]); o.writeShort(sentT[k]); o.writeBoolean(sentSee[k]) }
         for (k in sbLife.indices) { o.writeFloat(sbX[k]); o.writeFloat(sbY[k]); o.writeFloat(sbVX[k]); o.writeFloat(sbVY[k]); o.writeShort(sbLife[k]) }
         for (k in rkLife.indices) { o.writeFloat(rkX[k]); o.writeFloat(rkY[k]); o.writeFloat(rkA[k]); o.writeShort(rkLife[k]); o.writeShort(rkCool[k]) }
+        for (v in dnZ) o.writeFloat(v)
+        for (v in sentZ) o.writeFloat(v)
+        for (v in sbZ) o.writeFloat(v)
+        for (v in rkZ) o.writeFloat(v)
         o.flush()
         return bo.toByteArray()
     }
@@ -394,6 +414,10 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         for (k in sentA.indices) { sentA[k] = i.readFloat(); sentT[k] = i.readShort().toInt(); sentSee[k] = i.readBoolean() }
         for (k in sbLife.indices) { sbX[k] = i.readFloat(); sbY[k] = i.readFloat(); sbVX[k] = i.readFloat(); sbVY[k] = i.readFloat(); sbLife[k] = i.readShort().toInt() }
         for (k in rkLife.indices) { rkX[k] = i.readFloat(); rkY[k] = i.readFloat(); rkA[k] = i.readFloat(); rkLife[k] = i.readShort().toInt(); rkCool[k] = i.readShort().toInt() }
+        for (k in dnZ.indices) dnZ[k] = i.readFloat()
+        for (k in sentZ.indices) sentZ[k] = i.readFloat()
+        for (k in sbZ.indices) sbZ[k] = i.readFloat()
+        for (k in rkZ.indices) rkZ[k] = i.readFloat()
     }
 
     // ------------------------------------------------------------ geometry helpers
@@ -603,6 +627,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         updateLasers()
         updateTraps()
         updateGuns()
+        updateDrones()
         hazards()
         checkExit()
         checkpoints()
@@ -831,9 +856,10 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         return null
     }
 
-    private fun emit(type: Int, x: Float, y: Float, who: Int = -1) {
+    /** [z]: where across the band it happened (3D), NaN when it spans the band or belongs to a hero. */
+    private fun emit(type: Int, x: Float, y: Float, who: Int = -1, z: Float = Float.NaN) {
         if (!authority && Ev.authoritative(type)) return
-        events.add(floatArrayOf(type.toFloat(), x, y, who.toFloat()))
+        events.add(floatArrayOf(type.toFloat(), x, y, who.toFloat(), z))
     }
 
     private fun signals() {
@@ -1249,7 +1275,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
             val t = mineT[i]
             if (t == 0) {
                 var hit = false
-                for (p in 0..1) if (playerAlive(p) && overlap(px[p], py[p], Phys.PW, Phys.PH, m.x + 0.2f, m.y + 0.72f, 0.6f, 0.28f)) hit = true
+                for (p in 0..1) if (playerAlive(p) && overlap(px[p], py[p], Phys.PW, Phys.PH, m.x + 0.2f, m.y + 0.72f, 0.6f, 0.28f) && onMineRow(i, pz[p])) hit = true
                 for (b in 0 until nb) if (overlap(bx[b], by[b], level.boxes[b].w, level.boxes[b].h, m.x + 0.2f, m.y + 0.72f, 0.6f, 0.28f)) hit = true
                 if (hit) { mineT[i] = Diff.mineFuse(diff); emit(Ev.BEEP, m.x + 0.5f, m.y + 0.85f) }
             } else if (t > 0) {
@@ -1360,12 +1386,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
                 }
             }
             if (py[p] > level.rows + 1) kill(p, Cause.VOID)
-            if (dronesActive) for (i in level.drones.indices) {
-                val cx = droneX(i); val cy = droneY(i)
-                val r = DRONE_R
-                val nx = cx.coerceIn(x + 0.06f, x + Phys.PW - 0.06f); val ny = cy.coerceIn(y + 0.06f, y + Phys.PH - 0.02f)
-                if ((cx - nx) * (cx - nx) + (cy - ny) * (cy - ny) < r * r) kill(p, Cause.DRONE)
-            }
+            if (dronesActive) for (i in level.drones.indices) if (sphereHits(p, droneX(i), droneY(i), dnZ[i], DRONE_R)) kill(p, Cause.DRONE)
         }
         if (phase == PLAY && timeLimitTicks > 0 && tick > timeLimitTicks) kill(-1, Cause.TIME)
         if (phase == PLAY) trapHazards()
@@ -1406,6 +1427,52 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         val nx = cx.coerceIn(x + 0.06f, x + Phys.PW - 0.06f); val ny = cy.coerceIn(y + 0.06f, y + Phys.PH - 0.02f)
         return (cx - nx) * (cx - nx) + (cy - ny) * (cy - ny) < r * r
     }
+
+    /** [circleHits] for a ball at [cz] across the band (3D); in 2D the band is a single line and z is ignored. */
+    private fun sphereHits(p: Int, cx: Float, cy: Float, cz: Float, r: Float): Boolean {
+        if (!depth) return circleHits(p, cx, cy, r)
+        val dz = abs(pz[p] - cz) - BODY_Z
+        if (dz <= 0f) return circleHits(p, cx, cy, r)
+        if (dz >= r) return false
+        return circleHits(p, cx, cy, sqrt(r * r - dz * dz))
+    }
+
+    /** 3D: every drone slides across the band after the nearest hero, slower than a hero can run. */
+    private fun updateDrones() {
+        if (!depth || !dronesActive) return
+        val sp = Diff.droneHunt(diff) / 60f
+        for (i in level.drones.indices) {
+            val cx = droneX(i); val cy = droneY(i)
+            var best = -1; var bd = HUNT_R * HUNT_R
+            for (p in 0..1) {
+                if (!playerAlive(p)) continue
+                val dx = px[p] + Phys.PW / 2 - cx; val dy = py[p] + Phys.PH / 2 - cy; val dz = pz[p] - dnZ[i]
+                val d2 = dx * dx + dy * dy + dz * dz
+                if (d2 < bd) { bd = d2; best = p }
+            }
+            // nobody near: back to the middle of its beat, unhurried
+            val tz = if (best >= 0) pz[best] else 0f
+            val k = if (best >= 0) sp else sp * 0.4f
+            dnZ[i] += (tz - dnZ[i]).coerceIn(-k, k)
+        }
+    }
+
+    /** 3D: a mine is a row of them across the band with one gap to slip through; the gap's middle (the same on every device). */
+    fun mineGapZ(i: Int): Float = level.mines[i].let { Band.mineGap(it.x, it.y) }
+    /** 3D: where the mines of row [i] lie across the band (written to [out]); returns the count. */
+    fun mineZs(i: Int, out: FloatArray): Int {
+        val g = mineGapZ(i); var n = 0
+        for (s in 0..1) {
+            val dir = if (s == 0) -1f else 1f
+            var d = MINE_GAP
+            while (n < out.size) { val z = g + dir * d; if (abs(z) > Band.HALF - 0.35f) break; out[n++] = z; d += MINE_STEP }
+        }
+        return n
+    }
+    /** Whether a hero at [z] steps on row [i] (anywhere but the gap; in 2D always). */
+    private fun onMineRow(i: Int, z: Float): Boolean = !depth || abs(z - mineGapZ(i)) > MINE_GAP - MINE_TRIG
+    /** 3D: the hatch of a launcher a rocket leaves from, nearest to [z]. */
+    fun hatchZ(z: Float): Float = (kotlin.math.round(z / HATCH) * HATCH).coerceIn(-2f * HATCH, 2f * HATCH)
 
     private fun updateTraps() {
         // floor grates: triggered by anyone stepping in, then spikes shoot up
@@ -1563,12 +1630,20 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
                 val ta = atan2(py[p] + Phys.PH / 2 - cy, px[p] + Phys.PW / 2 - cx)
                 val diff = wrapAngle(ta - sentA[i]); val stp = 2.2f * calm / 60f
                 sentA[i] = wrapAngle(sentA[i] + diff.coerceIn(-stp, stp))
-                if (sentT[i] >= per && abs(diff) < 0.1f) {
+                // 3D: the gun rides its rail across the band after the target and holds fire until lined up
+                var lined = true
+                if (depth) {
+                    val zr = RAIL_V * calm / 60f
+                    sentZ[i] += (pz[p] - sentZ[i]).coerceIn(-zr, zr)
+                    lined = abs(pz[p] - sentZ[i]) < 0.4f
+                }
+                if (sentT[i] >= per && abs(diff) < 0.1f && lined) {
                     for (k in i * SB until i * SB + SB) if (sbLife[k] <= 0) {
                         val ax = cos(sentA[i]); val ay = sin(sentA[i])
                         sbX[k] = cx + ax * 0.6f; sbY[k] = cy + ay * 0.6f; sbVX[k] = ax * o.speed * (0.5f + 0.5f * calm) / 60f; sbVY[k] = ay * o.speed * (0.5f + 0.5f * calm) / 60f; sbLife[k] = 240
+                        sbZ[k] = sentZ[i]
                         sentT[i] = 0
-                        emit(Ev.SHOOT, sbX[k], sbY[k], 2)
+                        emit(Ev.SHOOT, sbX[k], sbY[k], 2, if (depth) sbZ[k] else Float.NaN)
                         break
                     }
                 }
@@ -1577,7 +1652,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         for (k in sbLife.indices) {
             if (sbLife[k] <= 0) continue
             sbX[k] += sbVX[k]; sbY[k] += sbVY[k]; sbLife[k]--
-            if (bulletStop(sbX[k], sbY[k])) { sbLife[k] = 0; emit(Ev.HIT, sbX[k] - sbVX[k], sbY[k] - sbVY[k]) }
+            if (bulletStop(sbX[k], sbY[k])) { sbLife[k] = 0; emit(Ev.HIT, sbX[k] - sbVX[k], sbY[k] - sbVY[k], -1, if (depth) sbZ[k] else Float.NaN) }
         }
         // homing rockets: slow, stubborn, and they turn wide — lead them into the rock
         level.rockets.forEachIndexed { i, o ->
@@ -1589,22 +1664,27 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
                     val ta = atan2(py[p] + Phys.PH / 2 - rkY[i], px[p] + Phys.PW / 2 - rkX[i])
                     val stp = 1.7f * calm / 60f
                     rkA[i] = wrapAngle(rkA[i] + wrapAngle(ta - rkA[i]).coerceIn(-stp, stp))
+                    // 3D: it steers across the band too, but a quick side-step at the last moment beats it
+                    if (depth) { val zr = ROCKET_ZV * calm / 60f; rkZ[i] += (pz[p] - rkZ[i]).coerceIn(-zr, zr) }
                 }
                 rkX[i] += cos(rkA[i]) * spd; rkY[i] += sin(rkA[i]) * spd
                 var boom = rkLife[i] == 0 || bulletStop(rkX[i], rkY[i])
-                for (q in 0..1) if (playerAlive(q) && circleHits(q, rkX[i], rkY[i], 0.3f)) boom = true
+                for (q in 0..1) if (playerAlive(q) && sphereHits(q, rkX[i], rkY[i], rkZ[i], 0.3f)) boom = true
                 if (boom) {
-                    emit(Ev.BOOM, rkX[i], rkY[i])
-                    for (q in 0..1) if (playerAlive(q) && circleHits(q, rkX[i], rkY[i], 1.05f)) kill(q, Cause.BLAST)
+                    emit(Ev.BOOM, rkX[i], rkY[i], -1, if (depth) rkZ[i] else Float.NaN)
+                    for (q in 0..1) if (playerAlive(q) && sphereHits(q, rkX[i], rkY[i], rkZ[i], 1.05f)) kill(q, Cause.BLAST)
                     rkLife[i] = 0; rkCool[i] = (o.time * 60f / calm).toInt()
                 }
             } else if (rkCool[i] > 0) rkCool[i]--
             else {
                 val cx = o.x + 0.5f; val cy = o.y + 0.5f
-                if (nearestPlayer(cx, cy, 17f, true) >= 0) {
+                val tp = nearestPlayer(cx, cy, 17f, true)
+                if (tp >= 0) {
                     val a = dirAngle(o.dir)
                     rkA[i] = a; rkX[i] = cx + cos(a) * 0.6f; rkY[i] = cy + sin(a) * 0.6f; rkLife[i] = 6 * 60
-                    emit(Ev.LAUNCH, cx, cy)
+                    // 3D: out of the hatch nearest the target
+                    rkZ[i] = if (depth) hatchZ(pz[tp]) else 0f
+                    emit(Ev.LAUNCH, cx, cy, -1, if (depth) rkZ[i] else Float.NaN)
                 }
             }
         }
@@ -1622,7 +1702,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
             val n = bolts(s, tick.toFloat(), boltBuf)
             for (k in 0 until n) if (circleHits(p, stX[s] + stAx[s] * boltBuf[k], stY[s] + stAy[s] * boltBuf[k], 0.16f)) { kill(p, Cause.SHOT); return }
         }
-        for (k in sbLife.indices) if (sbLife[k] > 0 && circleHits(p, sbX[k], sbY[k], 0.15f)) { sbLife[k] = 0; kill(p, Cause.SHOT); return }
+        for (k in sbLife.indices) if (sbLife[k] > 0 && sphereHits(p, sbX[k], sbY[k], sbZ[k], 0.15f)) { sbLife[k] = 0; kill(p, Cause.SHOT); return }
         for (o in level.firebars) {
             if (abs(o.x - px[p]) > o.range + 2f || abs(o.y - py[p]) > o.range + 2f) continue
             val a0 = spinAngle(o)
@@ -1693,5 +1773,18 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         /** Half-width of the calm around a checkpoint flag. */
         const val SAFE_R = 1.3f
         const val DRONE_R = 0.36f
+        /** 3D: across-the-band half-depth of a hero's body, for what flies or hovers at a given z. */
+        const val BODY_Z = 0.26f
+        /** 3D: how far a drone looks for someone to hunt. */
+        const val HUNT_R = 9f
+        /** 3D: an aimed gun's speed along its rail and a rocket's speed across the band (tiles/s). */
+        const val RAIL_V = 3.2f
+        const val ROCKET_ZV = 2.2f
+        /** 3D: a launcher's hatches across the band. */
+        const val HATCH = 1.6f
+        /** 3D mine rows: from the gap's middle to the first mine, between mines, and how near (in z) sets one off. */
+        const val MINE_GAP = 1f
+        const val MINE_STEP = 0.75f
+        const val MINE_TRIG = 0.55f
     }
 }

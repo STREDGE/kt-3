@@ -635,7 +635,7 @@ class World3(val level: Level, val diff: Int) {
                 }
             }
         }
-        // sentries: bearings at both edges of the band carry the turning drum
+        // sentries: a rail across the band between two bearings; the gun rides it to line up with you
         for (o in lv.sentries) {
             val mb = chunkOf(o.x.toInt(), o.y.toInt())
             val x = o.x + 0.5f; val y = -(o.y + 0.5f)
@@ -643,6 +643,11 @@ class World3(val level: Level, val diff: Int) {
             for (zz in floatArrayOf(-H + 0.14f, H - 0.14f)) {
                 mb.push().translate(x, y, zz); mb.bevelBox(0f, 0f, 0f, 0.3f, 0.3f, 0.12f, 0.04f); mb.pop()
             }
+            mb.color(0x8A9098).mat(Lay.METAL, 0.22f, 0f, 1f)
+            mb.push().translate(x, y, 0f).rotX(PI.toFloat() / 2); mb.cylinder(0.075f, 0.075f, -H + 0.2f, H - 0.2f, 12, false, false); mb.pop()
+            // hazard stripes on the bearings so the rail reads from afar
+            mb.color(0xE0B020).mat(Lay.SMOOTH, 0.5f)
+            for (zz in floatArrayOf(-H + 0.27f, H - 0.27f)) { mb.push().translate(x, y, zz); mb.box(-0.31f, -0.31f, -0.012f, 0.31f, 0.31f, 0.012f); mb.pop() }
         }
         // rocket launchers: a block across the band with a row of hatches
         for (o in lv.rockets) {
