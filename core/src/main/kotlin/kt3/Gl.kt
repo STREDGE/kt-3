@@ -178,6 +178,11 @@ class GlBuf(initial: Int = 1 shl 16) {
         buf.clear(); buf.asIntBuffer().put(data, 0, n); buf.limit(n * 4)
         return buf
     }
+    fun shorts(data: ShortArray, n: Int): ByteBuffer {
+        ensure(n * 2)
+        buf.clear(); buf.asShortBuffer().put(data, 0, n); buf.limit(n * 2)
+        return buf
+    }
     fun bytes(data: ByteArray, n: Int): ByteBuffer {
         ensure(n)
         buf.clear(); buf.put(data, 0, n); buf.flip()

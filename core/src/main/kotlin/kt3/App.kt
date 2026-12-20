@@ -133,6 +133,8 @@ class App(val platform: Platform) {
     var camSens = (platform.prefGet("cam_sens") ?: "1").toIntOrNull()?.coerceIn(0, 2) ?: 1
     /** Solo: the hero you play (the partner AI takes the other). */
     var soloHero = (platform.prefGet("solo_me") ?: "0").toIntOrNull()?.coerceIn(0, 1) ?: 0
+    /** 3D frame generation: 0 auto (when the phone cannot hold the screen's rate), 1 on, 2 off. */
+    var frameGen3d = (platform.prefGet("fg3d") ?: "0").toIntOrNull()?.coerceIn(0, 2) ?: 0
     /** Frame rate: false — as fast as the screen refreshes (90/120/144 Hz), true — at most 60. */
     var cap60 = platform.prefGet("fps60") == "1"
     /** The screen's refresh rate (set by the platform); the 3D renderer paces its resolution to it. */
@@ -1286,7 +1288,7 @@ class App(val platform: Platform) {
         title(g, "Настройки", h * 0.13f, h * 0.08f)
         val pw = min(w * 0.6f, h * 1.3f); val px = w / 2 - pw / 2
         panel(g, px, h * 0.17f, pw, h * 0.71f)
-        val nRows = if (can3d) 14 else 11
+        val nRows = if (can3d) 15 else 11
         val bh = min(h * 0.052f, h * 0.665f / (nRows * 1.17f))
         var y = h * 0.188f
         val lx = px + pw * 0.05f
@@ -1322,6 +1324,14 @@ class App(val platform: Platform) {
                     Cam3.FREE -> "Свободная, как в PUBG: ведите пальцем по экрану — камера останется, куда повернули"
                     Cam3.SIDE -> "Камера сбоку и чуть сверху — видно больше уровня"
                     else -> "Камера сама разворачивается за спину героя"
+                })
+            }
+            row("Генерация кадров", when (frameGen3d) { 1 -> "Вкл"; 2 -> "Выкл"; else -> "Авто" }) {
+                frameGen3d = (frameGen3d + 1) % 3; platform.prefPut("fg3d", "$frameGen3d")
+                toastMsg(when (frameGen3d) {
+                    1 -> "Всегда: мир рисуется через кадр, промежуточные кадры строятся по геометрии — 120 к/с даже на средних телефонах"
+                    2 -> "Выкл: каждый кадр рисуется целиком"
+                    else -> "Авто: включается сама, если телефон не держит частоту экрана в полном качестве"
                 })
             }
             row("Чувствительность камеры", when (camSens) { 0 -> "Низкая"; 2 -> "Высокая"; else -> "Средняя" }) { camSens = (camSens + 1) % 3; platform.prefPut("cam_sens", "$camSens") }
@@ -2067,6 +2077,7 @@ class App(val platform: Platform) {
         return try {
             val r = r3 ?: Render3D(gl).also { r3 = it }
             r.quality = quality3d
+            r.frameGen = frameGen3d
             r.targetHz = if ((cap60 || r.halfRate) && displayHz > 100f) displayHz / 2f else displayHz
             r.ghostGems = renderer.ghostGems
             r.hintStrips = hintStrips
@@ -2110,7 +2121,7 @@ class App(val platform: Platform) {
     }
 
     /** Stats of the 3D renderer for the FPS overlay ("" when 3D is off). */
-    fun status3d(): String { val r = r3 ?: return ""; return "3D ${Quality3.NAMES[quality3d]} · ${(r.scale * 100).toInt()}%" + (if (r.samples > 0) " · MSAA ${r.samples}x" else "") + (if (r.halfRate) " · ½ частоты" else "") + " · ${r.drawCalls} dc" }
+    fun status3d(): String { val r = r3 ?: return ""; return "3D ${Quality3.NAMES[quality3d]} · ${(r.scale * 100).toInt()}%" + (if (r.samples > 0) " · MSAA ${r.samples}x" else "") + (if (r.halfRate) " · ½ частоты" else "") + (if (r.fgOn) " · ген. кадров" else "") + (if (r.baked) " · запечённый свет" else "") + " · ${r.drawCalls} dc" }
 
     /** The 3D renderer asks for every other refresh (it cannot hold 120/144 Hz crisply on this phone). */
     val halfRate3d: Boolean get() = r3?.halfRate == true

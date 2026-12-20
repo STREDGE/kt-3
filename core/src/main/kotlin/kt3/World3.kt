@@ -105,6 +105,11 @@ class World3(val level: Level, val diff: Int) {
     val lights = ArrayList<Light3>()
     /** The valley, the ridge above and the cliff below: far away, lit by sun and sky only. */
     val far = MeshBuilder()
+    /**
+     * What depends on the difficulty (spikes that only appear on hard): kept out of [chunks], so
+     * the chunks are the same on every difficulty and the light baked for them fits.
+     */
+    val extra = MeshBuilder()
     /** Big soft lights out in the valley (x, y, z, radius, colour): craters, beacons, crystals. */
     val farGlows = ArrayList<Glow3>()
     /** The floor of the valley under the cliff. */
@@ -225,7 +230,7 @@ class World3(val level: Level, val diff: Int) {
             when (t) {
                 T.ONEWAY -> board(mb, cx, cy)
                 T.SPIKE -> spikes(mb, cx, cy, false)
-                T.HSPIKE -> if (diff != Diff.NORMAL) spikes(mb, cx, cy, false)
+                T.HSPIKE -> if (diff != Diff.NORMAL) spikes(extra, cx, cy, false)
                 T.CEIL_SPIKE -> spikes(mb, cx, cy, true)
                 T.TRAP -> grate(mb, cx, cy)
                 T.SHOCK -> shockPlate(mb, cx, cy)

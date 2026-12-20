@@ -23,6 +23,24 @@ class Anim3 {
     var grounded = true
     var vx = 0f; var vy = 0f; var vz = 0f
     var lastSp = 0f
+
+    // jelly: springy secondary motion of the body — only the look, it never touches the game
+    /** The squash spring: + squashed (wide and low), − stretched (thin and tall); and its speed. */
+    var jelly = 0f; var jellyV = 0f
+    /** The sway spring: how far the top of the body lags behind, along world x and z (radians); its speed. */
+    var swayX = 0f; var swayZ = 0f; var swayVX = 0f; var swayVZ = 0f
+    /** The sway in the body's own frame, for the renderer: tipped forwards, tipped sideways. */
+    var pitch = 0f; var roll = 0f
+    /** The fastest fall since leaving the ground (how hard the landing squashes); speeds a frame ago. */
+    var fallV = 0f; var lastVy = 0f; var lastVz = 0f
+    /** A landing the simulation reported and the body has not felt yet; time since the last one. */
+    var landed = false; var kickT = 1f
+
+    /** Puts the jelly at rest (somewhere new: a respawn, a teleport, a new level). */
+    fun calm() {
+        jelly = 0f; jellyV = 0f; swayX = 0f; swayZ = 0f; swayVX = 0f; swayVZ = 0f; pitch = 0f; roll = 0f
+        lastVx = vx; lastVy = vy; lastVz = vz; fallV = 0f; landed = false; kickT = 1f; squash = 0f
+    }
 }
 
 /**
@@ -63,15 +81,15 @@ class View3D {
 
     fun reset() {
         particles.clear(); flashes.clear(); springT.clear(); cpRaise.clear(); pickups.clear(); pings.clear(); shake = 0f
-        for (a in anim) { a.rx = Float.NaN; a.face = Float.NaN; a.yaw = Float.NaN; a.deadT = -1f; a.spawnT = 0f; a.walk = 0f }
-        cam.reset(); level = null
+        for (a in anim) { a.rx = Float.NaN; a.face = Float.NaN; a.yaw = Float.NaN; a.deadT = -1f; a.spawnT = 0f; a.walk = 0f; a.calm() }
+        cam.reset(); level = null; particles.level = null
     }
 
     /** Called every frame before drawing: camera, heroes, machine animation. [local] = -1 on a shared screen. */
     fun update(sim: Sim, dt: Float, time: Float, local: Int) {
         val lv = sim.level
         if (lv !== level) {
-            reset(); level = lv
+            reset(); level = lv; particles.level = lv
             leverAng = FloatArray(lv.levers.size * 2) { if (it % 2 == 0) (if (lv.levers[it / 2].initial) 0.6f else -0.6f) else 0f }
             lastCp = sim.cpFlags
             doorPrev = FloatArray(lv.doors.size * 4) { -1f }
@@ -174,18 +192,20 @@ class View3D {
             v.deadT += dt
             return
         }
-        if (v.deadT >= 0f) { v.deadT = -1f; v.spawnT = 0f }
+        val respawned = v.deadT >= 0f
+        if (respawned) { v.deadT = -1f; v.spawnT = 0f }
         val nx = ipx(sim, p); val ny = ipy(sim, p); val nz = ipz(sim, p)
+        // put down somewhere new (respawn, teleport, a new level): the jelly starts at rest there
+        val moved = v.rx.isNaN() || abs(nx - v.rx) > 1.5f || abs(ny - v.ry) > 1.5f || abs(nz - v.rz) > 1.5f
         v.rx = nx; v.ry = ny; v.rz = nz
         v.vx = sim.pvx[p]; v.vy = sim.pvy[p]; v.vz = sim.pvz[p]
+        if (respawned || moved) v.calm()
         val sp = sqrt(v.vx * v.vx + v.vz * v.vz)
         val grounded = sim.pground[p] != 0
         v.grounded = grounded
-        if (grounded && !v.lastGround) v.squash = 0.26f
-        if (!grounded && v.lastGround && sim.pvy[p] < -5f) v.launch = 1f
+        jiggle(v, p, grounded, dt)
         v.lastGround = grounded
-        val decay = exp(-dt * 12f)
-        v.squash *= decay; v.launch *= exp(-dt * 13f)
+        v.launch *= exp(-dt * 13f)
         val acc = (sp - v.lastSp) / dt.coerceAtLeast(1e-3f); v.lastSp = sp
         val leanT = (sp / Phys.RUN * 0.12f + (acc / 70f).coerceIn(-1f, 1f) * 0.08f).coerceIn(-0.15f, 0.2f) * (if (grounded) 1f else 0.5f)
         v.lean += (leanT - v.lean) * min(1f, dt * 10f)
@@ -200,11 +220,64 @@ class View3D {
             else -> v.yaw
         }
         v.yaw = if (v.yaw.isNaN()) target else v.yaw + wrap(target - v.yaw) * min(1f, dt * (if (sp > 0.6f) 13f else 3f))
+        // the sway seen from the body: tipped forwards along where it faces, and sideways
+        val fs = sin(v.yaw); val fc = cos(v.yaw)
+        v.pitch = v.swayX * fs + v.swayZ * fc
+        v.roll = -v.swayX * fc + v.swayZ * fs
         v.face = sim.pface[p].toFloat()
         v.blinkT -= dt
         if (v.blinkT <= 0f) { v.blink = 0.13f; v.blinkT = 2.2f + particles.rnd() * 3.5f }
         if (v.blink > 0f) v.blink -= dt
         if (sim.ppush[p] && particles.rnd() < 0.3f) particles.dust(nx + Phys.PW / 2 - sim.pface[p] * 0.3f, ny + Phys.PH, 1, 0.5f, -sim.pface[p].toFloat(), nz)
+    }
+
+    /**
+     * The body's jelly. Two damped springs: one squashes and stretches it (a landing squashes it as
+     * hard as the fall was fast, a jump or a spring stretches it, a bumped head squashes it), the
+     * other tips it (its top lags behind every change of speed — a start, a stop, a sharp turn, a
+     * wall — and wobbles back upright). Ion, a blob of light, wobbles more than Spore.
+     */
+    private fun jiggle(v: Anim3, p: Int, grounded: Boolean, dt: Float) {
+        val blob = p == ION
+        // the springs: stiffness (rad/s) and damping ratio
+        val wj = if (blob) 17f else 22f; val zj = if (blob) 0.2f else 0.32f
+        val ws = if (blob) 13f else 16f; val zs = if (blob) 0.25f else 0.38f
+        // takeoff: a stretch that springs back (the rest of it is the renderer's, from the speed)
+        if (!grounded && v.lastGround && v.vy < -5f) {
+            v.launch = 0.65f
+            v.jellyV -= (if (blob) 1.8f else 2.2f) * min(1f, -v.vy / Phys.JUMP_V)
+        }
+        if (!grounded) v.fallV = max(v.fallV, v.vy)
+        // landing: squash as hard as the fall was fast (at most once in a moment)
+        v.kickT += dt
+        if ((grounded && !v.lastGround) || v.landed) {
+            if (v.kickT > 0.12f && v.fallV > 1f) { v.jellyV += min(if (blob) 9f else 11f, v.fallV * (if (blob) 0.5f else 0.66f)); v.kickT = 0f }
+            v.fallV = 0f; v.landed = false
+        }
+        // a head bumped on a ceiling: rising fast, stopped dead
+        if (!grounded && v.lastVy < -3f && v.vy > -0.1f && v.vy < 1.5f) v.jellyV += min(4f, -v.lastVy * 0.3f)
+        v.lastVy = v.vy
+        // every change of speed leaves the top of the body behind for a moment
+        val g = (if (grounded) 1f else 0.6f) * (if (blob) 0.3f else 0.24f)
+        v.swayVX -= (v.vx - v.lastVx) * g; v.swayVZ -= (v.vz - v.lastVz) * g
+        v.lastVx = v.vx; v.lastVz = v.vz
+        // short steps keep the springs steady whatever the frame rate
+        val t = min(dt, 0.1f)
+        val n = (t * 120f).toInt() + 1
+        val h = t / n
+        repeat(n) {
+            v.jellyV += (-wj * wj * v.jelly - 2f * zj * wj * v.jellyV) * h
+            v.jelly += v.jellyV * h
+            v.swayVX += (-ws * ws * v.swayX - 2f * zs * ws * v.swayVX) * h
+            v.swayVZ += (-ws * ws * v.swayZ - 2f * zs * ws * v.swayVZ) * h
+            v.swayX += v.swayVX * h; v.swayZ += v.swayVZ * h
+        }
+        // never so far that the body looks broken
+        if (v.jelly > 0.36f) { v.jelly = 0.36f; v.jellyV = min(v.jellyV, 0f) }
+        if (v.jelly < -0.2f) { v.jelly = -0.2f; v.jellyV = max(v.jellyV, 0f) }
+        if (abs(v.swayX) > 0.35f) { v.swayX = v.swayX.coerceIn(-0.35f, 0.35f); v.swayVX = 0f }
+        if (abs(v.swayZ) > 0.35f) { v.swayZ = v.swayZ.coerceIn(-0.35f, 0.35f); v.swayVZ = 0f }
+        v.squash = v.jelly
     }
 
     private fun wrap(a: Float): Float {
@@ -259,7 +332,7 @@ class View3D {
         }
         when (type) {
             Ev.JUMP -> dust(x, y, 8, 1.2f)
-            Ev.LAND -> { dust(x, y, 6, 1.8f, -1f); dust(x, y, 6, 1.8f, 1f); if (who in 0..1) anim[who].squash = 0.3f }
+            Ev.LAND -> { dust(x, y, 6, 1.8f, -1f); dust(x, y, 6, 1.8f, 1f); if (who in 0..1) anim[who].landed = true }
             Ev.DIE -> { burst(x, y, 70, 9f, 1.1f, 0.12f, if (who < 0) 0xFF3B5C else c, 6f); burst(x, y, 30, 4f, 1.4f, 0.2f, 0xFFFFFF) }
             Ev.SHIELD -> { burst(x, y, 40, 5f, 0.6f, 0.05f, 0xBFE8FF, 4f) }
             Ev.TRAP -> burst(x, y, 12, 2f, 0.3f, 0.04f, 0xFFE0B0, 6f)
@@ -276,6 +349,8 @@ class View3D {
             }
             Ev.SPRING -> {
                 burst(x, y - 0.4f, 14, 4f, 0.4f, 0.06f, 0xFF8A5D)
+                // the hero it throws: no landing squash, a long springy stretch instead
+                if (who in 0..1) { val a = anim[who]; a.landed = false; a.fallV = 0f; a.launch = 0.65f; a.jellyV -= if (who == ION) 3f else 3.6f }
                 val lv = level
                 if (lv != null) {
                     val cx = x.toInt(); val cy = y.toInt()

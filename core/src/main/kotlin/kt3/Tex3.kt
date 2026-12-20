@@ -21,7 +21,41 @@ object MatTex {
 
     @Volatile private var cached: Layers? = null
 
-    fun get(): Layers = cached ?: synchronized(this) { cached ?: build(SIZE).also { cached = it } }
+    fun get(): Layers = cached ?: synchronized(this) { cached ?: build(SIZE, true).also { cached = it } }
+
+    /** The textures as the code alone makes them (without the materials baked in Blender). */
+    fun procedural(): Layers = build(SIZE, false)
+
+    /** The materials modelled and baked in Blender (tools/matbake.py), by layer; the rest are made here. */
+    private val BAKED = mapOf(Lay.ROCK to "rock", Lay.STRATA to "strata", Lay.METAL to "metal", Lay.WOOD to "wood", Lay.TILES to "tiles",
+        Lay.BASALT to "basalt", Lay.MOSS to "moss", Lay.GRATE to "grate", Lay.BRICK to "brick", Lay.CLIFF to "cliff")
+
+    /**
+     * A layer baked in Blender: <name>_n.jpg holds normal x, normal y and height, <name>_c.jpg
+     * albedo, roughness and cavity (ray-traced ambient occlusion). False when it is not there.
+     */
+    private fun loadBaked(layer: Int, n: Int, alb: ByteArray, sur: ByteArray): Boolean {
+        if (System.getenv("KT3_PROCTEX") != null) return false
+        val name = BAKED[layer] ?: return false
+        val nb = Images.resource("/mat/${name}_n.jpg") ?: return false
+        val cb = Images.resource("/mat/${name}_c.jpg") ?: return false
+        val ni = Images.decode(nb) ?: return false
+        val ci = Images.decode(cb) ?: return false
+        if (ni.w != n || ni.h != n || ci.w != n || ci.h != n) return false
+        val o = layer * n * n * 4
+        for (i in 0 until n * n) {
+            val np = ni.argb[i]; val cp = ci.argb[i]
+            val k = o + i * 4
+            val l = (cp ushr 16 and 255).toByte()
+            alb[k] = l; alb[k + 1] = l; alb[k + 2] = l
+            alb[k + 3] = (np and 255).toByte()
+            sur[k] = (np ushr 16 and 255).toByte()
+            sur[k + 1] = (np ushr 8 and 255).toByte()
+            sur[k + 2] = (cp ushr 8 and 255).toByte()
+            sur[k + 3] = (cp and 255).toByte()
+        }
+        return true
+    }
 
     /** Fine grain added to each layer (height; half as much to the shade), indexed by [Lay]. */
     private val MICRO = floatArrayOf(0.09f, 0.08f, 0.012f, 0.035f, 0.02f, 0.01f, 0.03f, 0.07f, 0.1f, 0.025f, 0.02f, 0.06f, 0.08f, 0f, 0f)
@@ -64,7 +98,7 @@ object MatTex {
     }
     private fun ss(e0: Float, e1: Float, x: Float): Float { val t = ((x - e0) / (e1 - e0)).coerceIn(0f, 1f); return t * t * (3 - 2 * t) }
 
-    private fun build(n: Int): Layers {
+    private fun build(n: Int, baked: Boolean): Layers {
         val alb = ByteArray(n * n * 4 * Lay.COUNT)
         val sur = ByteArray(n * n * 4 * Lay.COUNT)
         // the layers are independent: hand them out to every core
@@ -72,7 +106,7 @@ object MatTex {
         val err = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
         val work = Runnable {
             try {
-                while (err.get() == null) { val l = next.getAndIncrement(); if (l >= Lay.COUNT) break; layer(l, n, alb, sur) }
+                while (err.get() == null) { val l = next.getAndIncrement(); if (l >= Lay.COUNT) break; if (!baked || !loadBaked(l, n, alb, sur)) layer(l, n, alb, sur) }
             } catch (t: Throwable) { err.compareAndSet(null, t) }
         }
         val helpers = (1 until min(Lay.COUNT, max(1, Runtime.getRuntime().availableProcessors()))).map {

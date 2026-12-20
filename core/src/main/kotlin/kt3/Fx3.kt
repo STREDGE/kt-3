@@ -205,15 +205,78 @@ class Particles3 {
         }
     }
 
+    /**
+     * The level whose rock the falling ones (sparks, debris, droplets: positive gravity) bounce on
+     * and settle onto instead of falling through it; they go out in a pool. Null: no floors at all.
+     * Only the look — nothing here touches the game.
+     */
+    var level: Level? = null
+
     fun update(dt: Float) {
+        val lv = level
         for (i in 0 until n) {
             if (life[i] <= 0f) continue
             life[i] -= dt
-            vy[i] += grav[i] * dt
-            x[i] += vx[i] * dt; y[i] += vy[i] * dt; z[i] += vz[i] * dt
+            if (lv != null && grav[i] > 0f && kotlin.math.abs(z[i]) <= Band.HALF) {
+                // fast ones move in a few short hops, so that none slips through a floor
+                val reach = maxOf(kotlin.math.abs(vx[i]), kotlin.math.abs(vy[i]) + grav[i] * dt) * dt
+                val steps = (1 + (reach / 0.4f).toInt()).coerceAtMost(4)
+                val h = dt / steps
+                for (s in 0 until steps) {
+                    vy[i] += grav[i] * h
+                    val ox = x[i]; val oy = y[i]
+                    x[i] += vx[i] * h; y[i] += vy[i] * h; z[i] += vz[i] * h
+                    if (!collide(lv, i, ox, oy)) break
+                }
+            } else {
+                vy[i] += grav[i] * dt
+                x[i] += vx[i] * dt; y[i] += vy[i] * dt; z[i] += vz[i] * dt
+            }
             val drag = if (kind[i] == 1) 0.94f else 0.985f
             vx[i] *= drag; vy[i] *= drag; vz[i] *= drag
         }
+    }
+
+    private fun rock(t: Int) = t == T.SOLID || t == T.ICE || t == T.CONV_L || t == T.CONV_R
+
+    /**
+     * Particle [i] just moved from ([ox], [oy]): bounce it off a floor, wall or ceiling it ran into.
+     * One that starts inside rock (debris of a broken block) is left alone until it is out.
+     * Returns false when the particle went out (into a pool).
+     */
+    private fun collide(lv: Level, i: Int, ox: Float, oy: Float): Boolean {
+        val ocx = kotlin.math.floor(ox).toInt(); val ocy = kotlin.math.floor(oy).toInt()
+        if (rock(lv.tile(ocx, ocy))) return true
+        val cx = kotlin.math.floor(x[i]).toInt()
+        if (vy[i] > 0f) {
+            // the first floor crossed on the way down: rock and boards at the top of their cell,
+            // a spring's pad a little lower, a pool's surface (where it goes out)
+            for (r in ocy..kotlin.math.floor(y[i]).toInt()) {
+                val t = lv.tile(cx, r)
+                val top = when {
+                    rock(t) || t == T.ONEWAY -> r.toFloat()
+                    t == T.SPRING -> r + 0.55f
+                    t == T.PLASMA || t == T.GOO || t == T.VOID -> r + Phys.POOL_TOP
+                    else -> continue
+                }
+                if (oy > top || y[i] <= top) continue
+                if (t == T.PLASMA || t == T.GOO || t == T.VOID) { life[i] = 0f; return false }
+                y[i] = top - 0.002f
+                val e = when (kind[i]) { 0 -> 0.45f; 2 -> 0.22f; else -> 0.3f }
+                vy[i] = if (vy[i] * e < 0.7f) 0f else -vy[i] * e
+                // rubbing along the floor slows it down until it lies still
+                vx[i] *= 0.6f; vz[i] *= 0.6f
+                return true
+            }
+        }
+        val ncy = kotlin.math.floor(y[i]).toInt()
+        if (!rock(lv.tile(cx, ncy))) return true
+        // which way it ran into the rock: sideways into a wall, up into a ceiling (or both, at a corner)
+        val wall = cx != ocx && rock(lv.tile(cx, ocy))
+        val ceil = ncy != ocy && rock(lv.tile(ocx, ncy))
+        if (wall || !ceil) { x[i] = ox; vx[i] = -vx[i] * 0.4f }
+        if (ceil || !wall) { y[i] = oy; vy[i] = if (vy[i] > 0f) 0f else -vy[i] * 0.3f }
+        return true
     }
 
     fun clear() { life.fill(0f) }

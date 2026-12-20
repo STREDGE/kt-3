@@ -25,4 +25,27 @@ class TexDumpTest {
         }
         ImageIO.write(img, "png", File(System.getProperty("kt3.out") ?: "build/shots", "3d/tex.png"))
     }
+
+    /** Per-layer means of the procedural textures (the Blender materials are matched to them): TEXSTATS=<file>. */
+    @Test
+    fun stats() {
+        val out = System.getenv("TEXSTATS") ?: return
+        val l = MatTex.procedural(); val n = l.size
+        val sb = StringBuilder("{")
+        for (layer in 0 until Lay.COUNT) {
+            var a = 0.0; var r = 0.0; var c = 0.0; var nx = 0.0
+            for (i in 0 until n * n) {
+                val k = (layer * n * n + i) * 4
+                a += (l.albedo[k].toInt() and 255) / 255.0
+                r += (l.surface[k + 2].toInt() and 255) / 255.0
+                c += (l.surface[k + 3].toInt() and 255) / 255.0
+                val x = (l.surface[k].toInt() and 255) / 127.5 - 1; val y = (l.surface[k + 1].toInt() and 255) / 127.5 - 1
+                nx += Math.sqrt(x * x + y * y)
+            }
+            val m = (n * n).toDouble()
+            if (layer > 0) sb.append(',')
+            sb.append("\"$layer\":{\"alb\":%.5f,\"rough\":%.5f,\"cav\":%.5f,\"slope\":%.5f}".format(java.util.Locale.ROOT, a / m, r / m, c / m, nx / m))
+        }
+        File(out).writeText(sb.append("}").toString())
+    }
 }

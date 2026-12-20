@@ -92,6 +92,44 @@ object Phys {
     const val POOL_TOP = 0.4f
     const val EPS = 0.001f
     const val STEP = 0.6f
+
+    /** Pushing against the way you move brakes this many times harder than speeding up: turns are crisp. */
+    const val TURN = 1.6f
+    /** Rising, the head clips a ceiling corner by at most this much: slip round it and keep rising. */
+    const val CORNER = 0.3f
+    /**
+     * In the air, pressing into a ledge whose top is at most this far above the feet: up and onto it,
+     * so a jump that falls just short still lands. Small enough that no plain jump climbs a row it
+     * could not before (a held jump rises 2.34: two rows, never three).
+     */
+    const val LEDGE = 0.3f
+    /** The same help with the shop's springier legs (a jump of 2.84): kept below the third row. */
+    const val LEDGE_PERK = 0.12f
+    /** Falling back onto a board you jumped up through, feet at most this far below its top: you land on it. */
+    const val BOARD = 0.12f
+    /** On the chain: how hard a player standing still (braced) is to move; walking away 0.3, towards 1. */
+    const val BRACED = 0.14f
+    /** Stretch per tick below which a braced player holds a partner hanging under them without sliding. */
+    const val HOLD_SLIP = 0.035f
+    /** Holding the button over the top of your own jump, gravity eases off this much for a moment of hang. */
+    const val APEX_V = 1.8f
+    const val APEX_G = 0.65f
+
+    /**
+     * One tick of a speed [v] heading for [target], changing by at most [a]. Pushing against the way
+     * you move brakes [turn] times harder until you stop, and the rest of that tick already starts
+     * the other way; speeding up and letting go are unchanged. The bot predicts with this too.
+     */
+    fun approach(v: Float, target: Float, a: Float, turn: Float = TURN): Float {
+        if (turn > 1f && (v > 0f && target < 0f || v < 0f && target > 0f)) {
+            val brake = a * turn
+            val s = kotlin.math.abs(v)
+            if (s > brake) return if (v > 0f) v - brake else v + brake
+            val left = (1f - s / brake) * a
+            return if (target > 0f) min(target, left) else max(target, -left)
+        }
+        return if (v < target) min(target, v + a) else max(target, v - a)
+    }
 }
 
 /** Simulation events, consumed by sound/particles. */
@@ -233,6 +271,11 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
     val ppush = BooleanArray(2)
     val pin = IntArray(2)
     val pdrop = IntArray(2) // ticks left while dropping through one-way platforms
+    /**
+     * In the air on a jump the player made (not thrown by a spring, a shield or the chain): only
+     * such a jump is cut short when the button is let go, and only it hangs a moment at the top.
+     */
+    val pjump = BooleanArray(2)
     /** 3D only: heroes also move across the band (z). In 2D this stays off and nothing changes. */
     var depth = false
     val pz = FloatArray(2); val pvz = FloatArray(2)
@@ -332,7 +375,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
             px[p] = level.spawn[p][0] - Phys.PW / 2; py[p] = level.spawn[p][1] - Phys.PH
             pvx[p] = 0f; pvy[p] = 0f; pground[p] = 0; pface[p] = 1; pcoyote[p] = 0; pbuf[p] = 0
             pprevJump[p] = false; pdrop[p] = 0; pkey[p] = -1; ptpLock[p] = -1; pair[p] = 0; ppush[p] = false; pin[p] = 0
-            pz[p] = 0f; pvz[p] = 0f
+            pz[p] = 0f; pvz[p] = 0f; pjump[p] = false
         }
         level.boxes.forEachIndexed { i, o -> bx[i] = o.x; by[i] = o.y; bvx[i] = 0f; bvy[i] = 0f; bground[i] = 0 }
         level.platforms.forEachIndexed { i, _ -> platT[i] = 0f; platDir[i] = 1 }
@@ -357,7 +400,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
             o.writeFloat(px[p]); o.writeFloat(py[p]); o.writeFloat(pvx[p]); o.writeFloat(pvy[p])
             o.writeInt(pground[p]); o.writeByte(pface[p]); o.writeByte(pcoyote[p]); o.writeByte(pbuf[p]); o.writeBoolean(pprevJump[p])
             o.writeByte(pdrop[p]); o.writeByte(pkey[p]); o.writeByte(ptpLock[p]); o.writeShort(pair[p]); o.writeBoolean(ppush[p]); o.writeInt(pin[p])
-            o.writeFloat(pz[p]); o.writeFloat(pvz[p])
+            o.writeFloat(pz[p]); o.writeFloat(pvz[p]); o.writeBoolean(pjump[p])
         }
         for (i in 0 until nb) { o.writeFloat(bx[i]); o.writeFloat(by[i]); o.writeFloat(bvx[i]); o.writeFloat(bvy[i]); o.writeInt(bground[i]) }
         for (i in platT.indices) { o.writeFloat(platT[i]); o.writeByte(platDir[i]) }
@@ -393,7 +436,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
             px[p] = i.readFloat(); py[p] = i.readFloat(); pvx[p] = i.readFloat(); pvy[p] = i.readFloat()
             pground[p] = i.readInt(); pface[p] = i.readByte().toInt(); pcoyote[p] = i.readByte().toInt(); pbuf[p] = i.readByte().toInt(); pprevJump[p] = i.readBoolean()
             pdrop[p] = i.readByte().toInt(); pkey[p] = i.readByte().toInt(); ptpLock[p] = i.readByte().toInt(); pair[p] = i.readShort().toInt(); ppush[p] = i.readBoolean(); pin[p] = i.readInt()
-            pz[p] = i.readFloat(); pvz[p] = i.readFloat()
+            pz[p] = i.readFloat(); pvz[p] = i.readFloat(); pjump[p] = i.readBoolean()
         }
         for (k in 0 until nb) { bx[k] = i.readFloat(); by[k] = i.readFloat(); bvx[k] = i.readFloat(); bvy[k] = i.readFloat(); bground[k] = i.readInt() }
         for (k in platT.indices) { platT[k] = i.readFloat(); platDir[k] = i.readByte().toInt() }
@@ -592,7 +635,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
                 if (cp != null) {
                     // back to the last checkpoint: the world as it was, both players together and still
                     load(cp); phase = PLAY; phaseT = 0; deadWho = -1; cause = Cause.NONE
-                    for (p in 0..1) { pvx[p] = 0f; pvy[p] = 0f; pvz[p] = 0f }
+                    for (p in 0..1) { pvx[p] = 0f; pvy[p] = 0f; pvz[p] = 0f; pjump[p] = false }
                     // both stand at the flag, side by side, inside its calm
                     if (lastFlag in level.checkpoints.indices) {
                         val c = level.checkpoints[lastFlag]
@@ -718,11 +761,17 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
             return when {
                 mx * towardsX + mz * towardsZ > 0.2f -> 1f     // walking towards the partner: gives way
                 mx != 0f || mz != 0f -> 0.3f                   // walking away: drags the partner along
-                else -> 0.14f                                  // standing braced
+                else -> Phys.BRACED                            // standing braced
             }
         }
-        val wa = weight(0, nax, uz); val wb = weight(1, nbx, -uz)
+        var wa = weight(0, nax, uz); var wb = weight(1, nbx, -uz)
         val excess = d - len
+        // a braced player really holds a partner who just hangs below: no slow slide towards the edge
+        // (a sudden jerk on the chain still tugs them a little, as before)
+        if (excess < Phys.HOLD_SLIP) {
+            if (wa == Phys.BRACED && pground[1] == 0 && py[1] > py[0] + 0.3f) wa = 0f
+            else if (wb == Phys.BRACED && pground[0] == 0 && py[0] > py[1] + 0.3f) wb = 0f
+        }
         val ka = wa / (wa + wb); val kb = wb / (wa + wb)
         for (p in 0..1) {
             val k = if (p == 0) ka else kb
@@ -765,7 +814,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
             val nx = if (side > 0) wx + 0.05f else wx + 1f - Phys.PW - 0.05f
             val ny = top - Phys.PH - 0.01f
             if (overlapsAny(nx, ny, Phys.PW, Phys.PH, p, p)) continue
-            px[p] = nx; py[p] = ny; pvy[p] = 0f; pvx[p] = 0f
+            px[p] = nx; py[p] = ny; pvy[p] = 0f; pvx[p] = 0f; pjump[p] = false
             emit(Ev.LAND, px[p] + Phys.PW / 2, top, p)
             return true
         }
@@ -1012,8 +1061,10 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         val target = if (analog) In.ax(inp) / 127f * runK else dir * runK
         val onIce = grounded && groundTile(pground[p]) == T.ICE
         val acc = (if (onIce) Phys.ACC_GROUND * 0.09f else if (grounded) Phys.ACC_GROUND else Phys.ACC_AIR) * Phys.DT
-        pvx[p] = if (pvx[p] < target) min(target, pvx[p] + acc) else max(target, pvx[p] - acc)
-        if (depth) moveAcross(p, if (analog) In.az(inp) / 127f else 0f, runK, acc)
+        // (turning round is crisp — except on ice, which stays as slippery as ever)
+        val turn = if (onIce) 1f else Phys.TURN
+        pvx[p] = Phys.approach(pvx[p], target, acc, turn)
+        if (depth) moveAcross(p, if (analog) In.az(inp) / 127f else 0f, runK, acc, turn)
 
         // jump
         if (grounded) pcoyote[p] = Diff.coyote(diff) else if (pcoyote[p] > 0) pcoyote[p]--
@@ -1021,18 +1072,20 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         if (pbuf[p] > 0 && pcoyote[p] > 0) {
             pvy[p] = -Phys.JUMP_V * (if (perks.jump[p]) 1.1f else 1f)
             pbuf[p] = 0; pcoyote[p] = 0
-            pground[p] = 0
+            pground[p] = 0; pjump[p] = true
             emit(Ev.JUMP, px[p] + Phys.PW / 2, py[p] + Phys.PH, p)
         }
-        if (!jump && pprevJump[p] && pvy[p] < -3f) pvy[p] *= 0.5f
+        // letting go early makes a lower jump (exactly as before) — but a spring's throw is never cut short
+        if (!jump && pprevJump[p] && pjump[p] && pvy[p] < -3f) pvy[p] *= 0.5f
         pprevJump[p] = jump
 
-        // gravity + wind
-        pvy[p] = min(Phys.MAX_FALL, pvy[p] + Phys.GRAV * Phys.DT)
+        // gravity + wind; over the top of a jump still held it eases off for a moment, to steer the landing
+        // (not in a fan's wind: hovering there stays exactly as it was)
+        val hang = pjump[p] && jump && abs(pvy[p]) < Phys.APEX_V && !inWind(p)
+        pvy[p] = min(Phys.MAX_FALL, pvy[p] + Phys.GRAV * (if (hang) Phys.APEX_G else 1f) * Phys.DT)
         level.fans.forEachIndexed { i, f ->
             if (!active(f)) return@forEachIndexed
-            val top = f.y + 0.6f - level.fanReach[i]
-            if (px[p] + Phys.PW > f.x + 0.15f && px[p] < f.x + 0.85f && py[p] + Phys.PH > top && py[p] < f.y + 0.6f) {
+            if (inStream(p, i)) {
                 val depth = ((f.y + 0.6f) - (py[p] + Phys.PH)) / level.fanReach[i]
                 val strength = 95f * (1f - 0.55f * depth.coerceIn(0f, 1f))
                 pvy[p] = max(-7.5f, pvy[p] - strength * Phys.DT)
@@ -1071,9 +1124,33 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
                 }
             }
         }
+        // in the air, pressing into a ledge whose top is just above the feet: up and onto it — a jump
+        // that falls a hair short still lands (never onto spikes, a deadly pool or a live floor)
+        // (only when the jump would really fall short — one that clears the ledge by itself is left alone —
+        // and it puts the hero down on the top, never higher: no extra height; a fan's wind lifts by itself)
+        var lifted = 0f
+        if (ax != dx && !ppush[p] && !grounded && dir != 0 && (dx > 0f) == (dir > 0) && hitRef !in 3000 until 4000 && !inWind(p)) {
+            val up = sweepY(px[p], py[p], Phys.PW, Phys.PH, -ledgeReach(p), p, p)
+            if (up < -0.005f) {
+                val ax2 = sweepX(px[p], py[p] + up, Phys.PW, Phys.PH, dx, p, p)
+                if (abs(ax2) > abs(ax) + 0.005f) {
+                    val down = sweepY(px[p] + ax2, py[p] + up, Phys.PW, Phys.PH, -up, p, p)
+                    val need = -(up + down)
+                    val riseLeft = if (pvy[p] < 0f) pvy[p] * pvy[p] / (2f * Phys.GRAV) else 0f
+                    if (down < -up - 0.001f && need > riseLeft) {
+                        val ax3 = sweepX(px[p], py[p] - need, Phys.PW, Phys.PH, dx, p, p)
+                        // (safe where it lands and half a step on, where it is heading)
+                        if (abs(ax3) > abs(ax) + 0.005f && safeSpot(p, px[p] + ax3, py[p] - need) && safeSpot(p, px[p] + ax3 + dir * 0.5f, py[p] - need)) {
+                            lifted = -need; py[p] -= need; ax = ax3
+                            if (pvy[p] < 0f) pvy[p] = 0f
+                        }
+                    }
+                }
+            }
+        }
         if (ax != dx && !ppush[p]) pvx[p] = 0f
         px[p] += ax
-        if (ax != 0f) carryRiders(3000 + p, ax, 0f, 1)
+        if (ax != 0f || lifted != 0f) carryRiders(3000 + p, ax, lifted, 1)
 
         // move Y
         val dy = pvy[p] * Phys.DT
@@ -1089,25 +1166,116 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
                 pvy[p] = 0f
                 pair[p] = 0
                 onLand(p, ref)
-            } else {
-                pvy[p] = 0f
+            } else if (!cornerSlip(p, dy - ay)) {
+                // a ceiling right over the head: it bumps and the jump ends
+                pvy[p] = 0f; pjump[p] = false
             }
         } else {
             // still standing? (walking off edges)
             if (dy >= 0f) {
                 val probe = sweepY(px[p], py[p], Phys.PW, Phys.PH, 0.02f, p, p)
                 pground[p] = if (probe < 0.02f) hitRef else 0
+                if (pground[p] == 0 && dy > 0f) boardCatch(p)
                 if (pground[p] != 0) onLand(p, pground[p])
             } else pground[p] = 0
             if (pground[p] == 0) pair[p]++
         }
+        if (pground[p] != 0) pjump[p] = false
+    }
+
+    /** How far above the feet a ledge may be for the help onto it (less with the springier legs: no new rows). */
+    private fun ledgeReach(p: Int) = if (perks.jump[p]) Phys.LEDGE_PERK else Phys.LEDGE
+
+    /** Whether hero [p] is in fan [i]'s wind. */
+    private fun inStream(p: Int, i: Int): Boolean {
+        val f = level.fans[i]
+        val top = f.y + 0.6f - level.fanReach[i]
+        return px[p] + Phys.PW > f.x + 0.15f && px[p] < f.x + 0.85f && py[p] + Phys.PH > top && py[p] < f.y + 0.6f
+    }
+    private fun inWind(p: Int): Boolean {
+        for (i in level.fans.indices) if (active(level.fans[i]) && inStream(p, i)) return true
+        return false
+    }
+
+    /**
+     * Nothing at (x, y) — or in the [up] above it — that kills or springs a trap on whoever is there:
+     * where the ledge and corner help may put a hero (otherwise they get no help, as before).
+     */
+    private fun safeSpot(p: Int, x: Float, y: Float, up: Float = 0f): Boolean {
+        for (cy in floor(y - up).toInt()..floor(y + Phys.PH + 0.05f).toInt()) for (cx in floor(x + 0.05f).toInt()..floor(x + Phys.PW - 0.05f).toInt()) {
+            val t = level.tile(cx, cy)
+            if (t == T.SPIKE || t == T.CEIL_SPIKE || t == T.HSPIKE || t == T.TRAP || t == T.SHOCK || t == T.VOID) return false
+            if ((t == T.PLASMA && p != ION) || (t == T.GOO && p != SPORE)) return false
+        }
+        return true
+    }
+
+    /**
+     * Rising, the head bumped a ceiling it overlaps by only a little at a corner: slip sideways round
+     * it (at most [Phys.CORNER], never against a brisk run) and go on rising the [rem] still to go.
+     * Only into room the hero fits — this never lets anyone through rock, it just spares the bump.
+     */
+    private fun cornerSlip(p: Int, rem: Float): Boolean {
+        if (rem > -0.001f) return false
+        val x = px[p]; val y = py[p]
+        collect(x - Phys.CORNER, y + rem, x + Phys.PW + Phys.CORNER, y, p, p)
+        var needR = 0f; var needL = 0f; var any = false
+        for (k in 0 until rn) {
+            if (roneway[k]) continue
+            if (x + Phys.PW <= rx[k] + Phys.EPS || x >= rx[k] + rw[k] - Phys.EPS) continue
+            val bottom = ry[k] + rh[k]
+            if (bottom > y + Phys.EPS || bottom <= y + rem) continue
+            any = true
+            needR = max(needR, rx[k] + rw[k] - x)
+            needL = max(needL, x + Phys.PW - rx[k])
+        }
+        if (!any) return false
+        val first = if (needR <= needL) 1 else -1
+        for (side in intArrayOf(first, -first)) {
+            if (side > 0 && pvx[p] < -1.5f || side < 0 && pvx[p] > 1.5f) continue
+            val need = (if (side > 0) needR else needL) + 0.002f
+            if (need > Phys.CORNER) continue
+            val sx = sweepX(x, y, Phys.PW, Phys.PH, side * need, p, p)
+            if (abs(sx - side * need) > 1e-4f) continue
+            val sy = sweepY(x + sx, y, Phys.PW, Phys.PH, rem, p, p)
+            if (sy > rem + 1e-4f) continue
+            // not up into ceiling spikes the bump would have kept the hero from
+            if (!safeSpot(p, x + sx, y + sy, pvy[p] * pvy[p] / (2f * Phys.GRAV))) continue
+            px[p] = x + sx; py[p] = y + sy
+            carryRiders(3000 + p, sx, sy, 1)
+            return true
+        }
+        return false
+    }
+
+    /**
+     * Falling back down onto a board just jumped up through, the feet a hair below its top: land on
+     * it rather than drop through (not when dropping through it on purpose).
+     */
+    private fun boardCatch(p: Int): Boolean {
+        if (pdrop[p] > 0 || pvy[p] <= 0f) return false
+        val feet = py[p] + Phys.PH
+        val r = floor(feet).toInt()
+        if (feet - r <= 0f || feet - r > min(Phys.BOARD, ledgeReach(p))) return false
+        for (cx in floor(px[p] + 2f * Phys.EPS).toInt()..floor(px[p] + Phys.PW - 2f * Phys.EPS).toInt()) {
+            if (level.tile(cx, r) != T.ONEWAY) continue
+            val ny = r - Phys.PH
+            if (overlapsAny(px[p], ny, Phys.PW, Phys.PH, p, p) || !safeSpot(p, px[p], ny)) return false
+            val dyUp = ny - py[p]
+            py[p] = ny
+            carryRiders(3000 + p, 0f, dyUp, 1)
+            pground[p] = TILE_REF + r * level.cols + cx
+            pvy[p] = 0f; pair[p] = 0
+            return true
+        }
+        return false
     }
 
     /** 3D: steps a hero across the band, carrying a partner who stands on their head. */
-    private fun moveAcross(p: Int, mz: Float, runK: Float, acc: Float) {
+    private fun moveAcross(p: Int, mz: Float, runK: Float, acc: Float, turn: Float) {
         val o = 1 - p
         val tz = mz * runK
-        pvz[p] = if (pvz[p] < tz) min(tz, pvz[p] + acc) else max(tz, pvz[p] - acc)
+        pvz[p] = Phys.approach(pvz[p], tz, acc, turn)
         // dropping onto the partner's head: a gentle pull to line up (unless steering away)
         if (pground[p] == 0 && pvy[p] > 0f && abs(mz) < 0.35f && playerAlive(o)) {
             val gap = pz[o] - pz[p]
@@ -1125,7 +1293,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
     private fun onLand(id: Int, ref: Int) {
         val t = groundTile(ref)
         if (t == T.SPRING) {
-            if (id < 2) { pvy[id] = -Phys.SPRING_V; pground[id] = 0; pcoyote[id] = 0 }
+            if (id < 2) { pvy[id] = -Phys.SPRING_V; pground[id] = 0; pcoyote[id] = 0; pjump[id] = false }
             else { bvy[id - 10] = -Phys.SPRING_V * 0.8f; bground[id - 10] = 0 }
             emit(Ev.SPRING, (ref - TILE_REF) % level.cols + 0.5f, (ref - TILE_REF) / level.cols + 0.5f, id)
         } else if (t == T.CRUMBLE) {
@@ -1261,7 +1429,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
                     val nx = dst.x + 0.5f - Phys.PW / 2; val ny = dst.y + 1f - Phys.PH
                     if (!overlapsAny(nx, ny, Phys.PW, Phys.PH, p, p)) {
                         emit(Ev.TELEPORT, cxp, y + Phys.PH / 2, p)
-                        px[p] = nx; py[p] = ny; pvx[p] = 0f; pvy[p] = 0f
+                        px[p] = nx; py[p] = ny; pvx[p] = 0f; pvy[p] = 0f; pjump[p] = false
                         ptpLock[p] = dstI
                         emit(Ev.TELEPORT, nx + Phys.PW / 2, ny + Phys.PH / 2, p)
                     }
@@ -1354,7 +1522,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
                     c == Cause.POOL || c == Cause.VOID -> { py[p] -= 0.7f; pvy[p] = -12f }
                     else -> { pvy[p] = -9f; pvx[p] = -pvx[p] * 0.6f }
                 }
-                pground[p] = 0
+                pground[p] = 0; pjump[p] = false
                 return
             }
         }

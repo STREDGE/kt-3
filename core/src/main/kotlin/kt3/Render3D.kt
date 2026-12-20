@@ -68,6 +68,7 @@ class Render3D(private val gl: Gl) {
     private val blurP = Prog(gl, Shaders3.POST_VS, Shaders3.BLUR_FS, "blur")
     private val compP = Prog(gl, Shaders3.POST_VS, Shaders3.COMP_FS, "composite")
     private val skyP = Prog(gl, Shaders3.SKY_VS, Shaders3.SKY_FS, "sky")
+    private val reproP = Prog(gl, Shaders3.REPRO_VS, Shaders3.REPRO_FS, "reproject")
     val models = Models3(gl)
     private val glows = GlowBatch(gl)
     private val albTex: Int
@@ -83,22 +84,23 @@ class Render3D(private val gl: Gl) {
     private var chunks: Array<Mesh3?> = emptyArray()
     private var liquid: Mesh3? = null
     private var farMesh: Mesh3? = null
+    private var extraMesh: Mesh3? = null
     private var lvModels: LevelModels3? = null
+    /** The light baked in Blender for this level (null: lit live, as on levels without a bake). */
+    private var lmap: Lightmap? = null
+    private var lmTex = 0; private var probeTex = 0
+    private val lmVbo = ArrayList<Int>()
+    private val lmBuf = GlBuf(1 shl 16)
+    /** The level has baked light (tests, overlay). */
+    val baked get() = lmap != null
     private var lockCells = IntArray(0)
     private var springCells = IntArray(0)
     private var fieldCells = IntArray(0)
     private var shockCells = IntArray(0)
 
     // ---- render targets
-    private var sceneFbo = 0; private var sceneTex = 0; private var sceneDepth = 0
-    private var sw = 0; private var sh = 0
-    /** Multisampling: 0 none, 1 resolved on chip (EXT_multisampled_render_to_texture), 2 own buffers resolved by a blit. */
-    private var msMode = 0
-    private var msFbo = 0; private var msColor = 0; private var msDepth = 0
-    private var wantSamples = -1
     /** MSAA samples of the scene target right now (tests, overlay). */
-    var samples = 0
-        private set
+    val samples get() = scene.samples
     private var maxSamples = -1
     /** Anisotropic filtering of the surface textures (1: none). */
     var anisotropy = 1
@@ -155,6 +157,17 @@ class Render3D(private val gl: Gl) {
         return t
     }
 
+    private fun tex2D(w: Int, h: Int, rgba: ByteArray): Int {
+        val t = gl.genTexture()
+        gl.bindTexture(GL.TEXTURE_2D, t)
+        gl.texImage2D(GL.TEXTURE_2D, 0, GL.RGBA8, w, h, GL.RGBA, GL.UNSIGNED_BYTE, lmBuf.bytes(rgba, rgba.size))
+        gl.texParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR)
+        gl.texParameteri(GL.TEXTURE_2D, GL.TEXTURE_MAG_FILTER, GL.LINEAR)
+        gl.texParameteri(GL.TEXTURE_2D, GL.TEXTURE_WRAP_S, GL.CLAMP_TO_EDGE)
+        gl.texParameteri(GL.TEXTURE_2D, GL.TEXTURE_WRAP_T, GL.CLAMP_TO_EDGE)
+        return t
+    }
+
     private fun shadowParams() {
         gl.texParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR)
         gl.texParameteri(GL.TEXTURE_2D, GL.TEXTURE_MAG_FILTER, GL.LINEAR)
@@ -171,7 +184,7 @@ class Render3D(private val gl: Gl) {
         gl.deleteTexture(albTex); gl.deleteTexture(surfTex); gl.deleteTexture(dummyShadow)
         freeTargets(); freeShadow()
         gl.deleteVertexArray(postVao)
-        for (p in listOf(lit, depthP, glowP, liqP, downP, blurP, compP, skyP)) gl.deleteProgram(p.id)
+        for (p in listOf(lit, depthP, glowP, liqP, downP, blurP, compP, skyP, reproP)) gl.deleteProgram(p.id)
     }
 
     private fun dropLevel() {
@@ -179,7 +192,13 @@ class Render3D(private val gl: Gl) {
         chunks = emptyArray()
         liquid?.free(gl); liquid = null
         farMesh?.free(gl); farMesh = null
+        extraMesh?.free(gl); extraMesh = null
         lvModels?.free(gl); lvModels = null
+        for (b in lmVbo) gl.deleteBuffer(b)
+        lmVbo.clear()
+        if (lmTex != 0) { gl.deleteTexture(lmTex); lmTex = 0 }
+        if (probeTex != 0) { gl.deleteTexture(probeTex); probeTex = 0 }
+        lmap = null
         world = null; level = null
     }
 
@@ -190,12 +209,31 @@ class Render3D(private val gl: Gl) {
         val lv = sim.level
         if (lv === level && sim.diff == levelDiff) return
         dropLevel()
+        warmT = 0f
         val w = World3(lv, sim.diff)
         world = w
         chunks = Array(w.chunks.size) { i -> val b = w.chunks[i]; if (b.verts == 0) null else b.upload(gl) }
         val lb = w.liquids()
         liquid = if (lb.verts > 0) lb.upload(gl) else null
         farMesh = if (w.far.verts > 0) w.far.upload(gl) else null
+        extraMesh = if (w.extra.verts > 0) w.extra.upload(gl) else null
+        Lightmap.load(w)?.let { lm ->
+            // the atlas coordinates ride in a buffer of their own, attribute 5 of each chunk
+            for (i in chunks.indices) {
+                val m = chunks[i] ?: continue
+                val uv = lm.uv2[i] ?: continue
+                gl.bindVertexArray(m.vao)
+                val vb = gl.genBuffer()
+                gl.bindBuffer(GL.ARRAY_BUFFER, vb)
+                gl.bufferData(GL.ARRAY_BUFFER, lmBuf.shorts(uv, uv.size), uv.size * 2, GL.STATIC_DRAW)
+                gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 2, GL.UNSIGNED_SHORT, true, 4, 0)
+                lmVbo += vb
+            }
+            gl.bindVertexArray(0)
+            lmTex = tex2D(lm.w, lm.h, lm.rgba)
+            probeTex = tex2D(lm.pw, lm.ph, lm.probe)
+            lmap = lm
+        }
         lvModels = LevelModels3(gl, lv)
         val locks = ArrayList<Int>(); val springs = ArrayList<Int>(); val fields = ArrayList<Int>(); val shocks = ArrayList<Int>()
         for (i in lv.tiles.indices) when (lv.tiles[i]) {
@@ -210,17 +248,11 @@ class Render3D(private val gl: Gl) {
 
     // ================================================================ targets
     private fun freeTargets() {
-        if (sceneFbo != 0) { gl.deleteFramebuffer(sceneFbo); gl.deleteTexture(sceneTex); sceneFbo = 0 }
-        if (sceneDepth != 0) { gl.deleteRenderbuffer(sceneDepth); sceneDepth = 0 }
-        freeMs()
-        for (i in 0 until 4) if (bloomFbo[i] != 0) { gl.deleteFramebuffer(bloomFbo[i]); gl.deleteTexture(bloomTex[i]); bloomFbo[i] = 0 }
-        sw = 0; sh = 0; msMode = 0; samples = 0
+        scene.free(); stat.free(); freeBloom()
     }
 
-    private fun freeMs() {
-        if (msFbo != 0) { gl.deleteFramebuffer(msFbo); msFbo = 0 }
-        if (msColor != 0) { gl.deleteRenderbuffer(msColor); msColor = 0 }
-        if (msDepth != 0) { gl.deleteRenderbuffer(msDepth); msDepth = 0 }
+    private fun freeBloom() {
+        for (i in 0 until 4) if (bloomFbo[i] != 0) { gl.deleteFramebuffer(bloomFbo[i]); gl.deleteTexture(bloomTex[i]); bloomFbo[i] = 0 }
     }
 
     private fun depthBuffer(w: Int, h: Int, samples: Int, ext: Boolean): Int {
@@ -246,54 +278,96 @@ class Render3D(private val gl: Gl) {
     }
 
     /**
-     * The scene target at [w] x [h] with [want] MSAA samples (0: none). Smooth edges are what makes
-     * a full-resolution image look clean rather than jagged: on tiled GPUs the samples stay on
-     * chip; elsewhere they go to their own buffers and a blit resolves them; failing both, no MSAA.
+     * A colour target with multisample anti-aliasing. Smooth edges are what makes a full-resolution
+     * image look clean rather than jagged: on tiled GPUs the samples stay on chip (mode 1); elsewhere
+     * they go to buffers of their own that a blit resolves (mode 2); failing both, none (mode 0).
      */
+    private inner class Rt {
+        var fbo = 0; var tex = 0; var depth = 0
+        var mode = 0; var msFbo = 0; var msColor = 0; var msDepth = 0
+        var samples = 0; var w = 0; var h = 0; var want = -1
+        /** Where to draw (the multisampled buffers in mode 2). */
+        val drawFbo get() = if (mode == 2) msFbo else fbo
+
+        fun free() {
+            if (fbo != 0) { gl.deleteFramebuffer(fbo); gl.deleteTexture(tex); fbo = 0; tex = 0 }
+            if (depth != 0) { gl.deleteRenderbuffer(depth); depth = 0 }
+            if (msFbo != 0) { gl.deleteFramebuffer(msFbo); msFbo = 0 }
+            if (msColor != 0) { gl.deleteRenderbuffer(msColor); msColor = 0 }
+            if (msDepth != 0) { gl.deleteRenderbuffer(msDepth); msDepth = 0 }
+            mode = 0; samples = 0; w = 0; h = 0; want = -1
+        }
+
+        /** [w] x [h] with [want] samples (0: none); true when it had to be (re)built. */
+        fun ensure(w: Int, h: Int, want: Int): Boolean {
+            if (w == this.w && h == this.h && want == this.want && fbo != 0) return false
+            free()
+            this.w = w; this.h = h; this.want = want
+            if (maxSamples < 0) { maxSamples = max(0, gl.getInteger(GL.MAX_SAMPLES)); while (gl.getError() != 0) { } }
+            val ns = if (want >= 2 && maxSamples >= 2) min(want, maxSamples) else 0
+            tex = colorTex(w, h)
+            fbo = gl.genFramebuffer()
+            gl.bindFramebuffer(GL.FRAMEBUFFER, fbo)
+            if (ns > 0 && gl.hasMsaaToTexture()) {
+                gl.framebufferTexture2DMultisample(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, tex, 0, ns)
+                depth = depthBuffer(w, h, ns, true)
+                gl.framebufferRenderbuffer(GL.FRAMEBUFFER, GL.DEPTH_ATTACHMENT, GL.RENDERBUFFER, depth)
+                if (gl.getError() == 0 && gl.checkFramebufferStatus(GL.FRAMEBUFFER) == GL.FRAMEBUFFER_COMPLETE) { mode = 1; samples = ns }
+                else {
+                    while (gl.getError() != 0) { }
+                    gl.framebufferRenderbuffer(GL.FRAMEBUFFER, GL.DEPTH_ATTACHMENT, GL.RENDERBUFFER, 0)
+                    gl.deleteRenderbuffer(depth); depth = 0
+                }
+            }
+            if (mode == 0) {
+                gl.framebufferTexture2D(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, tex, 0)
+                if (ns > 0) {
+                    msColor = gl.genRenderbuffer()
+                    gl.bindRenderbuffer(GL.RENDERBUFFER, msColor)
+                    gl.renderbufferStorageMultisample(GL.RENDERBUFFER, ns, GL.RGBA8, w, h)
+                    msDepth = depthBuffer(w, h, ns, false)
+                    msFbo = gl.genFramebuffer()
+                    gl.bindFramebuffer(GL.FRAMEBUFFER, msFbo)
+                    gl.framebufferRenderbuffer(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.RENDERBUFFER, msColor)
+                    gl.framebufferRenderbuffer(GL.FRAMEBUFFER, GL.DEPTH_ATTACHMENT, GL.RENDERBUFFER, msDepth)
+                    if (gl.getError() == 0 && gl.checkFramebufferStatus(GL.FRAMEBUFFER) == GL.FRAMEBUFFER_COMPLETE) { mode = 2; samples = ns }
+                    else {
+                        while (gl.getError() != 0) { }
+                        if (msFbo != 0) { gl.deleteFramebuffer(msFbo); msFbo = 0 }
+                        if (msColor != 0) { gl.deleteRenderbuffer(msColor); msColor = 0 }
+                        if (msDepth != 0) { gl.deleteRenderbuffer(msDepth); msDepth = 0 }
+                    }
+                    gl.bindFramebuffer(GL.FRAMEBUFFER, fbo)
+                }
+                if (mode == 0) {
+                    depth = depthBuffer(w, h, 0, false)
+                    gl.framebufferRenderbuffer(GL.FRAMEBUFFER, GL.DEPTH_ATTACHMENT, GL.RENDERBUFFER, depth)
+                }
+            }
+            check(gl.checkFramebufferStatus(GL.FRAMEBUFFER) == GL.FRAMEBUFFER_COMPLETE) { "3D: render target incomplete" }
+            gl.bindFramebuffer(GL.FRAMEBUFFER, 0)
+            return true
+        }
+
+        /** The samples into [tex] (on chip that happens by itself when drawing moves on). */
+        fun resolve() {
+            if (mode != 2) return
+            gl.bindFramebuffer(GL.READ_FRAMEBUFFER, msFbo)
+            gl.bindFramebuffer(GL.DRAW_FRAMEBUFFER, fbo)
+            gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, GL.COLOR_BUFFER_BIT, GL.NEAREST)
+            gl.invalidateFramebuffer(GL.READ_FRAMEBUFFER, GL.COLOR_ATTACHMENT0)
+            drawCalls++
+        }
+    }
+
+    /** The scene: everything of the frame, before bloom and the final grade. */
+    private val scene = Rt()
+    /** Frame generation: the static world as drawn on the last real frame, with a margin around it. */
+    private val stat = Rt()
+
     private fun ensureTargets(w: Int, h: Int, want: Int) {
-        if (w == sw && h == sh && want == wantSamples && sceneFbo != 0) return
-        freeTargets()
-        sw = w; sh = h; wantSamples = want
-        if (maxSamples < 0) { maxSamples = max(0, gl.getInteger(GL.MAX_SAMPLES)); while (gl.getError() != 0) { } }
-        val ns = if (want >= 2 && maxSamples >= 2) min(want, maxSamples) else 0
-        sceneTex = colorTex(w, h)
-        sceneFbo = gl.genFramebuffer()
-        gl.bindFramebuffer(GL.FRAMEBUFFER, sceneFbo)
-        // 1: resolved on chip
-        if (ns > 0 && gl.hasMsaaToTexture()) {
-            gl.framebufferTexture2DMultisample(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, sceneTex, 0, ns)
-            sceneDepth = depthBuffer(w, h, ns, true)
-            gl.framebufferRenderbuffer(GL.FRAMEBUFFER, GL.DEPTH_ATTACHMENT, GL.RENDERBUFFER, sceneDepth)
-            if (gl.getError() == 0 && gl.checkFramebufferStatus(GL.FRAMEBUFFER) == GL.FRAMEBUFFER_COMPLETE) { msMode = 1; samples = ns }
-            else {
-                while (gl.getError() != 0) { }
-                gl.framebufferRenderbuffer(GL.FRAMEBUFFER, GL.DEPTH_ATTACHMENT, GL.RENDERBUFFER, 0)
-                gl.deleteRenderbuffer(sceneDepth); sceneDepth = 0
-            }
-        }
-        if (msMode == 0) {
-            gl.framebufferTexture2D(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, sceneTex, 0)
-            // 2: multisampled buffers of our own, resolved into the scene texture by a blit
-            if (ns > 0) {
-                msColor = gl.genRenderbuffer()
-                gl.bindRenderbuffer(GL.RENDERBUFFER, msColor)
-                gl.renderbufferStorageMultisample(GL.RENDERBUFFER, ns, GL.RGBA8, w, h)
-                msDepth = depthBuffer(w, h, ns, false)
-                msFbo = gl.genFramebuffer()
-                gl.bindFramebuffer(GL.FRAMEBUFFER, msFbo)
-                gl.framebufferRenderbuffer(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.RENDERBUFFER, msColor)
-                gl.framebufferRenderbuffer(GL.FRAMEBUFFER, GL.DEPTH_ATTACHMENT, GL.RENDERBUFFER, msDepth)
-                if (gl.getError() == 0 && gl.checkFramebufferStatus(GL.FRAMEBUFFER) == GL.FRAMEBUFFER_COMPLETE) { msMode = 2; samples = ns }
-                else { while (gl.getError() != 0) { }; freeMs() }
-                gl.bindFramebuffer(GL.FRAMEBUFFER, sceneFbo)
-            }
-            // 0: plain
-            if (msMode == 0) {
-                sceneDepth = depthBuffer(w, h, 0, false)
-                gl.framebufferRenderbuffer(GL.FRAMEBUFFER, GL.DEPTH_ATTACHMENT, GL.RENDERBUFFER, sceneDepth)
-            }
-        }
-        check(gl.checkFramebufferStatus(GL.FRAMEBUFFER) == GL.FRAMEBUFFER_COMPLETE) { "3D: scene target incomplete" }
+        if (!scene.ensure(w, h, want) && bloomFbo[0] != 0) return
+        freeBloom()
         bw = max(1, w / 4); bh = max(1, h / 4)
         for (i in 0 until 4) {
             val q = if (i < 2) 1 else 2
@@ -303,6 +377,7 @@ class Render3D(private val gl: Gl) {
             gl.framebufferTexture2D(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, bloomTex[i], 0)
         }
         gl.bindFramebuffer(GL.FRAMEBUFFER, 0)
+        fgValid = false
     }
 
     private fun freeShadow() {
@@ -336,16 +411,23 @@ class Render3D(private val gl: Gl) {
      * then every other refresh on a 120/144 Hz screen, and only then (auto) the low preset.
      * When there is room the scale climbs back.
      */
+    /** Seconds since the level was built: its first frames (shaders, uploads) say nothing about the phone. */
+    private var warmT = 0f
+
     private fun adapt(dt: Float, q: Quality3) {
         if (dt <= 0f || dt > 0.25f) return
+        warmT += dt
+        if (warmT < 1.5f) { slowT = 0f; fastT = 0f; return }
         val period = 1f / targetHz.coerceIn(30f, 165f)
         if (dt > period * 1.4f) { slowT += dt; fastT = 0f } else if (dt < period * 1.06f) { fastT += dt; slowT = 0f } else { slowT = max(0f, slowT - dt); fastT = max(0f, fastT - dt) }
         if (slowT > 0.6f) {
             slowT = 0f; fastT = 0f
             when {
+                // first frame generation: the screen keeps its full rate and the picture its sharpness
+                frameGen == 0 && !fgAuto && !halfRate && targetHz > 80f -> { fgAuto = true; scale = q.maxScale }
                 scale > q.minScale + 0.01f -> scale = max(q.minScale, scale - 0.05f)
                 quality == 0 && autoLevel > 2 -> { autoLevel--; scale = preset().maxScale }
-                !halfRate && targetHz > 100f -> { halfRate = true; scale = q.maxScale }
+                frameGen == 2 && !halfRate && targetHz > 100f -> { halfRate = true; scale = q.maxScale }
                 quality == 0 && autoLevel > 1 -> { autoLevel--; scale = preset().maxScale }
             }
         }
@@ -374,6 +456,30 @@ class Render3D(private val gl: Gl) {
     private val candR = FloatArray(96); private val candC = IntArray(96); private val candK = FloatArray(96); private val candS = FloatArray(96)
     private var candN = 0
 
+    private val shP = FloatArray(4)
+
+    // ---- frame generation
+    /** Frame generation: 0 auto (once the phone cannot hold the screen's rate at full sharpness), 1 on, 2 off. */
+    var frameGen = 0
+        set(v) { if (v != field && v != 2) halfRate = false; field = v }
+    private var fgAuto = false
+    /** Frame generation runs: the static world is drawn on every other refresh and re-projected on the others. */
+    var fgOn = false
+        private set
+    /** Frames generated so far (tests, overlay). */
+    var generated = 0
+        private set
+    private var fgValid = false
+    /** Frames generated since the last real one. */
+    private var fgSince = 0
+    private val wideVP = FloatArray(16)
+    /** The camera of the static frame: its view-projection (with the margin), eye and forward. */
+    private val fgVP = FloatArray(16)
+    private val fgE = FloatArray(6)
+    private var fgTime = 0f
+    private var fgLevel: Level? = null
+    private var fgDark = false
+
     /** How much close-up grit ([Lay.DETAIL]) each material takes, indexed by [Lay]: rough stone most, skin and glass hardly any. */
     private val DETAIL_K = floatArrayOf(1f, 0.9f, 0.3f, 0.55f, 0.2f, 0.15f, 0.5f, 0.9f, 1f, 0.1f, 0.3f, 0.8f, 1f, 0f, 0f, 0f)
 
@@ -401,24 +507,39 @@ class Render3D(private val gl: Gl) {
 
         gatherLights(view, sim, time, q.lights, dark, local)
 
-        // ---- shadow map
-        val shadowsOn = q.shadow > 0 && !dark
-        if (shadowsOn) shadowPass(view, sim, q, time, skins) else freeShadow()
-
-        // ---- the scene
+        // ---- frame generation: the static world is drawn on every other refresh only; the frames
+        // between re-project it (by its geometry, so depth stays exact), heroes and machines are
+        // drawn fresh every time
+        fgOn = (frameGen == 1 && targetHz >= 50f) || (frameGen == 0 && fgAuto && targetHz > 80f)
+        val fg = fgOn
         val tw = max(16, (w * scale).toInt()); val th = max(16, (h * scale).toInt())
         ensureTargets(tw, th, q.msaa)
-        gl.bindFramebuffer(GL.FRAMEBUFFER, if (msMode == 2) msFbo else sceneFbo)
-        gl.viewport(0, 0, tw, th)
+        // the static frame has a margin around the screen (a multiple of the 4-pixel dither cell),
+        // so a turn of the camera between two real frames stays inside it
+        val mx = if (fg) (max(8, tw / 25) + 3) and 3.inv() else 0; val my = if (fg) (max(8, th / 25) + 3) and 3.inv() else 0
+        var real = true
+        if (fg) {
+            if (stat.ensure(tw + 2 * mx, th + 2 * my, q.msaa)) fgValid = false
+            val fX = -cam.view[2]; val fY = -cam.view[6]; val fZ = -cam.view[10]
+            // the turn the margin allows: the angle it adds at the edge of the view (the tighter axis)
+            val ty = kotlin.math.tan(Cam3.FOV / 2f); val tx = ty * cam.aspect
+            val room = min(kotlin.math.atan(tx * (tw + 2f * mx) / tw) - kotlin.math.atan(tx), kotlin.math.atan(ty * (th + 2f * my) / th) - kotlin.math.atan(ty))
+            val turn = kotlin.math.acos((fX * fgE[3] + fY * fgE[4] + fZ * fgE[5]).coerceIn(-1f, 1f))
+            val moved = abs(cam.ex - fgE[0]) + abs(cam.ey - fgE[1]) + abs(cam.ez - fgE[2])
+            real = !fgValid || fgSince >= 1 || turn > room * 0.75f || moved > 0.6f || fgLevel !== sim.level || fgDark != dark
+            if (real) fgSince = 0 else { fgSince++; generated++ }
+        } else if (stat.fbo != 0) { stat.free(); fgValid = false }
+
+        // ---- shadow map (generated frames keep the last one)
+        val shadowsOn = q.shadow > 0 && !dark
+        if (!shadowsOn) freeShadow() else if (real) shadowPass(view, sim, q, time, skins)
+
         val fogC = if (dark) 0x030208 else st.fog
-        gl.clearColor(r(fogC), g(fogC), b(fogC), 0f)
-        gl.clear(GL.COLOR_BUFFER_BIT or GL.DEPTH_BUFFER_BIT)
         gl.enable(GL.DEPTH_TEST); gl.depthFunc(GL.LEQUAL); gl.depthMask(true)
         gl.enable(GL.CULL_FACE); gl.cullFace(GL.BACK)
         gl.disable(GL.BLEND)
 
         gl.useProgram(lit.id)
-        gl.uniformMatrix4fv(lit.u("uVP"), cam.vp)
         gl.uniformMatrix4fv(lit.u("uShadowVP"), if (shadowsOn) shadowVP else ident)
         gl.uniform1f(lit.u("uTime"), time % 1000f)
         gl.uniform1f(lit.u("uScroll"), -((time * 1.5f) % 1f))
@@ -446,57 +567,61 @@ class Render3D(private val gl: Gl) {
         fadeX = fx; fadeY = fy; fadeZ = fz; fadeR = fr
         gl.uniform4f(lit.u("uFade"), fx, fy, fz, fr)
         gl.uniform4f(lit.u("uTint"), 1f, 1f, 1f, 0f)
-        gl.uniform4f(lit.u("uShadowP"), if (shadowsOn) 1f else 0f, if (shadowSize > 0) 1f / shadowSize else 0f, 0.0009f, q.pcf.toFloat())
+        shP[0] = if (shadowsOn) 1f else 0f; shP[1] = if (shadowSize > 0) 1f / shadowSize else 0f; shP[2] = 0.0009f; shP[3] = q.pcf.toFloat()
+        gl.uniform4f(lit.u("uShadowP"), shP[0], shP[1], shP[2], shP[3])
         gl.uniform1f(lit.u("uExposure"), if (dark) 1.25f else 1.05f)
         gl.uniform1f(lit.u("uBump"), q.bump)
         gl.uniform1f(lit.u("uDetail"), q.detail)
         gl.uniform1fv(lit.u("uDetK"), DETAIL_K.size, DETAIL_K)
+        // the light baked in Blender: the atlas for the static rock, its probe grid for whatever moves
+        val lmOn = lmap != null && !dark
+        gl.activeTexture(GL.TEXTURE0 + 3); gl.bindTexture(GL.TEXTURE_2D, if (lmOn) lmTex else 0); gl.uniform1i(lit.u("uLmap"), 3)
+        gl.activeTexture(GL.TEXTURE0 + 4); gl.bindTexture(GL.TEXTURE_2D, if (lmOn) probeTex else 0); gl.uniform1i(lit.u("uProbe"), 4)
+        gl.activeTexture(GL.TEXTURE0)
         depthPass = false
 
-        // static level
-        setModel(ident)
-        for (i in chunks.indices) {
-            val m = chunks[i] ?: continue
-            if (!cam.visible(m.minX, m.minY, m.minZ, m.maxX, m.maxY, m.maxZ)) continue
-            m.draw(gl); drawCalls++; triangles += m.count / 3
+        if (fg && real) {
+            // the static world into its own target, wider than the screen by the margin
+            val sx = tw / (tw + 2f * mx); val sy = th / (th + 2f * my)
+            cam.vp.copyInto(wideVP)
+            for (k in 0..3) { wideVP[k * 4] *= sx; wideVP[k * 4 + 1] *= sy }
+            gl.bindFramebuffer(GL.FRAMEBUFFER, stat.drawFbo)
+            gl.viewport(0, 0, stat.w, stat.h)
+            gl.clearColor(r(fogC), g(fogC), b(fogC), 0f)
+            gl.clear(GL.COLOR_BUFFER_BIT or GL.DEPTH_BUFFER_BIT)
+            gl.uniformMatrix4fv(lit.u("uVP"), wideVP)
+            drawStatic(cam, lmOn, 4f)
+            drawFar()
+            drawLiquids(wideVP, cam, time, st, sunK, amb, fogC, fogD, dark, 4f)
+            gl.useProgram(lit.id)
+            gl.invalidateFramebuffer(GL.FRAMEBUFFER, GL.DEPTH_ATTACHMENT)
+            stat.resolve()
+            wideVP.copyInto(fgVP); fgTime = time % 1000f
+            fgE[0] = cam.ex; fgE[1] = cam.ey; fgE[2] = cam.ez; fgE[3] = -cam.view[2]; fgE[4] = -cam.view[6]; fgE[5] = -cam.view[10]
+            fgValid = true; fgLevel = sim.level; fgDark = dark
         }
+
+        // ---- the scene
+        gl.bindFramebuffer(GL.FRAMEBUFFER, scene.drawFbo)
+        gl.viewport(0, 0, tw, th)
+        gl.clearColor(r(fogC), g(fogC), b(fogC), 0f)
+        gl.clear(GL.COLOR_BUFFER_BIT or GL.DEPTH_BUFFER_BIT)
+        if (fg) {
+            drawRepro(cam, time)
+            gl.useProgram(lit.id)
+        }
+        gl.uniformMatrix4fv(lit.u("uVP"), cam.vp)
+        if (!fg) drawStatic(cam, lmOn, 0f)
+        litMode(false, lmOn)
         drawObjects(view, sim, time, t)
         // the heroes themselves never dissolve (only if the camera ends up inside one)
         gl.uniform4f(lit.u("uFade"), 0f, 0f, 0f, -1f)
         drawHeroes(view, sim, time, skins)
         gl.uniform4f(lit.u("uFade"), fx, fy, fz, fr)
-        // the view: valley, ridge, mountains — far away, lit by the sun and the sky only
-        farMesh?.let {
-            gl.uniform1i(lit.u("uLN"), 0)
-            gl.uniform4f(lit.u("uShadowP"), 0f, 0f, 0.0009f, 1f)
-            gl.uniform4f(lit.u("uFade"), 0f, 0f, 0f, 0f)
-            setModel(ident); noTint()
-            it.draw(gl); drawCalls++; triangles += it.count / 3
-            gl.uniform1i(lit.u("uLN"), lN)
-        }
-
-        // pools
-        val lq = liquid
-        if (lq != null && cam.visible(lq.minX, lq.minY - 0.3f, lq.minZ, lq.maxX, lq.maxY + 0.3f, lq.maxZ)) {
-            gl.useProgram(liqP.id)
-            gl.uniformMatrix4fv(liqP.u("uVP"), cam.vp)
-            gl.uniform1f(liqP.u("uTime"), time % 1000f)
-            gl.uniform3f(liqP.u("uCam"), cam.ex, cam.ey, cam.ez)
-            gl.uniform3f(liqP.u("uSunDir"), sun[0], sun[1], sun[2])
-            gl.uniform3f(liqP.u("uSunCol"), r(st.sun) * sunK, g(st.sun) * sunK, b(st.sun) * sunK)
-            gl.activeTexture(GL.TEXTURE0); gl.bindTexture(GL.TEXTURE_2D_ARRAY, albTex); gl.uniform1i(liqP.u("uAlb"), 0)
-            gl.activeTexture(GL.TEXTURE0 + 1); gl.bindTexture(GL.TEXTURE_2D_ARRAY, surfTex); gl.uniform1i(liqP.u("uSurf"), 1)
-            gl.activeTexture(GL.TEXTURE0)
-            gl.uniform3f(liqP.u("uSky"), r(st.sky) * amb, g(st.sky) * amb, b(st.sky) * amb)
-            gl.uniform3f(liqP.u("uGround"), r(st.ground) * amb, g(st.ground) * amb, b(st.ground) * amb)
-            gl.uniform4f(liqP.u("uFog"), r(fogC), g(fogC), b(fogC), fogD)
-            gl.uniform4fv(liqP.u("uLPos"), 8, lPos)
-            gl.uniform4fv(liqP.u("uLCol"), 8, lCol)
-            gl.uniform1i(liqP.u("uLN"), lN)
-            gl.uniform1f(liqP.u("uExposure"), if (dark) 1.25f else 1.05f)
-            gl.disable(GL.CULL_FACE)
-            lq.draw(gl); drawCalls++; triangles += lq.count / 3
-            gl.enable(GL.CULL_FACE)
+        if (!fg) {
+            // the view: valley, ridge, mountains — far away, lit by the sun and the sky only
+            drawFar()
+            drawLiquids(cam.vp, cam, time, st, sunK, amb, fogC, fogD, dark, 0f)
         }
 
         // the backdrop beyond the cavern, only where nothing was drawn
@@ -542,21 +667,14 @@ class Render3D(private val gl: Gl) {
         drawCalls += 2
         gl.depthMask(true); gl.disable(GL.BLEND)
         gl.invalidateFramebuffer(GL.FRAMEBUFFER, GL.DEPTH_ATTACHMENT)
-        if (msMode == 2) {
-            // resolve the samples into the scene texture
-            gl.bindFramebuffer(GL.READ_FRAMEBUFFER, msFbo)
-            gl.bindFramebuffer(GL.DRAW_FRAMEBUFFER, sceneFbo)
-            gl.blitFramebuffer(0, 0, tw, th, 0, 0, tw, th, GL.COLOR_BUFFER_BIT, GL.NEAREST)
-            gl.invalidateFramebuffer(GL.READ_FRAMEBUFFER, GL.COLOR_ATTACHMENT0)
-            drawCalls++
-        }
+        scene.resolve()
 
         // ---- bloom and the final image
         gl.disable(GL.DEPTH_TEST)
         gl.bindVertexArray(postVao)
         gl.useProgram(downP.id)
         gl.uniform1i(downP.u("uTex"), 0)
-        pass(bloomFbo[0], bw, bh) { gl.bindTexture(GL.TEXTURE_2D, sceneTex); gl.uniform2f(downP.u("uTexel"), 1f / tw, 1f / th) }
+        pass(bloomFbo[0], bw, bh) { gl.bindTexture(GL.TEXTURE_2D, scene.tex); gl.uniform2f(downP.u("uTexel"), 1f / tw, 1f / th) }
         blur(0, 1, bw, bh)
         gl.useProgram(downP.id)
         val bw2 = max(1, bw / 2); val bh2 = max(1, bh / 2)
@@ -566,7 +684,7 @@ class Render3D(private val gl: Gl) {
         gl.bindFramebuffer(GL.FRAMEBUFFER, 0)
         gl.viewport(0, 0, w, h)
         gl.useProgram(compP.id)
-        gl.activeTexture(GL.TEXTURE0); gl.bindTexture(GL.TEXTURE_2D, sceneTex); gl.uniform1i(compP.u("uScene"), 0)
+        gl.activeTexture(GL.TEXTURE0); gl.bindTexture(GL.TEXTURE_2D, scene.tex); gl.uniform1i(compP.u("uScene"), 0)
         gl.activeTexture(GL.TEXTURE0 + 1); gl.bindTexture(GL.TEXTURE_2D, bloomTex[0]); gl.uniform1i(compP.u("uBloom"), 1)
         gl.activeTexture(GL.TEXTURE0 + 2); gl.bindTexture(GL.TEXTURE_2D, bloomTex[2]); gl.uniform1i(compP.u("uBloom2"), 2)
         gl.activeTexture(GL.TEXTURE0)
@@ -597,6 +715,94 @@ class Render3D(private val gl: Gl) {
         gl.uniform1i(blurP.u("uTex"), 0)
         pass(bloomFbo[b], w, h) { gl.bindTexture(GL.TEXTURE_2D, bloomTex[a]); gl.uniform2f(blurP.u("uDir"), 1f / w, 0f) }
         pass(bloomFbo[a], w, h) { gl.bindTexture(GL.TEXTURE_2D, bloomTex[b]); gl.uniform2f(blurP.u("uDir"), 0f, 1f / h) }
+    }
+
+    /** The level's static geometry, lit (by its light atlas where it has one). [grow]: culling margin. */
+    private fun drawStatic(cam: Cam3, lmOn: Boolean, grow: Float) {
+        setModel(ident)
+        litMode(lmOn, false)
+        for (i in chunks.indices) {
+            val m = chunks[i] ?: continue
+            if (!cam.visible(m.minX - grow, m.minY - grow, m.minZ - grow, m.maxX + grow, m.maxY + grow, m.maxZ + grow)) continue
+            m.draw(gl); drawCalls++; triangles += m.count / 3
+        }
+        litMode(false, lmOn)
+        extraMesh?.let { if (cam.visible(it.minX - grow, it.minY - grow, it.minZ - grow, it.maxX + grow, it.maxY + grow, it.maxZ + grow)) { it.draw(gl); drawCalls++; triangles += it.count / 3 } }
+    }
+
+    /** Valley, ridge, mountains: far away, lit by the sun and the sky only. */
+    private fun drawFar() {
+        val it = farMesh ?: return
+        litMode(false, false)
+        gl.uniform1i(lit.u("uLN"), 0)
+        gl.uniform4f(lit.u("uShadowP"), 0f, 0f, 0.0009f, 1f)
+        gl.uniform4f(lit.u("uFade"), 0f, 0f, 0f, 0f)
+        setModel(ident); noTint()
+        it.draw(gl); drawCalls++; triangles += it.count / 3
+        gl.uniform1i(lit.u("uLN"), lN)
+        gl.uniform4f(lit.u("uShadowP"), shP[0], shP[1], shP[2], shP[3])
+        gl.uniform4f(lit.u("uFade"), fadeX, fadeY, fadeZ, fadeR)
+    }
+
+    /** The pools. */
+    private fun drawLiquids(vp: FloatArray, cam: Cam3, time: Float, st: Style3, sunK: Float, amb: Float, fogC: Int, fogD: Float, dark: Boolean, grow: Float) {
+        val lq = liquid ?: return
+        if (!cam.visible(lq.minX - grow, lq.minY - 0.3f - grow, lq.minZ - grow, lq.maxX + grow, lq.maxY + 0.3f + grow, lq.maxZ + grow)) return
+        gl.useProgram(liqP.id)
+        gl.uniformMatrix4fv(liqP.u("uVP"), vp)
+        gl.uniform1f(liqP.u("uTime"), time % 1000f)
+        gl.uniform3f(liqP.u("uCam"), cam.ex, cam.ey, cam.ez)
+        gl.uniform3f(liqP.u("uSunDir"), sun[0], sun[1], sun[2])
+        gl.uniform3f(liqP.u("uSunCol"), r(st.sun) * sunK, g(st.sun) * sunK, b(st.sun) * sunK)
+        gl.activeTexture(GL.TEXTURE0); gl.bindTexture(GL.TEXTURE_2D_ARRAY, albTex); gl.uniform1i(liqP.u("uAlb"), 0)
+        gl.activeTexture(GL.TEXTURE0 + 1); gl.bindTexture(GL.TEXTURE_2D_ARRAY, surfTex); gl.uniform1i(liqP.u("uSurf"), 1)
+        gl.activeTexture(GL.TEXTURE0)
+        gl.uniform3f(liqP.u("uSky"), r(st.sky) * amb, g(st.sky) * amb, b(st.sky) * amb)
+        gl.uniform3f(liqP.u("uGround"), r(st.ground) * amb, g(st.ground) * amb, b(st.ground) * amb)
+        gl.uniform4f(liqP.u("uFog"), r(fogC), g(fogC), b(fogC), fogD)
+        gl.uniform4fv(liqP.u("uLPos"), 8, lPos)
+        for (i in 0 until lN) lCol[i * 4 + 3] = 1f
+        gl.uniform4fv(liqP.u("uLCol"), 8, lCol)
+        gl.uniform1i(liqP.u("uLN"), lN)
+        gl.uniform1f(liqP.u("uExposure"), if (dark) 1.25f else 1.05f)
+        gl.disable(GL.CULL_FACE)
+        lq.draw(gl); drawCalls++; triangles += lq.count / 3
+        gl.enable(GL.CULL_FACE)
+    }
+
+    /**
+     * A generated frame's static world: its geometry again, now with a trivial shader that takes
+     * each point's colour from where the point was on the last real frame. Depth is exact, so
+     * heroes and machines drawn after it sit in the world as on a real frame.
+     */
+    private fun drawRepro(cam: Cam3, time: Float) {
+        gl.useProgram(reproP.id)
+        gl.uniformMatrix4fv(reproP.u("uVP"), cam.vp)
+        gl.uniformMatrix4fv(reproP.u("uVP0"), fgVP)
+        gl.uniform1f(reproP.u("uTime"), time % 1000f)
+        gl.uniform1f(reproP.u("uTime0"), fgTime)
+        gl.uniform3f(reproP.u("uCam"), cam.ex, cam.ey, cam.ez)
+        gl.uniform4f(reproP.u("uFade"), fadeX, fadeY, fadeZ, fadeR)
+        gl.uniform1f(reproP.u("uLiq"), 0f)
+        gl.uniform2f(reproP.u("uSize"), stat.w.toFloat(), stat.h.toFloat())
+        gl.activeTexture(GL.TEXTURE0 + 5); gl.bindTexture(GL.TEXTURE_2D, stat.tex); gl.uniform1i(reproP.u("uStatic"), 5)
+        gl.activeTexture(GL.TEXTURE0)
+        for (i in chunks.indices) {
+            val m = chunks[i] ?: continue
+            if (!cam.visible(m.minX, m.minY, m.minZ, m.maxX, m.maxY, m.maxZ)) continue
+            m.draw(gl); drawCalls++; triangles += m.count / 3
+        }
+        extraMesh?.let { if (cam.visible(it.minX, it.minY, it.minZ, it.maxX, it.maxY, it.maxZ)) { it.draw(gl); drawCalls++ } }
+        farMesh?.let {
+            gl.uniform4f(reproP.u("uFade"), 0f, 0f, 0f, 0f)
+            it.draw(gl); drawCalls++; triangles += it.count / 3
+        }
+        liquid?.let {
+            gl.uniform1f(reproP.u("uLiq"), 1f)
+            gl.disable(GL.CULL_FACE)
+            it.draw(gl); drawCalls++
+            gl.enable(GL.CULL_FACE)
+        }
     }
 
     // ================================================================ shadow map
@@ -639,10 +845,14 @@ class Render3D(private val gl: Gl) {
     }
 
     // ================================================================ lights
-    private fun cand(x: Float, y: Float, z: Float, col: Int, k: Float, r: Float, prio: Float = 1f) {
+    private fun cand(x: Float, y: Float, z: Float, col: Int, k: Float, r: Float, prio: Float = 1f, lamp: Boolean = false) {
         if (candN >= candX.size || k <= 0.01f) return
-        candX[candN] = x; candY[candN] = y; candZ[candN] = z; candC[candN] = col; candK[candN] = k; candR[candN] = r; candS[candN] = prio; candN++
+        candX[candN] = x; candY[candN] = y; candZ[candN] = z; candC[candN] = col; candK[candN] = k; candR[candN] = r; candS[candN] = prio
+        candL[candN] = lamp; candN++
     }
+    private val candL = BooleanArray(96)
+    /** Which of this frame's lights are the level's own lamps (baked into the light atlas). */
+    private val lampSel = BooleanArray(8)
     private val usedL = BooleanArray(96)
     /** Which candidate / which of this frame's lights is each hero's own glow (-1: none). */
     private val heroCand = IntArray(2); private val heroLight = intArrayOf(-1, -1)
@@ -686,7 +896,7 @@ class Render3D(private val gl: Gl) {
             if (l.flicker == 1) k *= 0.82f + 0.12f * sin(time * 13f + i * 1.7f) + 0.06f * sin(time * 31f + i)
             else if (l.flicker == 2) k *= 0.85f + 0.15f * sin(time * 1.8f + i * 2.1f)
             if (dark) k *= 0.35f
-            cand(l.x, l.y, l.z, l.col, k, l.r, 1f)
+            cand(l.x, l.y, l.z, l.col, k, l.r, 1f, lamp = true)
         }
         // keep the strongest near the focus; lights behind the camera count for little
         for (i in 0 until candN) {
@@ -705,6 +915,7 @@ class Render3D(private val gl: Gl) {
             if (best < 0) break
             usedL[best] = true
             for (p in 0..1) if (best == heroCand[p]) heroLight[p] = lN
+            lampSel[lN] = candL[best]
             lPos[lN * 4] = candX[best]; lPos[lN * 4 + 1] = candY[best]; lPos[lN * 4 + 2] = candZ[best]; lPos[lN * 4 + 3] = candR[best]
             val c = candC[best]; val k = candK[best]
             lCol[lN * 4] = r(c) * k; lCol[lN * 4 + 1] = g(c) * k; lCol[lN * 4 + 2] = b(c) * k; lCol[lN * 4 + 3] = 1f
@@ -713,6 +924,19 @@ class Render3D(private val gl: Gl) {
     }
 
     // ================================================================ drawing helpers
+    /**
+     * [baked]: the static rock, lit by its light atlas (the level's lamps are in the bake: they add
+     * only their highlights); otherwise lit live, shaded by the probe grid when [probe] is set.
+     */
+    private fun litMode(baked: Boolean, probe: Boolean) {
+        gl.uniform1f(lit.u("uLM"), if (baked) 1f else 0f)
+        val lm = lmap
+        if (probe && lm != null) gl.uniform4f(lit.u("uPrb"), lm.px0, lm.py0, 1f / lm.pw, 1f / lm.ph)
+        else gl.uniform4f(lit.u("uPrb"), 0f, 0f, -1f, 0f)
+        for (i in 0 until lN) lCol[i * 4 + 3] = if (baked && lampSel[i]) 0f else 1f
+        gl.uniform4fv(lit.u("uLCol"), 8, lCol)
+    }
+
     private fun setModel(m: FloatArray) {
         if (depthPass) { gl.uniformMatrix4fv(depthP.u("uModel"), m); return }
         gl.uniformMatrix4fv(lit.u("uModel"), m)
@@ -1042,7 +1266,7 @@ class Render3D(private val gl: Gl) {
             val sqx = (1f + a.squash * 0.8f - stretch * 0.6f + wob) * appear * popX
             val sqy = (1f - a.squash + stretch - wob) * appear * popY
             // the body frame: feet on the floor, turned towards where it walks, leaning into the run
-            M4.trs(mA, fx, fy, fz, ry = yaw, rx = a.lean, sx = sqx, sy = sqy, sz = sqx)
+            M4.trs(mA, fx, fy, fz, ry = yaw, rx = a.lean + a.pitch, rz = a.roll, sx = sqx, sy = sqy, sz = sqx)
             val walk = a.walk
             val sw = sin(walk * PI.toFloat())
             val bobY = if (moving && a.grounded) abs(sw) * 0.045f * cm.bob else 0.012f * sin(time * 2.4f + p) * cm.bob

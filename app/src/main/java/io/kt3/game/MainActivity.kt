@@ -2,6 +2,8 @@ package io.kt3.game
 
 import android.app.Activity
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.PixelFormat
 import android.graphics.PorterDuff
@@ -31,6 +33,15 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // pictures packed with the game (the light baked in Blender): Android's own decoder
+        kt3.Images.decoder = { bytes ->
+            val o = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888; inPremultiplied = false; inScaled = false }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)?.let { b ->
+                val px = IntArray(b.width * b.height)
+                b.getPixels(px, 0, b.width, 0, 0, b.width, b.height)
+                kt3.Images.Image(b.width, b.height, px).also { b.recycle() }
+            }
+        }
         view = GameView(this)
         platform = AndroidPlatform(this) { r -> view.post(r) }
         view.platform = platform

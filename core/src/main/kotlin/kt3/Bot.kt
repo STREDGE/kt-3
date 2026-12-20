@@ -817,7 +817,7 @@ class Bot(val level: Level) {
         val runK = Phys.RUN * (if (s.perks.run[p]) 1.12f else 1f)
         // press on only if we could still stop in time after this tick's step (ticks are coarse:
         // count them as the world does — speed first, then the move)
-        val vp = min(runK, v + a)
+        val vp = Phys.approach(v, runK, a, if (ice) 1f else Phys.TURN)
         if (vp * Phys.DT + stopDist(vp, a) <= abs(d) + 0.02f) return dir
         if (s.depth && v < 0.5f && abs(d) < 0.3f) return dir * 0.5f
         return 0f
@@ -855,7 +855,7 @@ class Bot(val level: Level) {
         var best = 0f; var bestErr = Float.MAX_VALUE
         for (m in intArrayOf(if (d >= 0f) 1 else -1, 0, if (d >= 0f) -1 else 1)) {
             val tv = m * runK
-            val nv = if (vx < tv) min(tv, vx + a) else max(tv, vx - a)
+            val nv = Phys.approach(vx, tv, a)
             val err = abs(nv - want)
             if (err < bestErr - 1e-4f) { bestErr = err; best = m.toFloat() }
         }

@@ -13,6 +13,7 @@ layout(location=1) in vec3 aNor;
 layout(location=2) in vec2 aUv;
 layout(location=3) in vec4 aCol;
 layout(location=4) in vec4 aMat;
+layout(location=5) in vec2 aLm;
 uniform mat4 uVP;
 uniform mat4 uModel;
 uniform mat3 uNormal;
@@ -25,6 +26,7 @@ out highp vec2 vUv; // world-scaled (x/2): fp16 would make textures blocky on bi
 out mediump vec4 vCol;
 out mediump vec4 vMat;
 out vec4 vSh;
+out highp vec2 vLm;
 void main() {
     vec3 p = aPos;
     float fl = floor(aMat.a * 255.0 + 0.5);
@@ -44,6 +46,7 @@ void main() {
     vCol = aCol;
     vMat = aMat;
     vSh = uShadowVP * wp;
+    vLm = aLm;
     gl_Position = uVP * wp;
 }
 """
@@ -71,12 +74,17 @@ uniform float uBump;
 uniform float uDetail;
 uniform float uDetK[16];
 uniform highp float uTime;
+uniform mediump sampler2D uLmap;
+uniform mediump sampler2D uProbe;
+uniform float uLM;
+uniform highp vec4 uPrb;
 in highp vec3 vPos;
 in vec3 vNor;
 in highp vec2 vUv;
 in vec4 vCol;
 in vec4 vMat;
 in highp vec4 vSh;
+in highp vec2 vLm;
 layout(location=0) out vec4 oCol;
 
 vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
@@ -163,7 +171,27 @@ void main() {
     float spec = pow(max(dot(n, H), 0.0), shin) * sn;
     vec3 col = (dif * max(ndl, 0.0) + Fr * spec * max(ndl, 0.0)) * uSunCol * sh;
     // sky and bounce light
-    col += dif * mix(uGround, uSky, n.y * 0.5 + 0.5) * ao;
+    float occ = 1.0;
+    if (uLM > 0.5) {
+        // baked in Blender: the sky with everything that hides it, the sun's bounce, lamps and
+        // glowing pools; the bumped normal tilts it a little towards the sky or the ground
+        vec3 lm = texture(uLmap, vLm).rgb;
+        vec3 E = lm * lm * 4.0 * clamp(1.0 + (n.y - N.y) * 0.6, 0.6, 1.4);
+        float cav = mix(1.0, sf.w, 0.85) * mix(1.0, vCol.a, 0.3);
+        col += dif * E * cav;
+        vec3 hg = mix(uGround, uSky, N.y * 0.5 + 0.5);
+        occ = clamp(dot(E, vec3(0.3, 0.5, 0.2)) / max(dot(hg, vec3(0.3, 0.5, 0.2)), 0.02), 0.15, 1.0);
+        ao = cav * occ;
+    } else {
+        vec3 pr = vec3(1.0);
+        if (uPrb.z > 0.0) {
+            // the baked light nearby, for whatever moves: dimmer in caves, warmer by lava
+            pr = texture(uProbe, vec2((vPos.x - uPrb.x) * uPrb.z, (-vPos.y - uPrb.y) * uPrb.w)).rgb * 2.0;
+            occ = clamp(dot(pr, vec3(0.3, 0.5, 0.2)), 0.2, 1.0);
+        }
+        col += dif * mix(uGround, uSky, n.y * 0.5 + 0.5) * pr * ao;
+        ao *= occ;
+    }
     vec3 R = reflect(-V, n);
     vec3 env = mix(uGround, uSky * 1.6, R.y * 0.5 + 0.5);
     col += Fr * env * ao * (1.0 - rough * 0.8);
@@ -180,7 +208,8 @@ void main() {
         vec3 l = vec3(d * inversesqrt(d2));
         float nl = max(dot(n, l), 0.0);
         float sp = pow(max(dot(n, normalize(l + V)), 0.0), shin) * sn;
-        col += (dif * nl + Fr * sp * nl) * uLCol[i].rgb * f;
+        // (w = 0: a lamp already in the baked light, only its highlight is added)
+        col += (dif * nl * uLCol[i].w + Fr * sp * nl) * uLCol[i].rgb * f;
     }
     float em = vMat.b * 4.0;
     if (mode == 1.0) {
@@ -313,6 +342,99 @@ void main() {
     }
     a *= vCol.a * vFog;
     o = vec4(vCol.rgb * a, a * vExt.g);
+}
+"""
+
+    /**
+     * Frame generation: the static world again, with its colour taken from the last real frame.
+     * The geometry (and so the depth) is that of this frame; leaves and pools move as on a real
+     * frame, each point sampled where it was then.
+     */
+    const val REPRO_VS = """#version 300 es
+precision highp float;
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNor;
+layout(location=2) in vec2 aUv;
+layout(location=4) in vec4 aMat;
+uniform mat4 uVP;
+uniform mat4 uVP0;
+uniform float uTime;
+uniform float uTime0;
+uniform float uLiq;
+out vec3 vPos;
+out mediump vec3 vNor;
+out vec4 vSrc;
+float wave(vec2 q, float t, float amp) {
+    return (sin(q.x * 2.3 + q.y * 1.1 - t * 1.7) * 0.035 + sin(q.x * 3.7 - q.y * 2.3 + t * 1.3) * 0.025 + sin((q.x + q.y) * 6.1 - t * 2.9) * 0.012) * amp;
+}
+vec3 at(float time) {
+    vec3 p = aPos;
+    if (uLiq > 0.5) {
+        float kind = floor(aMat.r * 255.0 + 0.5);
+        float spd = kind == 1.0 ? 0.45 : (kind == 2.0 ? 0.35 : 1.0);
+        float amp = kind == 1.0 ? 0.6 : 1.0;
+        if (aNor.y > 0.5 || aUv.y < 0.001) p.y += wave(p.xz, time * spd, amp);
+    } else {
+        float fl = floor(aMat.a * 255.0 + 0.5);
+        if (floor(fl / 16.0) == 2.0) {
+            float k = clamp(aUv.y, 0.0, 1.0);
+            float w = sin(time * 1.9 + p.x * 1.3 + p.y * 0.9) * 0.05 + sin(time * 3.7 + p.x * 3.1) * 0.02;
+            p.x += w * k; p.z += w * 0.6 * k;
+        }
+    }
+    return p;
+}
+void main() {
+    vec3 p = at(uTime);
+    vPos = p;
+    vNor = aNor;
+    vSrc = uVP0 * vec4(at(uTime0), 1.0);
+    gl_Position = uVP * vec4(p, 1.0);
+}
+"""
+
+    const val REPRO_FS = """#version 300 es
+precision mediump float;
+uniform highp sampler2D uStatic;
+uniform highp vec2 uSize;
+uniform highp vec3 uCam;
+uniform highp vec4 uFade;
+in highp vec3 vPos;
+in vec3 vNor;
+in highp vec4 vSrc;
+layout(location=0) out vec4 o;
+float bayer(vec2 q) {
+    float a = mod(q.x, 2.0), b = mod(q.y, 2.0), c = floor(q.x * 0.5), d = floor(q.y * 0.5);
+    float lo = a * 2.0 + b * 3.0 - 4.0 * a * b;
+    float hi = c * 2.0 + d * 3.0 - 4.0 * c * d;
+    return (lo * 4.0 + hi + 0.5) / 16.0;
+}
+void main() {
+    // the same dissolve as the lit pass
+    if (uFade.w > 0.0 && vPos.z > -3.85 && !(vNor.y > 0.6 && vPos.y < uFade.y)) {
+        highp vec3 ct = uFade.xyz - uCam;
+        highp float t = dot(vPos - uCam, ct) / dot(ct, ct);
+        if (t > 0.05 && t < 0.9) {
+            float d = length(vPos - (uCam + ct * t));
+            float keep = max(smoothstep(uFade.w * 0.45, uFade.w, d), smoothstep(0.72, 0.9, t));
+            if (bayer(mod(floor(gl_FragCoord.xy), 4.0)) > keep + 0.02) discard;
+        }
+    }
+    // Catmull-Rom from five bilinear taps: exact on a texel centre (a real frame), sharp between
+    highp vec2 sp = (vSrc.xy / vSrc.w * 0.5 + 0.5) * uSize;
+    highp vec2 t1 = floor(sp - 0.5) + 0.5;
+    highp vec2 f = sp - t1;
+    highp vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    highp vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    highp vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    highp vec2 w3 = f * f * (-0.5 + 0.5 * f);
+    highp vec2 w12 = w1 + w2;
+    highp vec2 inv = 1.0 / uSize;
+    highp vec2 p0 = (t1 - 1.0) * inv, p3 = (t1 + 2.0) * inv, p12 = (t1 + w2 / w12) * inv;
+    highp float ka = w12.x * w0.y, kb = w0.x * w12.y, kc = w12.x * w12.y, kd = w3.x * w12.y, ke = w12.x * w3.y;
+    vec4 c = texture(uStatic, vec2(p12.x, p0.y)) * ka + texture(uStatic, vec2(p0.x, p12.y)) * kb
+           + texture(uStatic, p12) * kc + texture(uStatic, vec2(p3.x, p12.y)) * kd + texture(uStatic, vec2(p12.x, p3.y)) * ke;
+    o = clamp(c / (ka + kb + kc + kd + ke), 0.0, 1.0);
 }
 """
 
