@@ -122,6 +122,33 @@ class App(val platform: Platform) {
     private var message = ""
     private var messageT = 0f
 
+    // ------------------------------------------------------------------ 3D mode
+    /** Solo: play in 3D (switched in the main menu). Online the host's choice holds for the whole session. */
+    var mode3d = platform.prefGet("mode3d") == "1"
+    /** 3D graphics: 0 auto, 1 low, 2 medium, 3 high. */
+    var quality3d = (platform.prefGet("q3d") ?: "0").toIntOrNull()?.coerceIn(0, 3) ?: 0
+    /** 3D camera: 0 over the shoulder, 1 from the side. */
+    var cam3dStyle = (platform.prefGet("cam3d") ?: "0").toIntOrNull()?.coerceIn(0, 1) ?: 0
+    /** Camera, particles and animation of the 3D view (drawn by [frame3d]). */
+    val view3 = View3D()
+    private var r3: Render3D? = null
+    /** The 3D renderer failed on this device: the game falls back to 2D. */
+    private var broken3d = false
+    private val pick3 = FloatArray(2)
+    private var warned3d = false
+    /** Danger stretches of floor for the rhythm hints, drawn in the 3D world. */
+    private val hintStrips = ArrayList<FloatArray>()
+    /** Fingers that look around (3D): id -> last x, y. */
+    private val lookers = HashMap<Int, FloatArray>()
+    private var pinchD = 0f
+
+    /** This device can show the 3D mode at all. */
+    val can3d get() = platform.supports3d && !broken3d
+    /** The current session is shown in 3D on this device. */
+    private val draw3d get() = session?.view3d == true && can3d
+    /** True while the 3D world is drawn under the interface (by [frame3d]). */
+    val active3d get() = screen == Screen.GAME && draw3d && session?.sim != null
+
     init {
         renderer.asyncBake = true
         platform.music(musicOn)
@@ -137,6 +164,8 @@ class App(val platform: Platform) {
         }.apply { isDaemon = true; priority = Thread.MIN_PRIORITY; start() }
         lobbyLevel = unlocked.coerceIn(0, 29)
         chapter = (platform.prefGet("chapter") ?: "0").toIntOrNull()?.coerceIn(0, 1) ?: 0
+        // the 3D materials are synthesised once; do it early so the first 3D level opens sooner
+        if (platform.supports3d) Thread { MatTex.get() }.apply { isDaemon = true; priority = Thread.MIN_PRIORITY; start() }
     }
 
     private fun bakeChar(who: Int, skin: Int) {
@@ -154,6 +183,16 @@ class App(val platform: Platform) {
             val who = stickZone(x, y)
             if (who >= 0 && overBtn(x, y) == null) stickOrigin[id] = floatArrayOf(x, y, who.toFloat())
         }
+        // 3D: a finger on the free part of the screen looks around, two fingers zoom
+        if (active3d && !paused && y > lastH * 0.09f && stickOrigin[id] == null && overBtn(x, y) == null) {
+            lookers[id] = floatArrayOf(x, y)
+            if (lookers.size == 2) pinchD = lookerDist()
+        }
+    }
+    private fun lookerDist(): Float {
+        val v = lookers.values.toList(); if (v.size < 2) return 0f
+        val dx = v[0][0] - v[1][0]; val dy = v[0][1] - v[1][1]
+        return kotlin.math.sqrt(dx * dx + dy * dy)
     }
     fun touchMove(id: Int, x: Float, y: Float) {
         val p = pointers[id] ?: return
@@ -167,15 +206,28 @@ class App(val platform: Platform) {
         }
         if (abs(x - p.sx) + abs(y - p.sy) > 24f) p.moved = true
         if (screen == Screen.LEVELS || screen == Screen.NETWORK) { scroll += (y - p.y) }
+        val lk = lookers[id]
+        if (lk != null && active3d) {
+            if (lookers.size >= 2) {
+                lk[0] = x; lk[1] = y
+                val d = lookerDist()
+                if (pinchD > 1f && d > 1f) view3.cam.pinch(d / pinchD)
+                pinchD = d
+            } else if (p.moved) {
+                view3.cam.drag((x - lk[0]) / lastW.coerceAtLeast(1f), (y - lk[1]) / lastH.coerceAtLeast(1f))
+                lk[0] = x; lk[1] = y
+            }
+        }
         p.x = x; p.y = y
     }
     fun touchUp(id: Int, x: Float, y: Float) {
         stickOrigin.remove(id)
+        if (lookers.remove(id) != null && lookers.size < 2) pinchD = 0f
         if (id == dragId) { dragId = -1; dragKey = null; saveControls() }
         val p = pointers.remove(id) ?: return
         if (!p.moved && System.currentTimeMillis() - p.t < 600) taps.add(floatArrayOf(p.sx, p.sy))
     }
-    fun touchCancel(id: Int) { pointers.remove(id); stickOrigin.remove(id); if (id == dragId) { dragId = -1; dragKey = null } }
+    fun touchCancel(id: Int) { pointers.remove(id); stickOrigin.remove(id); lookers.remove(id); if (id == dragId) { dragId = -1; dragKey = null } }
     fun keyDown(k: Int) { if (keys.add(k)) keyPresses.add(k) }
     fun keyUp(k: Int) { keys.remove(k) }
     fun back() = keyPresses.add(Key.BACK)
@@ -196,6 +248,13 @@ class App(val platform: Platform) {
         while (acc >= Phys.DT && steps < 5) { fixedTick(g); acc -= Phys.DT; steps++ }
         if (steps == 5) acc = 0f
         renderer.alpha = if (paused && session?.mode == Session.LOCAL) 1f else (acc / Phys.DT).coerceIn(0f, 1f)
+        if (active3d) {
+            val s = session!!; val sim = s.sim!!
+            view3.alpha = renderer.alpha
+            view3.cam.style = cam3dStyle
+            view3.cam.aspect = g.width / g.height.coerceAtLeast(1f)
+            view3.update(sim, if (paused && s.mode == Session.LOCAL) 0f else d, time, s.localIdx)
+        }
         handleTaps()
         render(g, ui, d)
         dripSounds()
@@ -308,6 +367,7 @@ class App(val platform: Platform) {
     }
 
     private fun dripSounds() {
+        if (draw3d) return
         val sim = session?.sim ?: return
         val fl = renderer.flora ?: return
         if (screen != Screen.GAME || fl.level !== sim.level || fl.landed.isEmpty()) return
@@ -369,7 +429,7 @@ class App(val platform: Platform) {
         // host: both have shopped — off we go
         if (s.mode == Session.HOST && screen == Screen.SHOP && shopReady[s.localIdx] && s.remoteReady) startFromShop()
         if (s.toLobby) { s.toLobby = false; if (s.mode == Session.CLIENT) { screen = Screen.LOBBY; s.sim = null } }
-        for (m in s.marks) { renderer.pings.add(Ping(m[0], m[1], m[2].toInt())); sfx(Sfx.PING, 0.7f) }
+        for (m in s.marks) { val pg = Ping(m[0], m[1], m[2].toInt()); if (draw3d) view3.pings.add(pg) else renderer.pings.add(pg); sfx(Sfx.PING, 0.7f) }
         s.marks.clear()
 
         if (screen != Screen.GAME || s.sim == null) return
@@ -379,7 +439,7 @@ class App(val platform: Platform) {
         val sim = s.sim ?: return
         for (e in s.events) {
             val type = e[0].toInt()
-            renderer.onEvent(type, e[1], e[2], e[3].toInt())
+            if (draw3d) view3.onEvent(type, e[1], e[2], e[3].toInt()) else renderer.onEvent(type, e[1], e[2], e[3].toInt())
             val who = e[3].toInt()
             val vol = if (type == Ev.JUMP || type == Ev.LAND) (if (s.localIdx < 0 || who == s.localIdx) 0.6f else 0.35f) else 1f
             // natural variation (no two jumps sound alike), stereo position and distance
@@ -425,8 +485,9 @@ class App(val platform: Platform) {
             if (liq != 0 && liquidIn[p] == 0) {
                 listener(sim, lis)
                 sfx(Sfx.SPLASH, 0.85f * vol, thick * (0.92f + 0.16f * sndRnd.nextFloat()), panAt(fx)); sloshT[p] = 0.5f
-                renderer.particles.droplets(fx, surf, if (liq == T.GOO) 12 else 20, (if (liq == T.GOO) 3.5f else 5f) * (0.6f + 0.4f * min(1f, abs(sim.pvy[p]) / 10f)), liqCol)
-                renderer.ripple(fx, cy, time, 1.3f)
+                val sp = (if (liq == T.GOO) 3.5f else 5f) * (0.6f + 0.4f * min(1f, abs(sim.pvy[p]) / 10f))
+                if (draw3d) splash3(fx, surf, if (liq == T.GOO) 12 else 20, sp, liqCol)
+                else { renderer.particles.droplets(fx, surf, if (liq == T.GOO) 12 else 20, sp, liqCol); renderer.ripple(fx, cy, time, 1.3f) }
             }
             liquidIn[p] = liq
             val moving = abs(sim.pvx[p]) > 0.5f
@@ -436,8 +497,8 @@ class App(val platform: Platform) {
                 if (sloshT[p] <= 0f) {
                     listener(sim, lis)
                     sfx(Sfx.SLOSH, (if (moving) 0.6f else 0.32f) * vol, thick * (0.85f + 0.3f * sndRnd.nextFloat()), panAt(fx))
-                    renderer.ripple(fx, cy, time, if (moving) 0.7f else 0.35f)
-                    if (moving) renderer.particles.droplets(fx, surf, 4, 2.2f, liqCol)
+                    if (draw3d) { if (moving) splash3(fx, surf, 4, 2.2f, liqCol) }
+                    else { renderer.ripple(fx, cy, time, if (moving) 0.7f else 0.35f); if (moving) renderer.particles.droplets(fx, surf, 4, 2.2f, liqCol) }
                     sloshT[p] = 0.45f + 0.45f * sndRnd.nextFloat()
                 }
                 stepDist[p] = 0f
@@ -454,9 +515,19 @@ class App(val platform: Platform) {
                     }
                     listener(sim, lis)
                     sfx(surface, (0.35f + 0.15f * sndRnd.nextFloat()) * vol, 0.85f + 0.3f * sndRnd.nextFloat(), panAt(fx))
-                    renderer.particles.dust(fx, sim.py[p] + Phys.PH, 2, 0.5f, -sim.pface[p].toFloat())
+                    if (draw3d) view3.particles.dust(fx, sim.py[p] + Phys.PH, 2, 0.5f, -sim.pface[p].toFloat())
+                    else renderer.particles.dust(fx, sim.py[p] + Phys.PH, 2, 0.5f, -sim.pface[p].toFloat())
                 }
             } else stepDist[p] = 0.6f
+        }
+    }
+
+    /** Droplets thrown up from a pool in the 3D view. */
+    private fun splash3(x: Float, surf: Float, n: Int, speed: Float, col: Int) {
+        val pt = view3.particles
+        repeat(n) {
+            pt.add(x + (pt.rnd() - 0.5f) * 0.4f, surf, (pt.rnd() - 0.5f) * 0.9f, (pt.rnd() - 0.5f) * speed * 0.6f, -speed * (0.4f + pt.rnd() * 0.6f),
+                (pt.rnd() - 0.5f) * speed * 0.4f, 0.6f + pt.rnd() * 0.3f, 0.045f + pt.rnd() * 0.03f, col, 14f, 2)
         }
     }
 
@@ -613,6 +684,7 @@ class App(val platform: Platform) {
         val nowPressed = HashSet<String>()
         if (!paused) {
             for ((id, p) in pointers) {
+                if (lookers.containsKey(id)) continue
                 val o = stickOrigin[id]
                 if (o != null) {
                     val who = o[2].toInt()
@@ -834,6 +906,18 @@ class App(val platform: Platform) {
         if (hintT > 0f) { hintT = 0f; return }
         if (paused || s.sim?.phase == Sim.WIN) return
         if (overBtn(x, y) != null) return
+        if (active3d) {
+            // the ray through the finger meets the plane the heroes walk in
+            val lv = s.sim?.level ?: return
+            if (!view3.cam.pick(x / lastW.coerceAtLeast(1f), y / lastH.coerceAtLeast(1f), pick3)) return
+            val wx = pick3[0]; val wy = pick3[1]
+            if (wx < -1f || wy < -1f || wx > lv.cols + 1f || wy > lv.rows + 1f) return
+            val who = if (s.localIdx < 0) (if (x < lastW / 2) ION else SPORE) else s.localIdx
+            view3.pings.add(Ping(wx, wy, who))
+            sfx(Sfx.PING, 0.7f)
+            s.sendMark(wx, wy, who)
+            return
+        }
         val wx = renderer.toWorldX(x); val wy = renderer.toWorldY(y)
         if (wx < 0 || wy < 0 || wx > (s.sim?.level?.cols ?: Level.W) || wy > (s.sim?.level?.rows ?: Level.H)) return
         val who = if (s.localIdx < 0) (if (x < renderer.ox + Level.W * renderer.scale / 2) ION else SPORE) else s.localIdx
@@ -858,7 +942,7 @@ class App(val platform: Platform) {
 
     // ================================================================== flows
     private fun startLocal() {
-        session = Session(Session.LOCAL, null, diff = difficulty).also { it.skins[0] = mySkin[0]; it.skins[1] = mySkin[1] }
+        session = Session(Session.LOCAL, null, diff = difficulty).also { it.skins[0] = mySkin[0]; it.skins[1] = mySkin[1]; it.view3d = mode3d && can3d }
         screen = Screen.LEVELS
     }
 
@@ -922,7 +1006,7 @@ class App(val platform: Platform) {
     private fun onConnected(c: Connection, mode: Int) {
         beacon?.stop(); beacon = null
         val s = Session(mode, c, diff = difficulty)
-        if (mode == Session.HOST) s.skins[s.hostRole] = mySkin[s.hostRole]
+        if (mode == Session.HOST) { s.skins[s.hostRole] = mySkin[s.hostRole]; s.view3d = mode3d && can3d }
         session = s
         s.sendHello(playerName, unlocked)
         if (mode == Session.HOST) s.sendLobby(lobbyLevel)
@@ -948,6 +1032,13 @@ class App(val platform: Platform) {
         Levels.all[idx].gems.indices.forEach { i -> if (gemOwned(idx, i)) ghosts = ghosts or (1L shl i) }
         renderer.ghostGems = ghosts
         renderer.resetVisuals()
+        view3.reset()
+        lookers.clear(); pinchD = 0f
+        if (draw3d && platform.prefGet("hint3d") != "1") { platform.prefPut("hint3d", "1"); toastMsg("3D: проведите по свободной части экрана — осмотреться, щипок — приблизить") }
+        if (s.mode == Session.CLIENT && s.view3d && !can3d && s.levelIndex == idx && !warned3d) {
+            warned3d = true
+            toastMsg(if (broken3d) "3D не запустилось на этом устройстве — вы играете в 2D" else "Хост выбрал 3D, но это устройство его не тянет — вы играете в 2D")
+        }
         lobbyLevel = idx
         hintT = 8f
         paused = false
@@ -976,6 +1067,54 @@ class App(val platform: Platform) {
         while (g.textWidth(label2, ts, true) > w * 0.92f && label2.length > 4) label2 = label2.dropLast(2) + "…"
         g.text(label2, x + w / 2, y + h * 0.5f + ts * 0.36f, ts, if (enabled) Col.WHITE else Col.rgb(0x8890A8), 1, true)
         if (enabled) hit(x, y, w, h, action)
+    }
+
+    /**
+     * The 2D / 3D switch. Solo it can be flipped any time before a level; online the host picks
+     * it and once the first level starts it holds for the whole session (the client only sees it).
+     */
+    private fun modeSwitch(g: Gfx, x: Float, y: Float, w: Float, h: Float) {
+        val s = session
+        val on3d = s?.view3d ?: mode3d
+        val locked = s != null && (s.mode == Session.CLIENT || (s.mode == Session.HOST && s.modeLocked))
+        val r = h * 0.5f
+        g.fillRoundRect(x, y + h * 0.06f, w, h, r, Fill.solid(Col.alpha(Col.BLACK, 0.35f)))
+        g.fillRoundRect(x, y, w, h, r, Fill.solid(Col.argb(215, 14, 18, 34)))
+        g.strokeRoundRect(x, y, w, h, r, max(1.5f, h * 0.04f), Col.argb(if (locked) 90 else 160, 120, 150, 255))
+        val half = w / 2
+        val sx = if (on3d) x + half else x
+        val selC = if (locked) Col.rgb(0x4A5070) else if (on3d) Col.rgb(0x8A5AD8) else Col.rgb(0x2F7BFF)
+        g.fillRoundRect(sx + h * 0.07f, y + h * 0.07f, half - h * 0.14f, h * 0.86f, r * 0.86f, Fill.linear(sx, y, Col.lighten(selC, 0.2f), sx, y + h, Col.darken(selC, 0.2f)))
+        val fs = h * 0.44f
+        val dim = Col.argb(150, 200, 210, 255)
+        g.text("2D", x + half * 0.5f, y + h * 0.5f + fs * 0.36f, fs, if (!on3d) Col.WHITE else dim, 1, true)
+        g.text("3D", x + half * 1.5f, y + h * 0.5f + fs * 0.36f, fs, if (on3d) Col.WHITE else if (can3d) dim else Col.argb(80, 200, 210, 255), 1, true)
+        if (locked) {
+            // a small padlock on the selected half
+            val lx = sx + half - h * 0.42f; val ly = y + h * 0.3f; val lw = h * 0.22f
+            g.strokeOval(lx + lw * 0.15f, ly - lw * 0.45f, lw * 0.7f, lw * 0.9f, h * 0.04f, Col.argb(220, 230, 235, 255))
+            g.fillRoundRect(lx, ly, lw, lw * 0.8f, lw * 0.15f, Fill.solid(Col.argb(230, 230, 235, 255)))
+        }
+        hit(x, y, w, h) {
+            when {
+                s != null && s.mode == Session.CLIENT -> toastMsg("Режим игры выбирает хост")
+                locked -> toastMsg("Режим выбран на всю игру. Чтобы сменить — создайте игру заново")
+                !on3d && !can3d -> toastMsg(if (broken3d) "3D не запустилось на этом устройстве" else "3D недоступно: телефону нужен OpenGL ES 3.0")
+                else -> chooseMode3d(!on3d)
+            }
+        }
+    }
+
+    private fun chooseMode3d(on: Boolean) {
+        val s = session
+        // online the choice is the host's, and only until the first level starts
+        if (s != null && (s.mode == Session.CLIENT || (s.mode == Session.HOST && s.modeLocked))) return
+        mode3d = on; platform.prefPut("mode3d", if (on) "1" else "0")
+        if (s != null) {
+            s.view3d = on && can3d
+            if (s.mode == Session.HOST) s.sendLobby(lobbyLevel)
+        }
+        toastMsg(if (on) "3D: вид из-за плеча героя. Проведите по экрану — осмотреться, щипок — приблизить" else "2D: классический вид сбоку")
     }
 
     private fun panel(g: Gfx, x: Float, y: Float, w: Float, h: Float) {
@@ -1019,7 +1158,7 @@ class App(val platform: Platform) {
             Screen.SHOP -> drawShop(g)
         }
         if (showFps) {
-            val st = platform.graphicsStatus()
+            val st = if (active3d) status3d() else platform.graphicsStatus()
             val txt = "FPS ${fpsEma.toInt()}" + if (st.isNotEmpty()) " · $st" else ""
             g.text(txt, g.width - 8f, g.height - 10f, g.height * 0.026f, Col.argb(220, 140, 255, 140), 2, true)
         }
@@ -1028,8 +1167,10 @@ class App(val platform: Platform) {
             val s = g.height * 0.04f
             val w = g.textWidth(message, s, true) + s * 2
             val a = min(1f, messageT)
-            g.fillRoundRect(g.width / 2 - w / 2, g.height * 0.86f, w, s * 2.2f, s, Fill.solid(Col.alpha(Col.argb(230, 30, 20, 40), a)))
-            g.text(message, g.width / 2, g.height * 0.86f + s * 1.45f, s, Col.alpha(Col.WHITE, a), 1, true)
+            // in a level the bottom belongs to the controls: show it under the level's tip instead
+            val my = g.height * if (screen == Screen.GAME) 0.25f else 0.86f
+            g.fillRoundRect(g.width / 2 - w / 2, my, w, s * 2.2f, s, Fill.solid(Col.alpha(Col.argb(230, 30, 20, 40), a)))
+            g.text(message, g.width / 2, my + s * 1.45f, s, Col.alpha(Col.WHITE, a), 1, true)
         }
         hits = nextHits
     }
@@ -1069,7 +1210,13 @@ class App(val platform: Platform) {
         y += bh * 1.2f
         button(g, bx, y, bw * 0.49f, bh, "Один экран", Col.rgb(0x2E9E5B), small = true) { startLocal() }
         button(g, bx + bw * 0.51f, y, bw * 0.49f, bh, "Настройки", Col.rgb(0x6A4BC4), small = true) { screen = Screen.SETTINGS }
-        g.text("Кооперативная головоломка для двоих · 30 уровней", w / 2, h * 0.97f, h * 0.028f, Col.argb(150, 200, 210, 255), 1)
+        // how the world is shown: chosen here before a level (online the host decides in the lobby)
+        y += bh * 1.17f
+        val sh = bh * 0.66f
+        g.text("Режим игры", bx + bw * 0.47f, y + sh * 0.5f + h * 0.012f, h * 0.034f, Col.rgb(0xBFD8FF), 2, true)
+        modeSwitch(g, bx + bw * 0.51f, y, bw * 0.49f, sh)
+        val about = if (!can3d) "3D недоступно на этом устройстве" else if (mode3d) "3D — вид от третьего лица, как в больших играх" else "2D — классический вид сбоку"
+        g.text("$about · 60 уровней для двоих", w / 2, h * 0.985f, h * 0.024f, Col.argb(150, 200, 210, 255), 1)
     }
 
     private fun drawSettings(g: Gfx) {
@@ -1078,7 +1225,8 @@ class App(val platform: Platform) {
         title(g, "Настройки", h * 0.13f, h * 0.08f)
         val pw = min(w * 0.6f, h * 1.3f); val px = w / 2 - pw / 2
         panel(g, px, h * 0.17f, pw, h * 0.71f)
-        val bh = h * 0.052f
+        val nRows = if (can3d) 12 else 10
+        val bh = min(h * 0.052f, h * 0.665f / (nRows * 1.17f))
         var y = h * 0.188f
         val lx = px + pw * 0.05f
         fun row(label: String, value: String, action: () -> Unit) {
@@ -1101,6 +1249,16 @@ class App(val platform: Platform) {
         row("Подсказки ритма", if (hintsOn) "Вкл" else "Выкл") {
             hintsOn = !hintsOn; platform.prefPut("hints", if (hintsOn) "1" else "0")
             toastMsg(if (hintsOn) "Над героем появится таймер: ЖДИ, ИДИ! или ПРЫГАЙ!" else "Подсказки ритма выключены")
+        }
+        if (can3d) {
+            row("3D-графика", Quality3.NAMES[quality3d]) {
+                quality3d = (quality3d + 1) % 4; platform.prefPut("q3d", "$quality3d")
+                toastMsg(when (quality3d) { 0 -> "Авто: качество подстраивается под телефон"; 1 -> "Низкая: без теней от солнца — для слабых телефонов"; 2 -> "Средняя: тени и свечение"; else -> "Высокая: мягкие тени и полное разрешение" })
+            }
+            row("3D-камера", if (cam3dStyle == 0) "Из-за плеча" else "Сбоку") {
+                cam3dStyle = 1 - cam3dStyle; platform.prefPut("cam3d", "$cam3dStyle")
+                toastMsg(if (cam3dStyle == 0) "Камера за спиной героя, как в MMORPG" else "Камера сбоку и чуть сверху — видно больше уровня")
+            }
         }
         row("FPS на экране", if (showFps) "Вкл" else "Выкл") { showFps = !showFps; platform.prefPut("fps", if (showFps) "1" else "0") }
         row("Управление", "Настроить…") { editLocal = session?.mode == Session.LOCAL; selectedKey = null; screen = Screen.CONTROLS }
@@ -1337,7 +1495,7 @@ class App(val platform: Platform) {
                 onSkin = if (me) ({ d -> val n = (s.skins[who] + d + Skins.COUNT) % Skins.COUNT; mySkin[who] = n; platform.prefPut("skin$who", "$n"); if (s.mode == Session.HOST) { s.skins[who] = n; s.sendLobby(lobbyLevel) } else s.sendSkin(who, n) }) else null)
         }
         g.text("Нажмите на карточку героя, чтобы играть за него · стрелки — выбор персонажа", w / 2, h * 0.62f, h * 0.026f, Col.argb(170, 220, 230, 255), 1)
-        g.text("Сложность: ${Diff.NAMES[s.diff]}" + (if (s.mode == Session.HOST) "" else "  (выбирает хост)"), w / 2, h * 0.67f, h * 0.035f, diffColor(s.diff), 1, true)
+        g.text("Сложность: ${Diff.NAMES[s.diff]} · Режим: ${if (s.view3d) "3D" else "2D"}" + (if (s.mode == Session.HOST) "" else "  (выбирает хост)"), w / 2, h * 0.67f, h * 0.035f, diffColor(s.diff), 1, true)
         val ping = if (s.rttMs >= 0) "Пинг: ${s.rttMs} мс" else ""
         g.text(ping, w * 0.97f, h * 0.06f, h * 0.03f, Col.argb(180, 200, 255, 200), 2)
         val bh = h * 0.09f
@@ -1354,6 +1512,15 @@ class App(val platform: Platform) {
             g.text("Хост выбирает уровень$dots", w / 2, y + bh * 0.6f, h * 0.04f, Col.WHITE, 1, true)
         }
         button(g, w / 2 - bw / 2, y + bh * 1.25f, bw, bh * 0.8f, "Выйти", Col.rgb(0x7A3A4A), small = true) { leaveSession() }
+        // 2D or 3D for the whole session: the host picks, the first level locks it
+        val mx = w / 2 - bw * 1.55f; val my = y + bh * 1.25f
+        modeSwitch(g, mx, my, bw, bh * 0.8f)
+        val note = when {
+            s.mode == Session.CLIENT -> if (s.view3d && !can3d) "Хост выбрал 3D — у вас будет 2D" else "Режим выбирает хост"
+            s.modeLocked -> "Режим выбран на всю игру"
+            else -> "Режим на всю игру — выберите до старта"
+        }
+        g.text(note, mx + bw / 2, my + bh * 0.8f + h * 0.03f, h * 0.024f, Col.argb(170, 220, 230, 255), 1)
     }
 
     private fun drawLevels(g: Gfx) {
@@ -1373,6 +1540,7 @@ class App(val platform: Platform) {
             }
             if (ch == 2) g.text("продолжение следует", tx + tw / 2, h * 0.095f + th0 + h * 0.022f, h * 0.02f, Col.argb(170, 200, 200, 230), 1)
         }
+        if (s == null || s.mode != Session.CLIENT) modeSwitch(g, w - h * 0.33f, h * 0.018f, h * 0.3f, h * 0.056f)
         val cols = 6; val rows = 5
         val gw = min(w * 0.8f, h * 0.96f)
         val cell = gw / cols
@@ -1609,11 +1777,18 @@ class App(val platform: Platform) {
         val th = Pal.THEMES[lv.world.coerceIn(0, 4)]
         tint = th.top
         val topBar = g.height * 0.075f
-        renderer.skins[0] = s.skins[0]; renderer.skins[1] = s.skins[1]
-        renderer.layout(world, topBar)
         renderer.hintsOn = hintsOn
-        renderer.drawBackground(world, th, lv.world, time)
-        renderer.drawWorld(world, sim, time, s.localIdx, dt)
+        if (active3d) {
+            // the world is drawn in 3D under this layer (frame3d); here only what floats over it
+            renderer.drawHints3d(g, sim, time, s.localIdx, view3.cam, hintStrips)
+            for (p in 0..1) if (s.localIdx < 0 || p != s.localIdx) offscreenArrow3d(g, sim, p, topBar)
+        } else {
+            hintStrips.clear()
+            renderer.skins[0] = s.skins[0]; renderer.skins[1] = s.skins[1]
+            renderer.layout(world, topBar)
+            renderer.drawBackground(world, th, lv.world, time)
+            renderer.drawWorld(world, sim, time, s.localIdx, dt)
+        }
 
         // top bar
         g.fillRect(0f, 0f, g.width, topBar, Fill.linear(0f, 0f, Col.argb(230, 8, 10, 20), 0f, topBar, Col.argb(160, 8, 10, 20)))
@@ -1699,7 +1874,102 @@ class App(val platform: Platform) {
         if (sim.phase == Sim.WIN && winShownFor == lv.index) drawWin(g, s, sim)
         else if (paused) drawPause(g, s)
         if (!s.connected && s.mode != Session.LOCAL) drawDisconnected(g, s)
+        // the world under this layer may still show the last level: cover it until the new one is built
+        if (active3d && !ready3d) drawLoading3d(g, lv)
     }
+
+    /** In 3D a hero out of sight (the partner, or one of two on a shared screen) gets an arrow at the edge of the screen. */
+    private fun offscreenArrow3d(g: Gfx, sim: Sim, p: Int, topBar: Float) {
+        if (sim.phase == Sim.DEAD && sim.deadWho == p) return
+        val a = view3.anim[p]
+        val x = (if (a.rx.isNaN()) sim.px[p] else a.rx) + Phys.PW / 2
+        val y = -((if (a.ry.isNaN()) sim.py[p] else a.ry) + Phys.PH / 2)
+        val cam = view3.cam
+        val front = cam.project(x, y, 0f, pick3)
+        if (front && pick3[0] in 0.03f..0.97f && pick3[1] * g.height in topBar..(g.height * 0.97f)) return
+        // screen right is world +x and screen up is world +y (the camera never turns past the side)
+        var dx = if (front) pick3[0] - 0.5f else x - cam.tx
+        var dy = if (front) pick3[1] - 0.5f else -(y - cam.ty)
+        val l = kotlin.math.sqrt(dx * dx + dy * dy).coerceAtLeast(1e-4f)
+        dx /= l; dy /= l
+        val cx = g.width / 2 + dx * g.width * 0.44f
+        val cy = (g.height + topBar) / 2 + dy * (g.height - topBar) * 0.4f
+        val c = if (p == ION) Pal.ION else Pal.SPORE
+        val r = g.height * 0.035f * (1f + 0.08f * sin(time * 6f))
+        val ang = kotlin.math.atan2(dy, dx)
+        g.save(); g.translate(cx, cy); g.rotate(ang)
+        g.fillOval(-r * 1.25f, -r * 1.25f, r * 2.5f, r * 2.5f, Fill.radial(0f, 0f, r * 1.25f, Col.argb(150, 8, 10, 20), Col.argb(0, 8, 10, 20)))
+        g.fillPoly(floatArrayOf(r, -r * 0.55f, -r * 0.55f), floatArrayOf(0f, -r * 0.7f, r * 0.7f), 3, Fill.solid(c))
+        g.restore()
+        val far = kotlin.math.sqrt((x - cam.tx) * (x - cam.tx) + (y - cam.ty) * (y - cam.ty)).toInt()
+        g.text("${Skins.name(p, session?.skins?.get(p) ?: 0)} · $far м", cx - dx * r * 2.2f, cy - dy * r * 2.2f + r * 0.35f, r * 0.62f, Col.alpha(c, 0.95f), 1, true)
+    }
+
+    // ================================================================== 3D world
+    /**
+     * Draws the 3D world into the current GL framebuffer ([w] x [h] pixels). Call it on the GL
+     * thread right after [frame], while [active3d]: the interface drawn by [frame] goes on top.
+     * Returns false when nothing was drawn (3D is off, or it failed and the game fell back to 2D).
+     */
+    fun frame3d(gl: Gl, w: Int, h: Int, dt: Float): Boolean {
+        if (!active3d) return false
+        val s = session ?: return false
+        val sim = s.sim ?: return false
+        // building a level takes a moment: let the loading screen reach the display first
+        if (r3?.ready(sim) != true && loadSkip == 0) { loadSkip = 1; return false }
+        loadSkip = 0
+        return try {
+            val r = r3 ?: Render3D(gl).also { r3 = it }
+            r.quality = quality3d
+            r.ghostGems = renderer.ghostGems
+            r.hintStrips = hintStrips
+            r.draw(view3, sim, w, h, time, if (paused && s.mode == Session.LOCAL) 0f else dt, s.skins, s.localIdx)
+            true
+        } catch (e: Throwable) {
+            platform.log("3D renderer failed: ${e.stackTraceToString().take(1500)}")
+            broken3d = true
+            r3 = null
+            toastMsg("3D не запустилось на этом устройстве — игра переключена в 2D")
+            false
+        }
+    }
+
+    private var loadSkip = 0
+    /** The 3D world of the current level is built (until then a loading screen covers it). */
+    private val ready3d: Boolean get() { val r = r3 ?: return false; val sim = session?.sim ?: return false; return r.ready(sim) }
+
+    /** The platform cannot draw 3D at all (no OpenGL ES 3 context): play in 2D from now on. */
+    fun fail3d(why: String) {
+        if (broken3d) return
+        platform.log("3D unavailable: $why")
+        broken3d = true; r3 = null
+        toastMsg("3D не запустилось на этом устройстве — игра переключена в 2D")
+    }
+
+    private fun drawLoading3d(g: Gfx, lv: Level) {
+        val h = g.height; val w = g.width
+        g.fillRect(0f, 0f, w, h, Fill.linear(0f, 0f, Col.rgb(0x0C1228), 0f, h, Col.rgb(0x04050B)))
+        val th = Pal.THEMES[lv.world.coerceIn(0, 4)]
+        g.setAdditive(true)
+        g.fillOval(w / 2 - h * 0.6f, h * 0.2f, h * 1.2f, h * 0.6f, Fill.radial(w / 2, h * 0.5f, h * 0.6f, Col.alpha(th.topLight, 0.16f), Col.withA(th.topLight, 0)))
+        g.setAdditive(false)
+        title(g, "${lv.index + 1}. ${lv.name}", h * 0.42f, h * 0.07f)
+        val cx = w / 2; val cy = h * 0.56f; val r = h * 0.035f
+        for (i in 0 until 8) {
+            val a = time * 4f + i * PI.toFloat() / 4
+            g.fillOval(cx + cos(a) * r - r * 0.18f, cy + sin(a) * r - r * 0.18f, r * 0.36f, r * 0.36f, Fill.solid(Col.alpha(if (i % 2 == 0) Pal.ION_GLOW else Pal.SPORE_GLOW, (i + 1) / 8f)))
+        }
+        g.text("Строим 3D-мир…", w / 2, h * 0.68f, h * 0.032f, Col.argb(200, 200, 215, 255), 1)
+    }
+
+    /** Stats of the 3D renderer for the FPS overlay ("" when 3D is off). */
+    fun status3d(): String { val r = r3 ?: return ""; return "3D ${Quality3.NAMES[quality3d]} · ${(r.scale * 100).toInt()}% · ${r.drawCalls} dc" }
+
+    /** The GL context is gone: its objects died with it, so just forget them (no GL calls). */
+    fun drop3d() { r3 = null }
+
+    /** Frees the 3D renderer's GPU objects (the GL context must be current). */
+    fun free3d() { try { r3?.free() } catch (_: Throwable) {}; r3 = null }
 
     private fun wrap(g: Gfx, text: String, size: Float, maxW: Float): List<String> {
         val out = ArrayList<String>()

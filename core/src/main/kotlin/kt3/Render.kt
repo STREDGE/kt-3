@@ -2409,17 +2409,11 @@ class Renderer {
 
     private fun drawHints(g: Gfx, sim: Sim, time: Float, local: Int) {
         if (!hintsOn || sim.phase != Sim.PLAY) return
-        val rh = rhythm.takeIf { it?.level === sim.level } ?: RhythmHints(sim.level).also { rhythm = it }
         for (p in 0..1) {
             if (local >= 0 && p != local) continue
-            val h = hints[p]
-            rh.compute(sim, p, dt(sim), h)
-            if (h.kind != 0) hintKind[p] = h.kind
-            hintA[p] = if (h.kind != 0) min(1f, hintA[p] + 0.12f) else max(0f, hintA[p] - 0.08f)
-            val a = hintA[p]
+            val a = hintFor(sim, p)
             if (a <= 0f) continue
-            val kind = hintKind[p]
-            val col = when (kind) { 1 -> Col.rgb(0xFF5A4A); 2 -> Col.rgb(0x52F08A); else -> Col.rgb(0xFFD84A) }
+            val h = hints[p]
             val cx = ipx(sim, p) + Phys.PW / 2; val cy = ipy(sim, p) - 0.78f
             // the stretch of floor the hazard sweeps: red while it is dangerous, green while it is clear
             if (h.kind == 1 || h.kind == 2) {
@@ -2428,23 +2422,65 @@ class Renderer {
                 g.fillRect(h.x0, h.y - 0.05f, h.x1 - h.x0, 0.1f, Fill.linear(h.x0, h.y - 0.05f, Col.alpha(zc, 0.5f * a), h.x0, h.y + 0.05f, Col.alpha(zc, 0.1f * a)))
                 g.setAdditive(false)
             }
-            // the timer: a dark disc, a ring that runs down, and a word above it
-            val pop = if (kind == 2 || (kind == 3 && h.secs < 0.3f)) 1f + 0.12f * sin(time * 14f) else 1f
-            val r = 0.44f * pop
-            g.fillOval(cx - r, cy - r, r * 2, r * 2, Fill.radial(cx, cy - r * 0.3f, r, Col.argb((190 * a).toInt(), 30, 34, 46), Col.argb((200 * a).toInt(), 8, 10, 16)))
-            val ring = when (kind) { 1 -> (h.secs / 2f).coerceIn(0f, 1f); 2 -> h.frac; else -> (h.secs / 1.33f).coerceIn(0f, 1f) }
-            val m = 28
-            for (q in 0..m) { val an = -PI.toFloat() / 2 + 2 * PI.toFloat() * ring * q / m; xs[q] = cx + cos(an) * r * 0.86f; ys[q] = cy + sin(an) * r * 0.86f }
-            g.strokePoly(xs, ys, m + 1, false, 0.07f, Col.alpha(col, a))
-            val inner = when (kind) {
-                1 -> "%.1f".format(h.secs.coerceAtMost(9.9f))
-                2 -> if (sim.pface[p] >= 0) "→" else "←"
-                else -> if (h.secs < 0.3f) "!" else "↑"
-            }
-            g.text(inner, cx, cy + 0.12f, if (kind == 1) 0.32f else 0.4f, Col.alpha(Col.WHITE, a), 1, true)
-            val word = when (kind) { 1 -> "ЖДИ"; 2 -> "ИДИ!"; else -> if (h.secs < 0.3f) "ПРЫГАЙ!" else "ПРЫЖОК" }
-            g.text(word, cx, cy - r - 0.1f, 0.3f, Col.alpha(col, a), 1, true)
+            hintBadge(g, sim, p, cx, cy, a, time)
         }
+    }
+
+    /**
+     * The same timers in the 3D view: the badge floats over the hero's head (projected with the
+     * 3D camera, drawn flat on the HUD); the swept floor goes to [strips] (x0, x1, floor y,
+     * danger 0/1, alpha) for the 3D renderer to light up.
+     */
+    fun drawHints3d(g: Gfx, sim: Sim, time: Float, local: Int, cam: Cam3, strips: ArrayList<FloatArray>) {
+        strips.clear()
+        if (!hintsOn || sim.phase != Sim.PLAY) return
+        for (p in 0..1) {
+            if (local >= 0 && p != local) continue
+            val a = hintFor(sim, p)
+            if (a <= 0f) continue
+            val h = hints[p]
+            if (h.kind == 1 || h.kind == 2) strips += floatArrayOf(h.x0, h.x1, h.y, if (h.dangerNow) 1f else 0f, a)
+            val wx = ipx(sim, p) + Phys.PW / 2; val wy = -(ipy(sim, p) - 0.9f)
+            if (!cam.project(wx, wy, 0f, pr3)) continue
+            val u = (cam.unitAt(wx, wy, 0f) * g.height).coerceIn(g.height * 0.05f, g.height * 0.09f)
+            g.save()
+            g.translate(pr3[0] * g.width, pr3[1] * g.height); g.scale(u, u)
+            hintBadge(g, sim, p, 0f, 0f, a, time)
+            g.restore()
+        }
+    }
+    private val pr3 = FloatArray(2)
+
+    /** Works out player [p]'s hint for this frame and fades it in or out; returns its opacity. */
+    private fun hintFor(sim: Sim, p: Int): Float {
+        val rh = rhythm.takeIf { it?.level === sim.level } ?: RhythmHints(sim.level).also { rhythm = it }
+        val h = hints[p]
+        rh.compute(sim, p, dt(sim), h)
+        if (h.kind != 0) hintKind[p] = h.kind
+        hintA[p] = if (h.kind != 0) min(1f, hintA[p] + 0.12f) else max(0f, hintA[p] - 0.08f)
+        return hintA[p]
+    }
+
+    /** The timer: a dark disc, a ring that runs down and a word above it, centred at ([cx], [cy]) in tiles. */
+    private fun hintBadge(g: Gfx, sim: Sim, p: Int, cx: Float, cy: Float, a: Float, time: Float) {
+        val h = hints[p]
+        val kind = hintKind[p]
+        val col = when (kind) { 1 -> Col.rgb(0xFF5A4A); 2 -> Col.rgb(0x52F08A); else -> Col.rgb(0xFFD84A) }
+        val pop = if (kind == 2 || (kind == 3 && h.secs < 0.3f)) 1f + 0.12f * sin(time * 14f) else 1f
+        val r = 0.44f * pop
+        g.fillOval(cx - r, cy - r, r * 2, r * 2, Fill.radial(cx, cy - r * 0.3f, r, Col.argb((190 * a).toInt(), 30, 34, 46), Col.argb((200 * a).toInt(), 8, 10, 16)))
+        val ring = when (kind) { 1 -> (h.secs / 2f).coerceIn(0f, 1f); 2 -> h.frac; else -> (h.secs / 1.33f).coerceIn(0f, 1f) }
+        val m = 28
+        for (q in 0..m) { val an = -PI.toFloat() / 2 + 2 * PI.toFloat() * ring * q / m; xs[q] = cx + cos(an) * r * 0.86f; ys[q] = cy + sin(an) * r * 0.86f }
+        g.strokePoly(xs, ys, m + 1, false, 0.07f, Col.alpha(col, a))
+        val inner = when (kind) {
+            1 -> "%.1f".format(h.secs.coerceAtMost(9.9f))
+            2 -> if (sim.pface[p] >= 0) "→" else "←"
+            else -> if (h.secs < 0.3f) "!" else "↑"
+        }
+        g.text(inner, cx, cy + 0.12f, if (kind == 1) 0.32f else 0.4f, Col.alpha(Col.WHITE, a), 1, true)
+        val word = when (kind) { 1 -> "ЖДИ"; 2 -> "ИДИ!"; else -> if (h.secs < 0.3f) "ПРЫГАЙ!" else "ПРЫЖОК" }
+        g.text(word, cx, cy - r - 0.1f, 0.3f, Col.alpha(col, a), 1, true)
     }
 
     /** Collected gems flying up and fading: x, y, colour(bits), age. */

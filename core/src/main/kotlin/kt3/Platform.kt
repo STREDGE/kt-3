@@ -53,5 +53,9 @@ interface Platform {
     fun setGlow(level: Int) {}
     /** Short description of the active graphics pipeline, for the FPS overlay. */
     fun graphicsStatus(): String = ""
+    /** The device can draw the 3D mode (OpenGL ES 3.0). */
+    val supports3d: Boolean get() = false
+    /** Writes a line to the platform log (errors worth finding later). */
+    fun log(msg: String) {}
     val tailscale: Tailscale?
 }

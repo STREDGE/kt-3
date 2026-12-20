@@ -54,6 +54,9 @@ class Session(val mode: Int, val conn: Connection?, var hostRole: Int = ION, var
     var roleRequest = -1
     var toLobby = false
     var helloOk = mode != CLIENT
+    /** The world is shown in 3D. Online the host decides, and once the first level starts it stays so for the whole session. */
+    var view3d = false
+    var modeLocked = false
 
     fun send(m: Msg) { conn?.send(m) }
 
@@ -61,7 +64,7 @@ class Session(val mode: Int, val conn: Connection?, var hostRole: Int = ION, var
         send(msg(Proto.HELLO) { writeInt(Proto.VERSION); writeUTF(name); writeInt(progress) })
     }
 
-    fun sendLobby(level: Int) { send(msg(Proto.LOBBY) { writeByte(hostRole); writeInt(level); writeByte(diff); writeByte(skins[0]); writeByte(skins[1]) }) }
+    fun sendLobby(level: Int) { send(msg(Proto.LOBBY) { writeByte(hostRole); writeInt(level); writeByte(diff); writeByte(skins[0]); writeByte(skins[1]); writeBoolean(view3d); writeBoolean(modeLocked) }) }
 
     /** Client: ask the host to let us play [role]. */
     fun requestRole(role: Int) { send(msg(Proto.ROLE) { writeByte(role) }) }
@@ -79,7 +82,8 @@ class Session(val mode: Int, val conn: Connection?, var hostRole: Int = ION, var
         sim = Sim(Levels.all[index], diff, Perks().also { it.copyFrom(perks) }).also { it.authority = mode != CLIENT }
         clientQueue.clear(); clientBits = 0; ackSeq = 0; seq = 0; pendingSnap = null; hostBits = 0
         deaths = 0
-        if (mode == HOST) send(msg(Proto.START) { writeInt(index); writeByte(hostRole); writeByte(diff); writeByte(skins[0]); writeByte(skins[1]); perks.write(this) })
+        if (mode != CLIENT) modeLocked = true
+        if (mode == HOST) send(msg(Proto.START) { writeInt(index); writeByte(hostRole); writeByte(diff); writeByte(skins[0]); writeByte(skins[1]); perks.write(this); writeBoolean(view3d) })
         perks.clear(); remoteReady = false
     }
 
@@ -89,7 +93,7 @@ class Session(val mode: Int, val conn: Connection?, var hostRole: Int = ION, var
     fun restartLevel() {
         when (mode) {
             CLIENT -> send(msg(Proto.RESTART))
-            else -> { sim?.reset(); if (mode == HOST) send(msg(Proto.START) { writeInt(levelIndex); writeByte(hostRole); writeByte(diff); writeByte(skins[0]); writeByte(skins[1]); (sim?.perks ?: Perks()).write(this) }) }
+            else -> { sim?.reset(); if (mode == HOST) send(msg(Proto.START) { writeInt(levelIndex); writeByte(hostRole); writeByte(diff); writeByte(skins[0]); writeByte(skins[1]); (sim?.perks ?: Perks()).write(this); writeBoolean(view3d) }) }
         }
     }
 
@@ -109,13 +113,17 @@ class Session(val mode: Int, val conn: Connection?, var hostRole: Int = ION, var
                     if (v != Proto.VERSION) { disconnectReason = "Разные версии игры ($v ≠ ${Proto.VERSION})"; c.close(); break }
                     remoteName = r.readUTF(); remoteProgress = r.readInt(); helloOk = true; lobbyChanged = true
                 }
-                Proto.LOBBY -> { hostRole = r.readByte().toInt(); r.readInt(); diff = r.readByte().toInt(); skins[0] = r.readByte().toInt(); skins[1] = r.readByte().toInt(); lobbyChanged = true }
+                Proto.LOBBY -> {
+                    hostRole = r.readByte().toInt(); r.readInt(); diff = r.readByte().toInt(); skins[0] = r.readByte().toInt(); skins[1] = r.readByte().toInt()
+                    if (mode == CLIENT) { view3d = r.readBoolean(); modeLocked = r.readBoolean() }
+                    lobbyChanged = true
+                }
                 Proto.ROLE -> if (mode == HOST) { roleRequest = r.readByte().toInt() }
                 Proto.SKIN -> { val role = r.readByte().toInt(); val sk = r.readByte().toInt(); if (role in 0..1) skins[role] = sk.coerceIn(0, Skins.COUNT - 1); lobbyChanged = true }
                 Proto.START -> {
                     val idx = r.readInt(); hostRole = r.readByte().toInt(); diff = r.readByte().toInt(); skins[0] = r.readByte().toInt(); skins[1] = r.readByte().toInt()
                     perks.read(r)
-                    if (mode == CLIENT) { startRequested = idx }
+                    if (mode == CLIENT) { view3d = r.readBoolean(); modeLocked = true; startRequested = idx }
                 }
                 Proto.INPUT -> if (mode == HOST) {
                     val s = r.readInt(); val b = r.readByte().toInt() and 0xFF

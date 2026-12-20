@@ -227,6 +227,11 @@ class AndroidPlatform(private val activity: Activity, private val post: (() -> U
     @Volatile var glowLevel = 2
     override fun setGlow(level: Int) { glowLevel = level }
     override fun graphicsStatus(): String = status
+    /** OpenGL ES 3.0 is what the 3D mode needs (any phone from the last decade has it). */
+    override val supports3d: Boolean by lazy {
+        try { (activity.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).deviceConfigurationInfo.reqGlEsVersion >= 0x30000 } catch (_: Exception) { false }
+    }
+    override fun log(msg: String) { android.util.Log.w("kt3", msg) }
 
     override val tailscale: Tailscale = AndroidTailscale(activity)
 }

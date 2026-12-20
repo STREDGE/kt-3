@@ -3,6 +3,10 @@ package io.kt3.game
 import android.app.Activity
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.PixelFormat
+import android.graphics.PorterDuff
+import android.opengl.EGL14
+import android.opengl.GLES30
 import android.os.Build
 import android.os.Bundle
 import android.view.InputDevice
@@ -14,12 +18,14 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.widget.FrameLayout
 import kt3.App
 import kt3.Key
 import java.util.concurrent.ConcurrentLinkedQueue
 
 class MainActivity : Activity() {
     private lateinit var view: GameView
+    private var world: WorldView? = null
     private lateinit var platform: AndroidPlatform
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -29,7 +35,18 @@ class MainActivity : Activity() {
         platform = AndroidPlatform(this) { r -> view.post(r) }
         view.platform = platform
         view.app = App(platform)
-        setContentView(view)
+        if (platform.supports3d) {
+            // the 3D world lies on its own GL surface under the interface, which is see-through
+            val w = WorldView(this)
+            world = w
+            view.world = w
+            view.setZOrderMediaOverlay(true)
+            view.holder.setFormat(PixelFormat.TRANSLUCENT)
+            setContentView(FrameLayout(this).apply {
+                addView(w, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+                addView(view, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            })
+        } else setContentView(view)
         immersive()
         preferHighRefreshRate()
     }
@@ -60,6 +77,7 @@ class MainActivity : Activity() {
                 .maxByOrNull { it.refreshRate } ?: return
             window.attributes = window.attributes.apply { preferredDisplayModeId = best.modeId }
             view.refreshHz = best.refreshRate
+            world?.refreshHz = best.refreshRate
         } catch (_: Exception) {}
     }
 
@@ -132,6 +150,14 @@ class GameView(ctx: Context) : SurfaceView(ctx), SurfaceHolder.Callback {
     @Volatile private var running = false
     private var thread: Thread? = null
     private var gfx: CanvasGfx? = null
+    /** The 3D world's surface under this one (null on phones without OpenGL ES 3). */
+    var world: WorldView? = null
+    private val egl = Egl3()
+    private var gl3: AndroidGl? = null
+    private val size3 = IntArray(2)
+    private var resync = true
+    /** The world surface shows a 3D frame (blanked once 3D stops, so nothing stale shows through the interface). */
+    private var worldShown = false
 
     init {
         holder.addCallback(this)
@@ -146,24 +172,88 @@ class GameView(ctx: Context) : SurfaceView(ctx), SurfaceHolder.Callback {
             try { holder.surface.setFrameRate(refreshHz, android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT) } catch (_: Exception) {}
         }
         running = true
-        thread = Thread({ loop() }, "kt3-render").apply { start() }
+        world?.renderAlive = true
+        thread = Thread({ try { loop() } finally { release3d() } }, "kt3-render").apply { start() }
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         running = false
-        try { thread?.join(500) } catch (_: InterruptedException) {}
+        // building a 3D level can hold the thread for a moment; it frees its GL objects on the way out
+        try { thread?.join(2500) } catch (_: InterruptedException) {}
         thread = null
     }
 
+    /** The render thread is ending: GL objects die with the context, so the app forgets them. */
+    private fun release3d() {
+        try { app?.drop3d() } catch (_: Throwable) {}
+        try { egl.release() } catch (_: Throwable) {}
+        gl3 = null
+        val wv = world ?: return
+        synchronized(wv.lock) { wv.seen = wv.gen; wv.renderAlive = false; wv.lock.notifyAll() }
+    }
+
+    /** Catches up with the world surface: lets go of a dead one, takes the current one when 3D is drawn. */
+    private fun syncWorld(need: Boolean) {
+        val wv = world ?: return
+        synchronized(wv.lock) {
+            if (resync || wv.seen != wv.gen) {
+                egl.detach()
+                worldShown = false // a new surface starts empty
+                wv.seen = wv.gen; resync = false
+                wv.lock.notifyAll()
+            }
+            if (need && !egl.hasSurface && !egl.failed) {
+                val s = wv.surface
+                if (s != null && s.isValid) egl.attach(s)
+            }
+        }
+    }
+
+    /** Draws the 3D world into its surface (right after the app's frame, which drew the interface). */
+    private fun draw3d(a: App, dt: Float) {
+        syncWorld(true)
+        if (egl.failed) { a.fail3d("no EGL / OpenGL ES 3 context"); return }
+        if (!egl.makeCurrent()) return
+        egl.interval(if (refreshHz > 100f) 2 else 1)
+        egl.size(size3)
+        if (size3[0] <= 0 || size3[1] <= 0) return
+        val gl = gl3 ?: AndroidGl().also {
+            gl3 = it
+            platform?.log("3D: ${GLES30.glGetString(GLES30.GL_RENDERER)} · ${GLES30.glGetString(GLES30.GL_VERSION)} · ${size3[0]}x${size3[1]}")
+        }
+        if (!a.frame3d(gl, size3[0], size3[1], dt)) return
+        when (egl.swap()) {
+            0 -> worldShown = true
+            EGL14.EGL_CONTEXT_LOST -> { a.drop3d(); egl.release(); gl3 = null }
+            else -> egl.detach() // the surface went away under us: the next frame takes the new one
+        }
+    }
+
+    /** Paints the world surface black once: 2D screens then look exactly as they do without it. */
+    private fun blankWorld() {
+        worldShown = false
+        if (!egl.makeCurrent()) return
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        GLES30.glDisable(GLES30.GL_SCISSOR_TEST)
+        GLES30.glColorMask(true, true, true, true)
+        GLES30.glClearColor(0f, 0f, 0f, 1f)
+        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+        egl.swap()
+    }
+
     private fun loop() {
+        resync = true
+        worldShown = false
         var last = System.nanoTime()
         while (running) {
             val now = System.nanoTime()
             val dt = (now - last) / 1e9f
             last = now
             while (true) { val r = queue.poll() ?: break; try { r() } catch (_: Exception) {} }
+            // let go of a world surface that is being destroyed, even if this frame draws nothing
+            if (world != null) syncWorld(false)
             var c: Canvas? = null
             try {
                 c = if (Build.VERSION.SDK_INT >= 26) holder.lockHardwareCanvas() else holder.lockCanvas()
@@ -173,8 +263,10 @@ class GameView(ctx: Context) : SurfaceView(ctx), SurfaceHolder.Callback {
                 clock += dt
                 val a = app
                 val pl = platform
+                // with a 3D surface below, this layer starts see-through every frame
+                if (world != null) c.drawColor(0, PorterDuff.Mode.CLEAR)
                 val ultra = pl?.graphicsQuality == 0 && Build.VERSION.SDK_INT >= 31 && !postBroken && c.isHardwareAccelerated
-                if (ultra && a != null && a.showsWorld) {
+                if (ultra && a != null && a.showsWorld && !a.active3d) {
                     val fx = (post as? PostFx) ?: PostFx().also { post = it }
                     val ug = uiGfx ?: CanvasGfx(c, c.width.toFloat(), c.height.toFloat()).also { uiGfx = it }
                     ug.width = c.width.toFloat(); ug.height = c.height.toFloat()
@@ -192,6 +284,14 @@ class GameView(ctx: Context) : SurfaceView(ctx), SurfaceHolder.Callback {
                 } else {
                     a?.frame(g, dt)
                     pl?.status = "${refreshHz.toInt()} Гц" + when { postBroken -> " · постобработка недоступна"; ultra -> " · меню без эффектов"; else -> "" }
+                }
+                if (a != null && world != null) {
+                    if (a.active3d) {
+                        try { draw3d(a, dt) } catch (e: Throwable) { android.util.Log.e("kt3", "3D frame", e); a.fail3d(e.toString()) }
+                    } else {
+                        syncWorld(false)
+                        if (worldShown) try { blankWorld() } catch (_: Throwable) {}
+                    }
                 }
             } catch (e: Exception) {
                 android.util.Log.e("kt3", "frame", e)

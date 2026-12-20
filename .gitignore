@@ -6,3 +6,4 @@ keystore.properties
 .idea/
 *.iml
 dist/*.zip
+.kotlin/
