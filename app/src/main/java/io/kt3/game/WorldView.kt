@@ -120,7 +120,7 @@ class Egl3 {
         return true
     }
 
-    /** Presents every [n]-th refresh (2 on 120 Hz screens: 60 fps for 3D keeps the phone cool and the pace even). */
+    /** Presents every [n]-th refresh: 1 runs at the screen's own rate (90/120/144 Hz), 2 halves it when the player caps it at 60. */
     fun interval(n: Int) { if (n != swapN && hasSurface) { EGL14.eglSwapInterval(dpy, n); swapN = n } }
 
     fun makeCurrent(): Boolean = hasSurface && EGL14.eglMakeCurrent(dpy, surf, surf, ctx)

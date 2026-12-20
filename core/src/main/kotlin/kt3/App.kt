@@ -129,12 +129,16 @@ class App(val platform: Platform) {
     var quality3d = (platform.prefGet("q3d") ?: "0").toIntOrNull()?.coerceIn(0, 3) ?: 0
     /** 3D camera: 0 over the shoulder, 1 from the side. */
     var cam3dStyle = (platform.prefGet("cam3d") ?: "0").toIntOrNull()?.coerceIn(0, 1) ?: 0
+    /** Frame rate: false — as fast as the screen refreshes (90/120/144 Hz), true — at most 60. */
+    var cap60 = platform.prefGet("fps60") == "1"
+    /** The screen's refresh rate (set by the platform); the 3D renderer paces its resolution to it. */
+    @Volatile var displayHz = 60f
     /** Camera, particles and animation of the 3D view (drawn by [frame3d]). */
     val view3 = View3D()
     private var r3: Render3D? = null
     /** The 3D renderer failed on this device: the game falls back to 2D. */
     private var broken3d = false
-    private val pick3 = FloatArray(2)
+    private val pick3 = FloatArray(3)
     private var warned3d = false
     /** Danger stretches of floor for the rhythm hints, drawn in the 3D world. */
     private val hintStrips = ArrayList<FloatArray>()
@@ -179,7 +183,7 @@ class App(val platform: Platform) {
             val b = overBtn(x, y) ?: overStick(x, y)
             if (b != null) { dragId = id; dragKey = b.key; selectedKey = b.key; dragDx = b.x - x; dragDy = b.y - y; editorDirty = true }
         }
-        if (screen == Screen.GAME && ctlStyle == 1) {
+        if (screen == Screen.GAME && stickOn) {
             val who = stickZone(x, y)
             if (who >= 0 && overBtn(x, y) == null) stickOrigin[id] = floatArrayOf(x, y, who.toFloat())
         }
@@ -221,13 +225,13 @@ class App(val platform: Platform) {
         p.x = x; p.y = y
     }
     fun touchUp(id: Int, x: Float, y: Float) {
-        stickOrigin.remove(id)
+        stickOrigin.remove(id)?.let { latch[it[2].toInt()][4] = 0f }
         if (lookers.remove(id) != null && lookers.size < 2) pinchD = 0f
         if (id == dragId) { dragId = -1; dragKey = null; saveControls() }
         val p = pointers.remove(id) ?: return
         if (!p.moved && System.currentTimeMillis() - p.t < 600) taps.add(floatArrayOf(p.sx, p.sy))
     }
-    fun touchCancel(id: Int) { pointers.remove(id); stickOrigin.remove(id); lookers.remove(id); if (id == dragId) { dragId = -1; dragKey = null } }
+    fun touchCancel(id: Int) { pointers.remove(id); stickOrigin.remove(id)?.let { latch[it[2].toInt()][4] = 0f }; lookers.remove(id); if (id == dragId) { dragId = -1; dragKey = null } }
     fun keyDown(k: Int) { if (keys.add(k)) keyPresses.add(k) }
     fun keyUp(k: Int) { keys.remove(k) }
     fun back() = keyPresses.add(Key.BACK)
@@ -429,12 +433,13 @@ class App(val platform: Platform) {
         // host: both have shopped — off we go
         if (s.mode == Session.HOST && screen == Screen.SHOP && shopReady[s.localIdx] && s.remoteReady) startFromShop()
         if (s.toLobby) { s.toLobby = false; if (s.mode == Session.CLIENT) { screen = Screen.LOBBY; s.sim = null } }
-        for (m in s.marks) { val pg = Ping(m[0], m[1], m[2].toInt()); if (draw3d) view3.pings.add(pg) else renderer.pings.add(pg); sfx(Sfx.PING, 0.7f) }
+        for (m in s.marks) { val pg = Ping(m[0], m[1], m[2].toInt(), z = m.getOrElse(3) { 0f }); if (draw3d) view3.pings.add(pg) else renderer.pings.add(pg); sfx(Sfx.PING, 0.7f) }
         s.marks.clear()
 
         if (screen != Screen.GAME || s.sim == null) return
         if (paused && s.mode == Session.LOCAL) return
-        val (b1, b2) = gameInput(g)
+        gameInput(g)
+        val b1 = inBits[0]; val b2 = inBits[1]
         s.tick(b1, b2)
         val sim = s.sim ?: return
         for (e in s.events) {
@@ -579,6 +584,10 @@ class App(val platform: Platform) {
     private var lastW = 1f; private var lastH = 1f
     private val stickOrigin = HashMap<Int, FloatArray>()
     private val pressedBefore = HashSet<String>()
+    /** The floating stick is used: chosen in the settings, and always in 3D (walking anywhere across the band). */
+    private val stickOn get() = ctlStyle == 1 || active3d
+    /** 3D stick: the camera's forward (x, z) and the stick direction (x, y) when the walking direction was set, and whether it is set. */
+    private val latch = Array(2) { FloatArray(5) }
 
     private fun saveControls() {
         platform.prefPut("ctl_layout", ctlOverride.entries.joinToString(";") { "${it.key}=${it.value.joinToString(",")}" })
@@ -597,7 +606,8 @@ class App(val platform: Platform) {
             val key = "$mode${who}k$kind"
             val mx = if (ctlLeftHanded && !local) w - x else x
             val o = ctlOverride[key]
-            val joyHidden = ctlStyle == 1 && kind != 2 && kind != 4
+            // with the stick only jump, shield (and in 3D drop, since down on the stick walks back) stay as buttons
+            val joyHidden = stickOn && kind != 2 && kind != 4 && !(active3d && kind == 3)
             // the shield button is only there while you have a shield to raise (always in the editor)
             if (kind == 4 && screen != Screen.CONTROLS) { val sm = session?.sim; val pi = shieldOwner(who); if (sm == null || (sm.shieldLeft[pi] <= 0 && sm.shieldOn[pi] <= 0)) return }
             if (joyHidden) return
@@ -618,13 +628,13 @@ class App(val platform: Platform) {
             val m = r * 0.35f
             val by = h - m - r
             add(m + r, by, r, 0, 0)
-            add(m + r * 3.2f, by, r * 0.85f, 3, 0)
+            if (active3d) add(m + r, by - r * 5.6f, r * 0.8f, 3, 0) else add(m + r * 3.2f, by, r * 0.85f, 3, 0)
             add(m + r * 5.4f, by, r, 1, 0)
-            if (ctlStyle == 1) add(m + r, by - r * 3.4f, r, 2, 0) else add(m + r * 3.2f, by - r * 2.3f, r, 2, 0)
+            if (stickOn) add(m + r, by - r * 3.4f, r, 2, 0) else add(m + r * 3.2f, by - r * 2.3f, r, 2, 0)
             add(w - m - r * 5.4f, by, r, 0, 1)
-            add(w - m - r * 3.2f, by, r * 0.85f, 3, 1)
+            if (active3d) add(w - m - r, by - r * 5.6f, r * 0.8f, 3, 1) else add(w - m - r * 3.2f, by, r * 0.85f, 3, 1)
             add(w - m - r, by, r, 1, 1)
-            if (ctlStyle == 1) add(w - m - r, by - r * 3.4f, r, 2, 1) else add(w - m - r * 3.2f, by - r * 2.3f, r, 2, 1)
+            if (stickOn) add(w - m - r, by - r * 3.4f, r, 2, 1) else add(w - m - r * 3.2f, by - r * 2.3f, r, 2, 1)
             add(m + r * 5.4f, by - r * 2.3f, r * 0.85f, 4, 0)
             add(w - m - r * 5.4f, by - r * 2.3f, r * 0.85f, 4, 1)
         }
@@ -676,12 +686,17 @@ class App(val platform: Platform) {
         return best
     }
 
-    private fun gameInput(g: Gfx): Pair<Int, Int> {
-        val s = session ?: return 0 to 0
+    private val inBits = IntArray(2)
+    private val nowPressed = HashSet<String>()
+
+    /** Reads the touch controls and keys into [inBits] (one input word per hero). */
+    private fun gameInput(g: Gfx) {
+        val bits = inBits
+        bits[0] = 0; bits[1] = 0
+        val s = session ?: return
         val local = s.mode == Session.LOCAL
         layoutControls(g, local)
-        val bits = IntArray(2)
-        val nowPressed = HashSet<String>()
+        nowPressed.clear()
         if (!paused) {
             for ((id, p) in pointers) {
                 if (lookers.containsKey(id)) continue
@@ -693,13 +708,17 @@ class App(val platform: Platform) {
                     val d = kotlin.math.sqrt(dx * dx + dy * dy)
                     // the base follows the thumb when it is dragged past the rim
                     if (d > r) { val k = (d - r) / d; o[0] += dx * k; o[1] += dy * k; dx = p.x - o[0]; dy = p.y - o[1] }
-                    val dead = r * when (ctlStickSens) { 0 -> 0.3f; 2 -> 0.1f; else -> 0.18f }
                     var b = 0
-                    if (dx < -dead) b = b or In.LEFT
-                    if (dx > dead) b = b or In.RIGHT
-                    // "down" only for a clear downward push, so walking never drops by accident
-                    if (dy > r * 0.55f && dy > abs(dx) * 1.1f) b = b or In.DOWN
-                    if (ctlSwipeJump && dy < -r * 0.55f && -dy > abs(dx) * 0.9f) b = b or In.JUMP
+                    if (active3d) {
+                        b = stick3d(who, dx, dy, r)
+                    } else {
+                        val dead = r * when (ctlStickSens) { 0 -> 0.3f; 2 -> 0.1f; else -> 0.18f }
+                        if (dx < -dead) b = b or In.LEFT
+                        if (dx > dead) b = b or In.RIGHT
+                        // "down" only for a clear downward push, so walking never drops by accident
+                        if (dy > r * 0.55f && dy > abs(dx) * 1.1f) b = b or In.DOWN
+                        if (ctlSwipeJump && dy < -r * 0.55f && -dy > abs(dx) * 0.9f) b = b or In.JUMP
+                    }
                     bits[who] = bits[who] or b
                     val v = stickVis[who]
                     v[0] = o[0]; v[1] = o[1]; v[2] = dx; v[3] = dy; v[5] = b.toFloat()
@@ -720,9 +739,31 @@ class App(val platform: Platform) {
             k(Key.LEFT, In.LEFT, 0); k(Key.RIGHT, In.RIGHT, 0); k(Key.JUMP, In.JUMP, 0); k(Key.DOWN, In.DOWN, 0)
             k(Key.LEFT2, In.LEFT, 0); k(Key.RIGHT2, In.RIGHT, 0); k(Key.JUMP2, In.JUMP, 0); k(Key.DOWN2, In.DOWN, 0)
         }
-        // cancel contradictory directions
-        for (i in 0..1) if (bits[i] and 3 == 3) bits[i] = bits[i] and 3.inv()
-        return bits[0] to bits[1]
+        // cancel contradictory directions (a key against the stick: the key wins)
+        for (i in 0..1) if (bits[i] and 3 == 3) bits[i] = if (bits[i] and In.ANALOG != 0) bits[i] and (In.ANALOG or (0xFFFF shl 8)).inv() and 3.inv() else bits[i] and 3.inv()
+    }
+
+    /**
+     * The 3D stick: walks the way it points as seen by the camera. The direction is kept
+     * (latched) while the camera swings round, until the thumb lets go or turns the stick by
+     * more than 40 degrees. Full speed at 80 % deflection; runs along the level snap straight.
+     */
+    private fun stick3d(who: Int, dx: Float, dy: Float, r: Float): Int {
+        val d = kotlin.math.sqrt(dx * dx + dy * dy)
+        val dead = when (ctlStickSens) { 0 -> 0.2f; 2 -> 0.08f; else -> 0.13f }
+        val mag = d / r
+        val lt = latch[who]
+        if (mag < dead) { lt[4] = 0f; return 0 }
+        val sx = dx / d; val sy = -dy / d
+        val cam = view3.cam
+        if (lt[4] == 0f || sx * lt[2] + sy * lt[3] < 0.766f) { lt[0] = cam.fwdX; lt[1] = cam.fwdZ; lt[2] = sx; lt[3] = sy; lt[4] = 1f }
+        val fx = lt[0]; val fz = lt[1]
+        var wx = -fz * sx + fx * sy
+        var wz = fx * sx + fz * sy
+        // within ~12 degrees of the level's own direction: run straight along it
+        if (abs(wz) < abs(wx) * 0.21f) { wx = if (wx > 0f) 1f else -1f; wz = 0f }
+        val k = ((mag - dead) / (0.8f - dead)).coerceIn(0f, 1f).let { 0.25f + 0.75f * it }
+        return In.stick(0, wx * k, wz * k)
     }
 
     /** Draws the on-screen controls (also used by the editor). */
@@ -763,7 +804,7 @@ class App(val platform: Platform) {
             }
             g.fillPoly(xs, ys, 3, Fill.solid(Col.alpha(Col.WHITE, (if (pressed) 0.95f else 0.7f) * ctlAlpha.coerceIn(0.5f, 1.3f))))
         }
-        if (ctlStyle == 1) {
+        if (stickOn) {
             val active = BooleanArray(2)
             if (!editing) for ((id, o) in stickOrigin) if (pointers[id] != null) active[o[2].toInt()] = true
             for (who in 0..(if (local) 1 else 0)) {
@@ -900,22 +941,23 @@ class App(val platform: Platform) {
 
     private fun onFreeTap(x: Float, y: Float) {
         if (screen == Screen.CONTROLS) { if (y > editorTop && overBtn(x, y) == null && overStick(x, y) == null) selectedKey = null; return }
-        if (screen == Screen.GAME && ctlStyle == 1 && stickZone(x, y) >= 0) return
+        if (screen == Screen.GAME && stickOn && stickZone(x, y) >= 0) return
         if (screen != Screen.GAME) return
         val s = session ?: return
         if (hintT > 0f) { hintT = 0f; return }
         if (paused || s.sim?.phase == Sim.WIN) return
         if (overBtn(x, y) != null) return
         if (active3d) {
-            // the ray through the finger meets the plane the heroes walk in
-            val lv = s.sim?.level ?: return
-            if (!view3.cam.pick(x / lastW.coerceAtLeast(1f), y / lastH.coerceAtLeast(1f), pick3)) return
-            val wx = pick3[0]; val wy = pick3[1]
-            if (wx < -1f || wy < -1f || wx > lv.cols + 1f || wy > lv.rows + 1f) return
+            // the ray through the finger runs until it meets rock (or the depth the hero walks at)
+            val sim = s.sim ?: return
+            val lv = sim.level
             val who = if (s.localIdx < 0) (if (x < lastW / 2) ION else SPORE) else s.localIdx
-            view3.pings.add(Ping(wx, wy, who))
+            if (!view3.cam.pick(x / lastW.coerceAtLeast(1f), y / lastH.coerceAtLeast(1f), pick3, view3.ipz(sim, who.coerceIn(0, 1)))) return
+            val wx = pick3[0]; val wy = pick3[1]; val wz = pick3[2]
+            if (wx < -1f || wy < -1f || wx > lv.cols + 1f || wy > lv.rows + 1f) return
+            view3.pings.add(Ping(wx, wy, who, z = wz))
             sfx(Sfx.PING, 0.7f)
-            s.sendMark(wx, wy, who)
+            s.sendMark(wx, wy, who, wz)
             return
         }
         val wx = renderer.toWorldX(x); val wy = renderer.toWorldY(y)
@@ -1034,7 +1076,15 @@ class App(val platform: Platform) {
         renderer.resetVisuals()
         view3.reset()
         lookers.clear(); pinchD = 0f
-        if (draw3d && platform.prefGet("hint3d") != "1") { platform.prefPut("hint3d", "1"); toastMsg("3D: проведите по свободной части экрана — осмотреться, щипок — приблизить") }
+        if (draw3d) {
+            // the 3D tips, once each: on one screen both halves are sticks, online the free part looks around
+            val key = if (s.mode == Session.LOCAL) "hint3dL" else "hint3d"
+            if (platform.prefGet(key) != "1") {
+                platform.prefPut(key, "1")
+                toastMsg(if (s.mode == Session.LOCAL) "3D: левый палец ведёт Иона, правый — Спору. Вверх — вперёд, камера идёт за парой"
+                else "3D: джойстик — идти куда смотрит камера; проведите по свободной части экрана — осмотреться, щипок — приблизить")
+            }
+        }
         if (s.mode == Session.CLIENT && s.view3d && !can3d && s.levelIndex == idx && !warned3d) {
             warned3d = true
             toastMsg(if (broken3d) "3D не запустилось на этом устройстве — вы играете в 2D" else "Хост выбрал 3D, но это устройство его не тянет — вы играете в 2D")
@@ -1225,7 +1275,7 @@ class App(val platform: Platform) {
         title(g, "Настройки", h * 0.13f, h * 0.08f)
         val pw = min(w * 0.6f, h * 1.3f); val px = w / 2 - pw / 2
         panel(g, px, h * 0.17f, pw, h * 0.71f)
-        val nRows = if (can3d) 12 else 10
+        val nRows = if (can3d) 13 else 11
         val bh = min(h * 0.052f, h * 0.665f / (nRows * 1.17f))
         var y = h * 0.188f
         val lx = px + pw * 0.05f
@@ -1259,6 +1309,10 @@ class App(val platform: Platform) {
                 cam3dStyle = 1 - cam3dStyle; platform.prefPut("cam3d", "$cam3dStyle")
                 toastMsg(if (cam3dStyle == 0) "Камера за спиной героя, как в MMORPG" else "Камера сбоку и чуть сверху — видно больше уровня")
             }
+        }
+        row("Частота кадров", if (cap60) "60 к/с" else "Макс · ${displayHz.toInt()} Гц") {
+            cap60 = !cap60; platform.prefPut("fps60", if (cap60) "1" else "0")
+            toastMsg(if (cap60) "Не больше 60 кадров в секунду — телефон греется меньше" else "Столько кадров, сколько умеет экран: 90, 120 или 144 Гц")
         }
         row("FPS на экране", if (showFps) "Вкл" else "Выкл") { showFps = !showFps; platform.prefPut("fps", if (showFps) "1" else "0") }
         row("Управление", "Настроить…") { editLocal = session?.mode == Session.LOCAL; selectedKey = null; screen = Screen.CONTROLS }
@@ -1878,18 +1932,25 @@ class App(val platform: Platform) {
         if (active3d && !ready3d) drawLoading3d(g, lv)
     }
 
+    private val arrowR = FloatArray(3); private val arrowU = FloatArray(3)
     /** In 3D a hero out of sight (the partner, or one of two on a shared screen) gets an arrow at the edge of the screen. */
     private fun offscreenArrow3d(g: Gfx, sim: Sim, p: Int, topBar: Float) {
         if (sim.phase == Sim.DEAD && sim.deadWho == p) return
         val a = view3.anim[p]
         val x = (if (a.rx.isNaN()) sim.px[p] else a.rx) + Phys.PW / 2
         val y = -((if (a.ry.isNaN()) sim.py[p] else a.ry) + Phys.PH / 2)
+        val z = if (a.rx.isNaN()) sim.pz[p] else a.rz
         val cam = view3.cam
-        val front = cam.project(x, y, 0f, pick3)
+        val front = cam.project(x, y, z, pick3)
         if (front && pick3[0] in 0.03f..0.97f && pick3[1] * g.height in topBar..(g.height * 0.97f)) return
-        // screen right is world +x and screen up is world +y (the camera never turns past the side)
-        var dx = if (front) pick3[0] - 0.5f else x - cam.tx
-        var dy = if (front) pick3[1] - 0.5f else -(y - cam.ty)
+        // behind the camera: which way it is along the camera's own right and up
+        var dx: Float; var dy: Float
+        if (front) { dx = pick3[0] - 0.5f; dy = pick3[1] - 0.5f }
+        else {
+            cam.right(arrowR); cam.up(arrowU)
+            val vx = x - cam.ex; val vy = y - cam.ey; val vz = z - cam.ez
+            dx = vx * arrowR[0] + vy * arrowR[1] + vz * arrowR[2]; dy = -(vx * arrowU[0] + vy * arrowU[1] + vz * arrowU[2])
+        }
         val l = kotlin.math.sqrt(dx * dx + dy * dy).coerceAtLeast(1e-4f)
         dx /= l; dy /= l
         val cx = g.width / 2 + dx * g.width * 0.44f
@@ -1901,7 +1962,7 @@ class App(val platform: Platform) {
         g.fillOval(-r * 1.25f, -r * 1.25f, r * 2.5f, r * 2.5f, Fill.radial(0f, 0f, r * 1.25f, Col.argb(150, 8, 10, 20), Col.argb(0, 8, 10, 20)))
         g.fillPoly(floatArrayOf(r, -r * 0.55f, -r * 0.55f), floatArrayOf(0f, -r * 0.7f, r * 0.7f), 3, Fill.solid(c))
         g.restore()
-        val far = kotlin.math.sqrt((x - cam.tx) * (x - cam.tx) + (y - cam.ty) * (y - cam.ty)).toInt()
+        val far = kotlin.math.sqrt((x - cam.tx) * (x - cam.tx) + (y - cam.ty) * (y - cam.ty) + (z - cam.tz) * (z - cam.tz)).toInt()
         g.text("${Skins.name(p, session?.skins?.get(p) ?: 0)} · $far м", cx - dx * r * 2.2f, cy - dy * r * 2.2f + r * 0.35f, r * 0.62f, Col.alpha(c, 0.95f), 1, true)
     }
 
@@ -1921,6 +1982,7 @@ class App(val platform: Platform) {
         return try {
             val r = r3 ?: Render3D(gl).also { r3 = it }
             r.quality = quality3d
+            r.targetHz = if (cap60 && displayHz > 100f) displayHz / 2f else displayHz
             r.ghostGems = renderer.ghostGems
             r.hintStrips = hintStrips
             r.draw(view3, sim, w, h, time, if (paused && s.mode == Session.LOCAL) 0f else dt, s.skins, s.localIdx)

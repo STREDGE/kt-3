@@ -68,14 +68,17 @@ class App3DTest {
         // run right for a second, then wait: the camera follows, hints appear near the saws
         app.keyDown(Key.RIGHT); frames(70); app.keyUp(Key.RIGHT); frames(40)
         save("l09_run")
-        // a tap on the free part of the screen leaves a mark in the world (the first one just closes the level's tip)
-        tap(app, w * 0.62f, h * 0.45f); frames(1)
-        tap(app, w * 0.62f, h * 0.45f); frames(12)
+        // on one screen in 3D each half is a stick (Ion left, Spore right): a tap there only grabs it
+        tap(app, w * 0.5f, h * 0.45f); frames(1) // (the first tap just closes the level's tip)
+        tap(app, w * 0.7f, h * 0.45f); frames(2)
+        assertEquals(0, app.view3.pings.size, "a tap on a stick half does not ping")
+        // the strip between the sticks is free: a tap there leaves a mark in the world
+        tap(app, w * 0.5f, h * 0.45f); frames(12)
         assertEquals(1, app.view3.pings.size, "a tap pings in 3D")
         save("l09_ping")
         // a drag looks around
-        app.touchDown(5, w * 0.6f, h * 0.5f)
-        for (k in 1..10) { app.touchMove(5, w * 0.6f - k * 25f, h * 0.5f - k * 6f); frames(1) }
+        app.touchDown(5, w * 0.5f, h * 0.5f)
+        for (k in 1..10) { app.touchMove(5, w * 0.5f - k * 25f, h * 0.5f - k * 6f); frames(1) }
         save("l09_look")
         app.touchUp(5, w * 0.35f, h * 0.44f)
         // the pause menu over the 3D world

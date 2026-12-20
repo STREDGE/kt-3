@@ -67,6 +67,7 @@ uniform vec4 uTint;
 uniform vec4 uShadowP;
 uniform float uExposure;
 uniform float uBump;
+uniform highp float uTime;
 in highp vec3 vPos;
 in vec3 vNor;
 in highp vec2 vUv;
@@ -102,7 +103,7 @@ float shadowAt(float ndl) {
 void main() {
     // whatever stands between the camera and the hero dissolves in a fine dither
     // (floors below the hero's middle never hide it from a camera above)
-    if (uFade.w > 0.0 && vPos.z > 0.25 && !(vNor.y > 0.6 && vPos.y < uFade.y)) {
+    if (uFade.w > 0.0 && vPos.z > -3.85 && !(vNor.y > 0.6 && vPos.y < uFade.y)) {
         highp vec3 ct = uFade.xyz - uCam;
         highp float t = dot(vPos - uCam, ct) / dot(ct, ct);
         if (t > 0.05 && t < 0.9) {
@@ -169,16 +170,40 @@ void main() {
     } else if (mode == 3.0) {
         col = base * (0.5 + em);
     } else if (mode == 5.0) {
-        col += base * (0.12 + 0.5 * (1.0 - NdV)) + env * fr * 0.8;
+        col += base * (0.07 + 0.28 * (1.0 - NdV)) + env * fr * 0.45;
+    } else if (mode == 7.0) {
+        // far water: crossing ripples (calmer with distance), the horizon mirrored, the sun's path
+        highp vec2 q = vPos.xz;
+        highp float t = uTime;
+        vec2 g = vec2(cos(q.x * 0.45 + q.y * 0.21 + t * 0.9) + 0.6 * cos(q.x * 1.3 - q.y * 0.7 + t * 1.7),
+                      cos(q.y * 0.52 - q.x * 0.17 + t * 0.8) + 0.6 * cos(q.y * 1.1 + q.x * 0.9 - t * 1.4));
+        g *= 0.07 / (1.0 + dist * 0.025);
+        vec3 wn = normalize(vec3(g.x, 1.0, g.y));
+        vec3 wr = reflect(-V, wn);
+        float wf = 0.04 + 0.96 * pow(1.0 - max(dot(wn, V), 0.0), 5.0);
+        vec3 mirror = mix(uFog.rgb * 1.25, uSky * 0.9, smoothstep(0.02, 0.45, wr.y));
+        float sd = max(dot(wr, uSunDir), 0.0);
+        col = base * (0.3 + em) + mirror * wf * 0.85 + uSunCol * (pow(sd, 400.0) * 3.0 + pow(sd, 24.0) * 0.18 * wf);
+    } else if (mode == 8.0) {
+        // lava: hot cracks between drifting plates of dark crust
+        highp vec2 q = vPos.xz * 0.11;
+        highp float t = uTime * 0.03;
+        float c1 = sin(q.x + sin(q.y * 0.9 + t) * 1.7) * sin(q.y * 1.1 + sin(q.x * 0.8 - t) * 1.7);
+        float c2 = sin(q.x * 2.7 - q.y * 1.9 + t * 3.0) * 0.3 + sin(q.y * 4.1 + q.x * 1.3 - t * 2.0) * 0.12;
+        float crust = smoothstep(0.08, 0.5, abs(c1 + c2));
+        float pulse = 0.85 + 0.15 * sin(uTime * 0.7 + q.x * 3.0);
+        col = base * mix((1.1 + em * 0.5) * pulse, 0.16, crust) + vec3(0.05, 0.018, 0.01) * crust;
     }
-    if (mode == 6.0) {
+    if (mode >= 7.0) {
+        // (water and lava are finished above)
+    } else if (mode == 6.0) {
         // the cut face of the rock sinks into shadow near the camera and frames the view
         col *= mix(0.3, 1.0, smoothstep(1.5, 8.0, dist));
     } else if (mode != 3.0) {
         // a soft rim of sky light keeps shapes readable against the dark
         col += (uSky * 1.4 + uSunCol * 0.15) * pow(1.0 - NdV, 4.0) * ao * 0.4 * (1.0 - rough * 0.5);
     }
-    if (mode != 3.0) col += base * em;
+    if (mode != 3.0 && mode < 7.0) col += base * em;
     col += base * uTint.a;
     float fog = 1.0 - exp(-dist * uFog.a);
     col = mix(col, uFog.rgb, fog * fog * 0.35 + fog * 0.65);
@@ -240,7 +265,8 @@ void main() {
     else if (shape < 4.5) { float y2 = p.y * p.y; a = (exp(-y2 * 60.0) * 1.6 + 0.4 * exp(-y2 * 5.0)) * smoothstep(1.0, 0.9, abs(p.x)); }
     else if (shape < 5.5) { float d = dot(p, p); a = smoothstep(1.0, 0.1, d); a *= 0.75 + 0.25 * sin(p.x * 7.0 + p.y * 5.0 + vExt.b * 40.0); }
     else if (shape < 6.5) { float d = length(p); a = smoothstep(1.0, 0.6, d) * (0.35 + 0.65 * smoothstep(0.45, 0.95, d)); }
-    else { float d = dot(p, p); a = max(1.0 - d, 0.0); a = a * a * a; }
+    else if (shape < 7.5) { float d = dot(p, p); a = max(1.0 - d, 0.0); a = a * a * a; }
+    else { a = smoothstep(1.0, 0.8, abs(p.x)) * smoothstep(1.0, 0.7, abs(p.y)); }
     a *= vCol.a * vFog;
     o = vec4(vCol.rgb * a, a * vExt.g);
 }
@@ -335,7 +361,7 @@ void main() {
             vec3 l = vec3(d * inversesqrt(d2));
             spec += uLCol[i].rgb * pow(max(dot(r, l), 0.0), 90.0) * f * f * 2.0;
         }
-        float far = clamp((0.0 - vPos.z) * 0.25 + 0.5, 0.0, 1.0);
+        float far = clamp(-vPos.z * 0.12 + 0.5, 0.0, 1.0);
         vec3 body = mix(mid * 0.75, deep * 2.0, far * 0.7);
         // slow currents: darker eddies and thin bright veins drifting across
         highp vec2 w = q * vec2(1.3, 2.2);
@@ -348,7 +374,7 @@ void main() {
         col += top * max(sp - 0.7, 0.0) * 1.6;
         col += top * glow * (0.3 + 0.3 * c1);
         // the bright line where the surface meets the glass front and the rock
-        col += top * (smoothstep(0.72, 0.9, vPos.z) * 0.55 + smoothstep(-0.95, -1.2, vPos.z) * 0.3);
+        col += top * (smoothstep(3.7, 3.97, vPos.z) * 0.55 + smoothstep(-3.7, -4.15, vPos.z) * 0.3);
     } else {
         // the volume seen through its glassy front: absorbs light with depth
         float d = vUv.y;
@@ -413,6 +439,8 @@ uniform vec3 uHor;
 uniform vec3 uTop;
 uniform vec3 uLow;
 uniform vec3 uAcc;
+uniform vec3 uSunDir;
+uniform vec3 uSunCol;
 uniform highp float uTime;
 uniform float uKind;
 in highp vec3 vDir;
@@ -420,6 +448,11 @@ layout(location=0) out vec4 o;
 highp float h1(highp float x) { return fract(sin(x * 127.1 + 31.7) * 43758.5453); }
 highp float h2(highp vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float n1(highp float x) { highp float i = floor(x); float f = fract(x); f = f * f * (3.0 - 2.0 * f); return mix(h1(i), h1(i + 1.0), f); }
+float n2(highp vec2 p) {
+    highp vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(h2(i), h2(i + vec2(1.0, 0.0)), f.x), mix(h2(i + vec2(0.0, 1.0)), h2(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+float fbm(highp vec2 p) { return n2(p) * 0.55 + n2(p * 2.1 + 3.7) * 0.3 + n2(p * 4.3 + 9.1) * 0.15; }
 /** Sparse points of light on a grid over (azimuth, height): returns brightness. */
 float specks(highp vec2 q, float density, float size, float tw) {
     highp vec2 c = floor(q);
@@ -433,53 +466,74 @@ void main() {
     highp vec3 d = normalize(vDir);
     float y = d.y;
     highp float az = atan(d.x, d.z);
-    vec3 col = y > 0.0 ? mix(uHor, uTop, smoothstep(0.0, 0.75, y)) : mix(uHor, uLow, smoothstep(0.0, -0.6, y));
+    vec3 col = y > 0.0 ? mix(uHor, uTop, smoothstep(0.0, 0.62, y)) : mix(uHor, uLow, smoothstep(0.0, -0.5, y));
     float bloom = 0.0;
+    float sd = max(dot(d, uSunDir), 0.0);
+    // the sky brightens towards the sun
+    col += uSunCol * (pow(sd, 6.0) * 0.12 + pow(sd, 40.0) * 0.18) * (uKind > 3.5 ? 0.3 : 1.0);
     if (uKind < 0.5) {
-        // caves: far rows of stalactites and stalagmites in the haze, shafts of light, glinting crystals
+        // caves: the vault of a giant cavern — crystal glints, stalactites hanging far up, a crack of daylight
         for (int L = 0; L < 2; L++) {
             float fl = float(L);
             highp float a = az * (9.0 + fl * 7.0) + fl * 17.0;
             float spike = pow(abs(sin(a)), 10.0) * (0.35 + 0.65 * n1(a * 0.37));
-            float ceil0 = 0.42 - fl * 0.1 + n1(a * 0.21) * 0.1;
-            float floor0 = -0.3 + fl * 0.06 - n1(a * 0.23 + 5.0) * 0.08;
-            float sil = max(smoothstep(-0.01, 0.01, y - (ceil0 - spike * 0.3)), smoothstep(0.01, -0.01, y - (floor0 + spike * 0.25)));
-            col = mix(col, uHor * (0.62 - fl * 0.22), sil);
+            float ceil0 = 0.62 - fl * 0.08 + n1(a * 0.21) * 0.1;
+            float sil = smoothstep(-0.01, 0.01, y - (ceil0 - spike * 0.32));
+            col = mix(col, uHor * (0.5 - fl * 0.18), sil);
         }
-        float shaft = pow(max(sin(az * 3.0 + y * 1.8 + 1.3), 0.0), 28.0) * smoothstep(-0.35, 0.45, y);
-        col += mix(uAcc, vec3(1.0), 0.6) * shaft * 0.07;
-        float s = specks(vec2(az * 26.0, y * 26.0), 0.05, 0.16, 2.3);
-        col += uAcc * s * 0.9; bloom += s;
+        float s = specks(vec2(az * 30.0, y * 30.0), 0.06, 0.15, 2.3) * smoothstep(0.05, 0.3, y);
+        col += uAcc * s * 1.1; bloom += s;
+        float crack = pow(sd, 260.0) * 2.2 + pow(sd, 24.0) * 0.25;
+        col += mix(uSunCol, vec3(1.0), 0.4) * crack; bloom += min(crack, 1.0) * 0.8;
+        float shaft = pow(max(sin(az * 3.0 + y * 1.8 + 1.3), 0.0), 28.0) * smoothstep(-0.1, 0.5, y);
+        col += mix(uAcc, vec3(1.0), 0.6) * shaft * 0.06;
     } else if (uKind < 1.5) {
-        // forge: a sea of molten metal far below, chimneys and embers rising
-        float p = smoothstep(0.78, 0.86, n1(az * 11.0)) * smoothstep(0.32, 0.28, y - n1(az * 3.0) * 0.1);
-        col = mix(col, uHor * 0.45, p);
-        float e = specks(vec2(az * 30.0, y * 30.0 - uTime * 1.5), 0.04, 0.12, 9.0) * smoothstep(0.35, -0.5, y);
+        // forge: a red sun through drifting smoke, embers rising from the lava below
+        float sm = fbm(vec2(az * 2.2 + uTime * 0.01, y * 6.0 - uTime * 0.02));
+        col = mix(col, uHor * 0.55, smoothstep(0.45, 0.85, sm) * smoothstep(-0.05, 0.25, y) * 0.75);
+        float disc = smoothstep(0.9975, 0.9988, sd);
+        col += vec3(1.0, 0.45, 0.18) * disc * 1.6 * (1.0 - smoothstep(0.5, 0.9, sm) * 0.6); bloom += disc;
+        col += vec3(1.0, 0.35, 0.1) * pow(sd, 18.0) * 0.4;
+        float e = specks(vec2(az * 30.0, y * 30.0 - uTime * 1.5), 0.04, 0.12, 9.0) * smoothstep(0.45, -0.2, y);
         col += vec3(1.0, 0.55, 0.2) * e * 1.4; bloom += e;
-        col += uLow * smoothstep(-0.05, -0.6, y) * 0.5; bloom += smoothstep(-0.2, -0.7, y) * 0.35;
+        col += uLow * smoothstep(0.02, -0.3, y) * 0.6; bloom += smoothstep(0.0, -0.4, y) * 0.3;
     } else if (uKind < 2.5) {
-        // lab: a far skyline of towers with lit windows, a band of light along the horizon
+        // lab: a clear night over the city — stars, a pale moon, a glow along the horizon
+        float st = specks(vec2(az * 80.0, y * 80.0), 0.05, 0.12, 2.0) * smoothstep(0.03, 0.3, y);
+        col += vec3(0.75, 0.9, 1.0) * st * 0.9; bloom += st * 0.6;
+        float moon = smoothstep(0.9982, 0.9990, sd);
+        float mare = n2(vec2(az, y) * 220.0) * 0.25;
+        col = mix(col, vec3(0.85, 0.95, 1.0) * (1.0 - mare), moon); bloom += moon;
+        col += vec3(0.6, 0.8, 1.0) * pow(sd, 120.0) * 0.4;
         highp float a = az * 14.0;
-        float hgt = 0.04 + floor(n1(floor(a) * 0.73) * 5.0) * 0.06;
-        float tower = step(y, hgt) * step(-0.25, y);
-        col = mix(col, uHor * 0.4, tower);
-        float win = step(0.72, h2(floor(vec2(az * 160.0, y * 120.0)))) * tower;
+        float hgt = 0.01 + floor(n1(floor(a) * 0.73) * 4.0) * 0.018;
+        float tower = step(y, hgt) * step(-0.1, y);
+        col = mix(col, uHor * 0.45, tower);
+        float win = step(0.75, h2(floor(vec2(az * 160.0, y * 140.0)))) * tower;
         col += uAcc * win * 0.35; bloom += win * 0.3;
-        col += uAcc * exp(-abs(y + 0.25) * 40.0) * 0.18;
+        col += uAcc * exp(-abs(y - 0.01) * 30.0) * 0.16;
     } else if (uKind < 3.5) {
-        // garden: an evening haze with soft orbs of light and the shapes of giant leaves
-        float b = specks(vec2(az * 6.0, y * 6.0 + uTime * 0.05), 0.35, 0.42, 0.7);
-        col += uAcc * b * 0.22; bloom += b * 0.25;
-        float leaf = smoothstep(0.01, -0.01, 0.38 + 0.12 * sin(az * 5.0 + sin(az * 11.0) * 0.8) - y);
-        col = mix(col, uHor * 0.35, leaf);
-        float f = specks(vec2(az * 40.0 + uTime * 0.2, y * 40.0), 0.03, 0.14, 4.0);
-        col += vec3(1.0, 0.95, 0.6) * f; bloom += f;
+        // garden: sunset — a big warm sun, clouds lit from below, lanterns drifting high
+        float cl = fbm(vec2(az * 3.0 + uTime * 0.006, y * 9.0));
+        float band = smoothstep(0.06, 0.18, y) * smoothstep(0.55, 0.25, y);
+        float cloud = smoothstep(0.5, 0.78, cl) * band;
+        vec3 lit = mix(vec3(1.0, 0.62, 0.5), vec3(1.0, 0.85, 0.65), pow(sd, 4.0));
+        col = mix(col, mix(uHor * 0.9, lit, 0.35 + 0.5 * pow(sd, 3.0)), cloud * 0.8);
+        float disc = smoothstep(0.9965, 0.9982, sd);
+        col += vec3(1.0, 0.82, 0.55) * disc * 1.5 * (1.0 - cloud * 0.7); bloom += disc;
+        col += vec3(1.0, 0.6, 0.4) * pow(sd, 10.0) * 0.35;
+        float b = specks(vec2(az * 6.0, y * 6.0 + uTime * 0.05), 0.3, 0.42, 0.7) * smoothstep(0.15, 0.4, y);
+        col += uAcc * b * 0.25; bloom += b * 0.25;
     } else {
-        // darkness: violet stars and a slow nebula
-        float st = specks(vec2(az * 70.0, y * 70.0), 0.03, 0.12, 3.0);
+        // darkness: violet stars, a slow nebula and an eclipsed sun
+        float st = specks(vec2(az * 70.0, y * 70.0), 0.04, 0.12, 3.0);
         col += vec3(0.8, 0.7, 1.0) * st; bloom += st;
-        float neb = n1(az * 4.0 + y * 3.0) * n1(az * 9.0 - y * 5.0 + 3.0);
-        col += uAcc * neb * neb * 0.12;
+        float neb = fbm(vec2(az * 2.5 + y * 2.0, y * 4.0 - az));
+        col += uAcc * neb * neb * neb * 0.35;
+        float ring = smoothstep(0.9978, 0.9984, sd) * smoothstep(0.9992, 0.9986, sd);
+        float core = smoothstep(0.9984, 0.9988, sd);
+        col = mix(col, vec3(0.02, 0.0, 0.04), core);
+        col += mix(uAcc, vec3(1.0), 0.5) * (ring * 2.0 + pow(sd, 200.0) * 0.5); bloom += ring;
     }
     o = vec4(col, clamp(bloom, 0.0, 1.0));
 }

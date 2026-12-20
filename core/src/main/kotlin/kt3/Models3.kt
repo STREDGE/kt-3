@@ -80,7 +80,7 @@ class Models3(gl: Gl) {
     val chars: Array<Array<CharModel>>
 
     init {
-        // ---- a circular saw: sharp teeth, polished steel, a dark hub
+        // ---- a saw roller: five toothed blades on one axle across the band (spins about z)
         run {
             val n = 26
             val xs = FloatArray(n * 2); val ys = FloatArray(n * 2)
@@ -90,55 +90,78 @@ class Models3(gl: Gl) {
                 val a2 = a + 2 * PIf / n * 0.8f
                 xs[k * 2 + 1] = cos(a2) * 0.37f; ys[k * 2 + 1] = sin(a2) * 0.37f
             }
-            b.color(0xD0D6DE).mat(Lay.METAL, 0.18f, 0f, 1f)
-            b.extrude(xs, ys, n * 2, -0.025f, 0.025f)
-            b.color(0x24262C).mat(Lay.METAL, 0.35f, 0f, 1f)
-            b.push().rotX(PIf / 2); b.cylinder(0.13f, 0.13f, -0.06f, 0.06f, 14); b.pop()
-            b.color(0xE0A020).mat(Lay.SMOOTH, 0.4f, 0.1f)
-            b.push().rotX(PIf / 2); b.cylinder(0.05f, 0.05f, -0.065f, 0.065f, 8); b.pop()
-            // a ring of holes suggested by dark dots
-            b.color(0x30343A).mat(Lay.METAL, 0.4f, 0f, 1f)
-            for (k in 0 until 6) { val a = 2 * PIf * k / 6; b.push().translate(cos(a) * 0.24f, sin(a) * 0.24f, 0f).rotX(PIf / 2); b.cylinder(0.04f, 0.04f, -0.03f, 0.03f, 6); b.pop() }
+            b.color(0x2A2C32).mat(Lay.METAL, 0.35f, 0f, 1f)
+            b.push().rotX(PIf / 2); b.cylinder(0.07f, 0.07f, -Z3.H + 0.2f, Z3.H - 0.2f, 10, false, false); b.pop()
+            for ((i, z) in Z3.ROW5.withIndex()) {
+                b.push().translate(0f, 0f, z).rotZ(i * 0.41f)
+                b.color(0xD0D6DE).mat(Lay.METAL, 0.18f, 0f, 1f)
+                b.extrude(xs, ys, n * 2, -0.03f, 0.03f)
+                b.color(0x24262C).mat(Lay.METAL, 0.35f, 0f, 1f)
+                b.push().rotX(PIf / 2); b.cylinder(0.13f, 0.13f, -0.07f, 0.07f, 14); b.pop()
+                b.color(0xE0A020).mat(Lay.SMOOTH, 0.4f, 0.1f)
+                b.push().rotX(PIf / 2); b.cylinder(0.05f, 0.05f, -0.075f, 0.075f, 8); b.pop()
+                b.color(0x30343A).mat(Lay.METAL, 0.4f, 0f, 1f)
+                for (k in 0 until 6) { val a = 2 * PIf * k / 6; b.push().translate(cos(a) * 0.24f, sin(a) * 0.24f, 0f).rotX(PIf / 2); b.cylinder(0.04f, 0.04f, -0.035f, 0.035f, 6); b.pop() }
+                b.pop()
+            }
             saw = done(gl)
         }
-        // ---- the bob of a pendulum: a spiked iron ball
+        // ---- the bob of a pendulum: a spiked iron log across the band
         run {
+            val len = Z3.H - 0.3f
             b.color(0x3A3C44).mat(Lay.METAL, 0.35f, 0f, 1f)
-            b.sphere(0.27f, 16, 10)
+            b.push().rotX(PIf / 2); b.cylinder(0.22f, 0.22f, -len, len, 14); b.pop()
+            b.color(0x26282E).mat(Lay.METAL, 0.4f, 0f, 1f)
+            for (z in floatArrayOf(-len, -len * 0.5f, 0f, len * 0.5f, len)) { b.push().translate(0f, 0f, z).rotX(PIf / 2); b.cylinder(0.25f, 0.25f, -0.07f, 0.07f, 14); b.pop() }
             b.color(0xB8BEC8).mat(Lay.METAL, 0.2f, 0f, 1f)
-            val dirs = arrayOf(floatArrayOf(1f, 0f, 0f), floatArrayOf(-1f, 0f, 0f), floatArrayOf(0f, 1f, 0f), floatArrayOf(0f, -1f, 0f), floatArrayOf(0f, 0f, 1f), floatArrayOf(0f, 0f, -1f),
-                floatArrayOf(0.7f, 0.7f, 0f), floatArrayOf(-0.7f, 0.7f, 0f), floatArrayOf(0.7f, -0.7f, 0f), floatArrayOf(-0.7f, -0.7f, 0f))
-            for (d in dirs) {
-                // rotate +Y onto d
-                b.push()
-                if (d[2] != 0f) b.rotX(if (d[2] > 0) PIf / 2 else -PIf / 2) else b.rotZ(-kotlin.math.atan2(d[0], d[1]))
-                b.cone(0.07f, 0.22f, 0.4f, 6)
-                b.pop()
+            val rings = 9
+            for (r in 0 until rings) {
+                val z = -len + 0.3f + (2 * len - 0.6f) * r / (rings - 1)
+                for (k in 0 until 6) {
+                    val a = 2 * PIf * k / 6 + r * 0.52f
+                    b.push().translate(0f, 0f, z).rotZ(a)
+                    b.cone(0.07f, 0.17f, 0.42f, 6)
+                    b.pop()
+                }
             }
             mace = done(gl)
         }
-        // ---- a unit chain rod from 0 down to -1 (scaled per pendulum)
+        // ---- the two rods a pendulum hangs on, from 0 down to -1 (scaled per pendulum)
         run {
             b.color(0x4A4C54).mat(Lay.METAL, 0.3f, 0f, 1f)
-            b.cylinder(0.035f, 0.035f, -1f, 0f, 6)
+            for (z in floatArrayOf(-Z3.H + 0.5f, Z3.H - 0.5f)) { b.push().translate(0f, 0f, z); b.cylinder(0.045f, 0.045f, -1f, 0f, 6); b.pop() }
             rod = done(gl)
         }
-        // ---- crates
+        // ---- a row of crates strapped together across the band, and a long steel weight
         run {
-            b.color(0xA8784A).mat(Lay.WOOD, 0.75f)
-            b.bevelBox(0f, 0f, 0f, 0.48f, 0.48f, 0.48f, 0.05f, 0.9f)
-            b.color(0x5A4030).mat(Lay.WOOD, 0.8f)
-            // diagonal braces on the front and back
-            for (s in floatArrayOf(-1f, 1f)) { b.push().translate(0f, 0f, s * 0.485f).rotZ(0.785f); b.box(-0.6f, -0.05f, -0.012f, 0.6f, 0.05f, 0.012f); b.pop() }
-            b.color(0x3A3C42).mat(Lay.METAL, 0.45f, 0f, 0.9f)
-            for (sx in floatArrayOf(-1f, 1f)) for (sy in floatArrayOf(-1f, 1f)) b.box(sx * 0.49f - 0.06f, sy * 0.49f - 0.06f, -0.5f, sx * 0.49f + 0.06f, sy * 0.49f + 0.06f, 0.5f)
+            for (k in 0 until 8) {
+                val z = -3.5f + k
+                b.push().translate(0f, 0f, z).rotY((((k * 7) % 5) - 2) * 0.012f)
+                b.color(if (k % 3 == 1) 0x9A6E44 else 0xA8784A).mat(Lay.WOOD, 0.75f)
+                b.bevelBox(0f, 0f, 0f, 0.48f, 0.48f, 0.47f, 0.05f, 0.9f)
+                b.color(0x5A4030).mat(Lay.WOOD, 0.8f)
+                for (s in floatArrayOf(-1f, 1f)) { b.push().translate(s * 0.485f, 0f, 0f).rotX(if (k % 2 == 0) 0.785f else -0.785f); b.box(-0.012f, -0.05f, -0.6f, 0.012f, 0.05f, 0.6f); b.pop() }
+                b.color(0x3A3C42).mat(Lay.METAL, 0.45f, 0f, 0.9f)
+                for (sx in floatArrayOf(-1f, 1f)) for (sy in floatArrayOf(-1f, 1f)) b.box(sx * 0.49f - 0.05f, sy * 0.49f - 0.05f, -0.49f, sx * 0.49f + 0.05f, sy * 0.49f + 0.05f, 0.49f)
+                b.pop()
+            }
+            b.color(0x26282C).mat(Lay.METAL, 0.5f, 0f, 0.8f)
+            for (y in floatArrayOf(-0.25f, 0.25f)) for (s in floatArrayOf(-1f, 1f)) b.box(s * 0.5f - 0.012f, y - 0.035f, -3.99f, s * 0.5f + 0.012f, y + 0.035f, 3.99f)
             crate = done(gl)
+            val hz = Z3.H - 0.12f
             b.color(0x5C6470).mat(Lay.METAL, 0.4f, 0f, 0.95f)
-            b.bevelBox(0f, 0f, 0f, 0.48f, 0.48f, 0.48f, 0.06f)
-            b.color(0xE0B020).mat(Lay.SMOOTH, 0.5f)
-            b.box(-0.3f, -0.08f, 0.48f, 0.3f, 0.08f, 0.495f)
-            b.color(0x202226).mat(Lay.SMOOTH, 0.5f)
-            for (k in 0 until 3) b.box(-0.25f + k * 0.2f, -0.06f, 0.494f, -0.17f + k * 0.2f, 0.06f, 0.498f)
+            b.bevelBox(0f, 0f, 0f, 0.48f, 0.48f, hz, 0.06f)
+            b.color(0x464C56).mat(Lay.METAL, 0.45f, 0f, 0.95f)
+            var z = -hz + 0.4f
+            while (z < hz - 0.2f) { b.box(-0.5f, -0.5f, z - 0.06f, 0.5f, 0.5f, z + 0.06f); z += 0.9f }
+            for (s in floatArrayOf(-1f, 1f)) {
+                for (k in 0 until 9) {
+                    b.color(if (k % 2 == 0) 0xE0B020 else 0x202226).mat(Lay.SMOOTH, 0.5f)
+                    b.push().translate(s * 0.485f, -0.36f, -2f + k * 0.5f).rotX(0.6f); b.box(-0.012f, -0.08f, -0.17f, 0.012f, 0.08f, 0.17f); b.pop()
+                }
+                b.color(0xE0B020).mat(Lay.SMOOTH, 0.5f)
+                b.box(s * 0.49f - 0.006f, 0.05f, -0.7f, s * 0.49f + 0.006f, 0.22f, 0.7f)
+            }
             heavy = done(gl)
         }
         // ---- lever
@@ -187,24 +210,38 @@ class Models3(gl: Gl) {
             b.lathe(floatArrayOf(0f, -0.26f, 0.2f, 0.02f, 0.14f, 0.12f, 0f, 0.16f), 8)
             gem = done(gl)
         }
-        // ---- a patrol drone
+        // ---- a patrol: five drones flying in a line across the band, held by a rod
         run {
-            b.color(0x4A4E58).mat(Lay.METAL, 0.3f, 0f, 1f)
-            b.sphere(0.28f, 16, 10)
-            b.color(0x202228); b.torus(0.29f, 0.04f, 20, 6)
-            b.color(0xFF3040).mat(Lay.SMOOTH, 0.2f, 1f, 0f, Mode.UNLIT)
-            b.push().translate(0f, 0f, 0.24f); b.sphere(0.08f, 10, 6); b.pop()
-            b.color(0x9AA0AA).mat(Lay.METAL, 0.2f, 0f, 1f)
-            for (k in 0 until 6) { b.push().rotZ(2 * PIf * k / 6); b.translate(0f, 0.26f, 0f); b.cone(0.05f, 0f, 0.16f, 6); b.pop() }
+            b.color(0x202228).mat(Lay.METAL, 0.35f, 0f, 1f)
+            b.push().rotX(PIf / 2); b.cylinder(0.035f, 0.035f, Z3.ROW5[0], Z3.ROW5[4], 6, false, false); b.pop()
+            for (z in Z3.ROW5) {
+                b.push().translate(0f, 0f, z)
+                b.color(0x4A4E58).mat(Lay.METAL, 0.3f, 0f, 1f)
+                b.sphere(0.24f, 12, 8)
+                b.color(0x202228); b.push().rotX(PIf / 2); b.torus(0.25f, 0.035f, 16, 5); b.pop()
+                b.color(0xFF3040).mat(Lay.SMOOTH, 0.2f, 1f, 0f, Mode.UNLIT)
+                for (s in floatArrayOf(-1f, 1f)) { b.push().translate(s * 0.21f, 0f, 0f); b.sphere(0.065f, 8, 5); b.pop() }
+                b.color(0x9AA0AA).mat(Lay.METAL, 0.2f, 0f, 1f)
+                for (k in 0 until 4) { b.push().rotZ(2 * PIf * k / 4 + PIf / 4); b.translate(0f, 0.22f, 0f); b.cone(0.045f, 0f, 0.14f, 6); b.pop() }
+                b.pop()
+            }
             drone = done(gl)
         }
-        // ---- a floor mine
+        // ---- a line of floor mines across the band with a tripwire
         run {
-            b.color(0x3A3C42).mat(Lay.METAL, 0.4f, 0f, 0.9f)
-            b.cylinder(0.32f, 0.3f, 0f, 0.07f, 18)
-            b.color(0x55585E); b.push().translate(0f, 0.07f, 0f); b.lathe(floatArrayOf(0.2f, 0f, 0.17f, 0.08f, 0.08f, 0.14f, 0f, 0.15f), 14); b.pop()
-            b.color(0xE0B020).mat(Lay.SMOOTH, 0.5f)
-            b.push().translate(0f, 0.035f, 0f); b.torus(0.31f, 0.02f, 20, 4); b.pop()
+            b.color(0x2E3036).mat(Lay.METAL, 0.45f, 0f, 0.9f)
+            b.box(-0.2f, 0f, -Z3.H + 0.25f, 0.2f, 0.03f, Z3.H - 0.25f)
+            for (z in Z3.ROW5) {
+                b.push().translate(0f, 0f, z)
+                b.color(0x3A3C42).mat(Lay.METAL, 0.4f, 0f, 0.9f)
+                b.cylinder(0.32f, 0.3f, 0f, 0.07f, 16)
+                b.color(0x55585E); b.push().translate(0f, 0.07f, 0f); b.lathe(floatArrayOf(0.2f, 0f, 0.17f, 0.08f, 0.08f, 0.14f, 0f, 0.15f), 12); b.pop()
+                b.color(0xE0B020).mat(Lay.SMOOTH, 0.5f)
+                b.push().translate(0f, 0.035f, 0f); b.torus(0.31f, 0.02f, 18, 4); b.pop()
+                b.pop()
+            }
+            b.color(0xFF3040).mat(Lay.SMOOTH, 0.3f, 0.9f, 0f, Mode.UNLIT)
+            b.box(-0.008f, 0.12f, Z3.ROW5[0], 0.008f, 0.135f, Z3.ROW5[4])
             mine = done(gl)
         }
         // ---- the banner of a checkpoint: cloth that ripples (uv.y = distance from the mast)
@@ -219,83 +256,112 @@ class Models3(gl: Gl) {
             for (j in 0 until ny) for (i in 0 until nx) { val a = base + j * (nx + 1) + i; b.quad(a + nx + 1, a + nx + 2, a + 1, a); b.quad(a, a + 1, a + nx + 2, a + nx + 1) }
             banner = done(gl)
         }
-        // ---- a stalactite that falls (tip at the bottom)
+        // ---- a rock shelf with stalactites under it that falls (top-left at the origin)
         run {
+            b.color(0x7C7468).mat(Lay.ROCK, 0.9f)
+            b.push().translate(0.5f, -0.1f, 0f); b.bevelBox(0f, 0f, 0f, 0.46f, 0.1f, Z3.H - 0.15f, 0.05f, 0.5f); b.pop()
             b.color(0x8C8478).mat(Lay.ROCK, 0.9f)
-            b.push().translate(0.5f, -0.02f, 0f).rotX(PIf); b.cone(0.26f, 0f, 0.92f, 8); b.pop()
-            b.push().translate(0.32f, -0.02f, 0.12f).rotX(PIf); b.cone(0.1f, 0f, 0.4f, 6); b.pop()
-            b.push().translate(0.68f, -0.02f, -0.1f).rotX(PIf); b.cone(0.09f, 0f, 0.35f, 6); b.pop()
+            for ((k, z) in Z3.ROW7.withIndex()) {
+                val big = k % 2 == 1
+                b.push().translate(0.5f + (if (big) 0f else 0.14f), -0.18f, z).rotX(PIf); b.cone(if (big) 0.26f else 0.17f, 0f, if (big) 0.78f else 0.5f, 7); b.pop()
+                b.push().translate(0.28f, -0.18f, z + 0.3f).rotX(PIf); b.cone(0.09f, 0f, 0.32f, 6); b.pop()
+            }
             faller = done(gl)
         }
-        // ---- the turning head of a sentry gun (barrel along +x)
+        // ---- the turning drum of a sentry gun: five barrels along +x across the band
         run {
+            val len = Z3.H - 0.35f
             b.color(0x5A606A).mat(Lay.METAL, 0.3f, 0f, 0.95f)
-            b.sphere(0.27f, 14, 9)
-            b.color(0x26282E)
-            b.push().rotZ(-PIf / 2); b.cylinder(0.08f, 0.07f, 0.15f, 0.62f, 10); b.pop()
-            b.color(0xFF3040).mat(Lay.SMOOTH, 0.2f, 1f, 0f, Mode.UNLIT)
-            b.push().translate(0.12f, 0.1f, 0.2f); b.sphere(0.045f, 8, 5); b.pop()
+            b.push().rotX(PIf / 2); b.cylinder(0.25f, 0.25f, -len, len, 14); b.pop()
+            b.color(0x3A3E46).mat(Lay.METAL, 0.35f, 0f, 0.95f)
+            for (z in floatArrayOf(-len, len)) { b.push().translate(0f, 0f, z).rotX(PIf / 2); b.cylinder(0.29f, 0.29f, -0.08f, 0.08f, 14); b.pop() }
+            for (z in Z3.ROW5) {
+                b.color(0x26282E).mat(Lay.METAL, 0.3f, 0f, 1f)
+                b.push().translate(0f, 0f, z).rotZ(-PIf / 2); b.cylinder(0.08f, 0.07f, 0.15f, 0.62f, 10); b.pop()
+                b.color(0xFF3040).mat(Lay.SMOOTH, 0.2f, 1f, 0f, Mode.UNLIT)
+                b.push().translate(0.14f, 0.17f, z); b.sphere(0.045f, 8, 5); b.pop()
+            }
             sentryHead = done(gl)
         }
-        // ---- a homing rocket (nose along +x)
+        // ---- a homing salvo: five rockets side by side across the band (noses along +x)
         run {
-            b.color(0xE8E8EC).mat(Lay.METAL, 0.3f, 0f, 0.6f)
-            b.push().rotZ(-PIf / 2); b.cylinder(0.09f, 0.09f, -0.28f, 0.16f, 10)
-            b.color(0xD03030).mat(Lay.SMOOTH, 0.35f); b.translate(0f, 0.16f, 0f); b.cone(0.09f, 0f, 0.16f, 10)
-            b.pop()
+            for (z in Z3.ROW5) {
+                b.push().translate(0f, 0f, z)
+                b.color(0xE8E8EC).mat(Lay.METAL, 0.3f, 0f, 0.6f)
+                b.push().rotZ(-PIf / 2); b.cylinder(0.09f, 0.09f, -0.28f, 0.16f, 10)
+                b.color(0xD03030).mat(Lay.SMOOTH, 0.35f); b.translate(0f, 0.16f, 0f); b.cone(0.09f, 0f, 0.16f, 10)
+                b.pop()
+                b.color(0x404248).mat(Lay.METAL, 0.4f, 0f, 0.9f)
+                for (k in 0 until 4) { b.push().rotX(PIf / 2 * k); b.box(-0.3f, 0.06f, -0.01f, -0.16f, 0.17f, 0.01f); b.pop() }
+                b.pop()
+            }
             b.color(0x404248).mat(Lay.METAL, 0.4f, 0f, 0.9f)
-            for (k in 0 until 4) { b.push().rotX(PIf / 2 * k); b.box(-0.3f, 0.06f, -0.01f, -0.16f, 0.17f, 0.01f); b.pop() }
+            b.box(-0.22f, -0.02f, Z3.ROW5[0], -0.18f, 0.02f, Z3.ROW5[4])
             rocket = done(gl)
         }
-        // ---- a unit arm along +x (scaled per hazard)
+        // ---- three unit arms along +x across the band (scaled per hazard)
         run {
             b.color(0x3E4048).mat(Lay.METAL, 0.35f, 0f, 1f)
-            b.box(0f, -0.05f, -0.06f, 1f, 0.05f, 0.06f)
+            for (z in Z3.ROW3) b.box(0f, -0.06f, z - 0.07f, 1f, 0.06f, z + 0.07f)
             arm = done(gl)
         }
-        // ---- a spring: coil and pad
+        // ---- a spring across the band: coils under one long pad
         run {
             val pts = FloatArray(41 * 3)
             for (k in 0..40) { val a = k / 40f * 5f * 2 * PIf; pts[k * 3] = cos(a) * 0.22f; pts[k * 3 + 1] = 0.04f + k / 40f * 0.34f; pts[k * 3 + 2] = sin(a) * 0.22f }
             b.color(0xC8CCD4).mat(Lay.METAL, 0.25f, 0f, 1f)
-            b.tube(pts, 0.03f, 5)
-            b.color(0x3A3E46); b.cylinder(0.34f, 0.34f, 0f, 0.05f, 16)
+            for (z in Z3.ROW5) { b.push().translate(0f, 0f, z); b.tube(pts, 0.03f, 5); b.pop() }
+            b.color(0x3A3E46); b.box(-0.36f, 0f, -Z3.H + 0.2f, 0.36f, 0.05f, Z3.H - 0.2f)
             coil = done(gl)
             b.color(0xFF8A5D).mat(Lay.SMOOTH, 0.35f, 0.1f)
-            b.cylinder(0.36f, 0.34f, 0f, 0.07f, 16)
+            b.bevelBox(0f, 0.035f, 0f, 0.42f, 0.035f, Z3.H - 0.15f, 0.02f)
             b.color(0xFFFFFF).mat(Lay.SMOOTH, 0.3f, 0.3f)
-            b.push().translate(0f, 0.071f, 0f); b.disc(0.18f, 0f, 12, true); b.pop()
+            for (z in Z3.ROW5) { b.push().translate(0f, 0.071f, z); b.disc(0.16f, 0f, 12, true); b.pop() }
             springPad = done(gl)
         }
-        // ---- pop-up spikes of a trap
+        // ---- pop-up spikes of a trap, across the band
         run {
             b.color(0x8A8E98).mat(Lay.METAL, 0.25f, 0f, 1f)
-            for (iz in 0 until 3) for (ix in 0 until 3) { b.push().translate(-0.3f + ix * 0.3f, 0f, -0.6f + iz * 0.6f); b.cone(0.1f, 0f, 0.72f, 6); b.pop() }
-            b.color(0x3A3C42); b.box(-0.45f, -0.05f, -0.8f, 0.45f, 0f, 0.8f)
+            for (iz in 0 until 9) for (ix in 0 until 3) { b.push().translate(-0.3f + ix * 0.3f, 0f, -3.6f + iz * 0.9f + (if (ix == 1) 0.45f else 0f) * (if (iz == 8) 0f else 1f)); b.cone(0.1f, 0f, 0.72f, 6); b.pop() }
+            b.color(0x3A3C42); b.box(-0.45f, -0.05f, -Z3.H + 0.1f, 0.45f, 0f, Z3.H - 0.1f)
             trapSpikes = done(gl)
         }
-        // ---- a crumbling block: sandstone with cracks
+        // ---- a crumbling block: sandstone with cracks, across the band
         run {
             b.color(0xB89A74).mat(Lay.BRICK, 0.9f)
-            b.bevelBox(0f, 0f, 0f, 0.5f, 0.5f, (Z3.ZF + Z3.ZB) / 2, 0.07f, 0.5f)
+            b.bevelBox(0f, 0f, 0f, 0.5f, 0.5f, Z3.H, 0.07f, 0.5f)
+            b.color(0x5A4632).mat(Lay.SMOOTH, 0.9f)
+            for (s in floatArrayOf(-1f, 1f)) for (k in 0 until 3) {
+                val z = -2.6f + k * 2.6f
+                b.push().translate(s * 0.502f, 0.05f, z).rotX(0.5f + k * 0.4f); b.box(-0.004f, -0.3f, -0.012f, 0.004f, 0.3f, 0.012f); b.pop()
+                b.push().translate(s * 0.502f, -0.18f, z + 0.25f).rotX(-0.9f); b.box(-0.004f, -0.16f, -0.01f, 0.004f, 0.16f, 0.01f); b.pop()
+            }
             crumble = done(gl)
         }
-        // ---- a lock block: brass with a keyhole
+        // ---- a lock block: brass across the band with a keyhole on every face you meet it from
         run {
             b.color(0xD8A840).mat(Lay.METAL, 0.3f, 0f, 1f)
-            b.bevelBox(0f, 0f, 0f, 0.5f, 0.5f, (Z3.ZF + Z3.ZB) / 2, 0.06f)
+            b.bevelBox(0f, 0f, 0f, 0.5f, 0.5f, Z3.H, 0.06f)
+            b.color(0x9A7428).mat(Lay.METAL, 0.35f, 0f, 1f)
+            for (z in floatArrayOf(-2.6f, 0f, 2.6f)) b.box(-0.51f, -0.51f, z - 0.08f, 0.51f, 0.51f, z + 0.08f)
             b.color(0x1A1410).mat(Lay.SMOOTH, 0.6f)
-            val zf = (Z3.ZF + Z3.ZB) / 2 + 0.003f
-            b.push().translate(0f, 0.08f, zf).rotX(PIf / 2); b.cylinder(0.08f, 0.08f, 0f, 0.004f, 12, false, true); b.pop()
-            b.box(-0.035f, -0.18f, zf - 0.002f, 0.035f, 0.06f, zf + 0.003f)
+            for (s in floatArrayOf(-1f, 1f)) for (z in floatArrayOf(-1.3f, 1.3f)) {
+                val xf = s * 0.503f
+                b.push().translate(xf, 0.08f, z).rotZ(-s * PIf / 2); b.cylinder(0.08f, 0.08f, 0f, 0.004f, 12, false, true); b.pop()
+                b.box(xf - 0.003f, -0.18f, z - 0.035f, xf + 0.003f, 0.06f, z + 0.035f)
+            }
             lock = done(gl)
         }
-        // ---- the turning emitter of a sweeping laser
+        // ---- the turning emitters of a sweeping laser: three heads on the axle
         run {
-            b.color(0x5A606A).mat(Lay.METAL, 0.3f, 0f, 1f)
-            b.push().rotZ(-PIf / 2); b.cylinder(0.12f, 0.08f, 0f, 0.42f, 10); b.pop()
-            b.color(0xFF3B5C).mat(Lay.SMOOTH, 0.2f, 1f, 0f, Mode.UNLIT)
-            b.push().translate(0.43f, 0f, 0f).rotZ(-PIf / 2); b.cylinder(0.06f, 0.06f, 0f, 0.02f, 8); b.pop()
+            for (z in Z3.ROW3) {
+                b.push().translate(0f, 0f, z)
+                b.color(0x5A606A).mat(Lay.METAL, 0.3f, 0f, 1f)
+                b.push().rotZ(-PIf / 2); b.cylinder(0.12f, 0.08f, 0f, 0.42f, 10); b.pop()
+                b.color(0xFF3B5C).mat(Lay.SMOOTH, 0.2f, 1f, 0f, Mode.UNLIT)
+                b.push().translate(0.43f, 0f, 0f).rotZ(-PIf / 2); b.cylinder(0.06f, 0.06f, 0f, 0.02f, 8); b.pop()
+                b.pop()
+            }
             emitterHead = done(gl)
         }
         // ---- one link of the chain (long axis x, ring in the XY plane)
@@ -523,14 +589,29 @@ class LevelModels3(gl: Gl, level: Level) {
             // built with its top-left corner at the origin (x right, y down in map terms → -y)
             b.color(0x5A626E).mat(Lay.METAL, 0.35f, 0f, 0.95f)
             b.bevelBox(d.w / 2, -d.h / 2, 0f, d.w / 2 - 0.02f, d.h / 2, Z3.ZW, 0.06f)
-            // glowing channel stripes
-            b.color(col).mat(Lay.SMOOTH, 0.3f, 0.9f, 0f, Mode.UNLIT)
+            // glowing channel stripes on the faces you walk up to (and on the outer one)
+            b.color(col).mat(Lay.SMOOTH, 0.3f, 0.55f, 0f, Mode.UNLIT)
+            val zi = Z3.ZW - 0.2f
             if (d.h >= d.w) {
                 var y = 0.35f
-                while (y < d.h - 0.2f) { b.box(0.12f, -y - 0.05f, Z3.ZW, d.w - 0.12f, -y + 0.05f, Z3.ZW + 0.012f); y += 0.7f }
+                while (y < d.h - 0.2f) {
+                    b.box(0.12f, -y - 0.05f, Z3.ZW, d.w - 0.12f, -y + 0.05f, Z3.ZW + 0.012f)
+                    b.box(0.006f, -y - 0.05f, -zi, 0.02f, -y + 0.05f, zi)
+                    b.box(d.w - 0.02f, -y - 0.05f, -zi, d.w - 0.006f, -y + 0.05f, zi)
+                    y += 0.7f
+                }
+                for (z in floatArrayOf(-zi, 0f, zi)) {
+                    b.box(0.006f, -d.h + 0.15f, z - 0.04f, 0.02f, -0.15f, z + 0.04f)
+                    b.box(d.w - 0.02f, -d.h + 0.15f, z - 0.04f, d.w - 0.006f, -0.15f, z + 0.04f)
+                }
             } else {
                 var x = 0.35f
-                while (x < d.w - 0.2f) { b.box(x - 0.05f, -d.h + 0.12f, Z3.ZW, x + 0.05f, -0.12f, Z3.ZW + 0.012f); x += 0.7f }
+                while (x < d.w - 0.2f) {
+                    b.box(x - 0.05f, -d.h + 0.12f, Z3.ZW, x + 0.05f, -0.12f, Z3.ZW + 0.012f)
+                    b.box(x - 0.05f, -0.002f, -zi, x + 0.05f, 0.01f, zi)
+                    b.box(x - 0.05f, -d.h - 0.01f, -zi, x + 0.05f, -d.h + 0.002f, zi)
+                    x += 0.7f
+                }
             }
             b.color(0x30343C).mat(Lay.METAL, 0.4f, 0f, 0.9f)
             b.box(0.04f, -d.h, -Z3.ZW - 0.02f, d.w - 0.04f, -d.h + 0.1f, Z3.ZW + 0.02f)
@@ -547,6 +628,10 @@ class LevelModels3(gl: Gl, level: Level) {
             b.color(col).mat(Lay.SMOOTH, 0.3f, 0.9f, 0f, Mode.UNLIT)
             var x = 0.3f
             while (x < p.w - 0.1f) { b.push().translate(x, -0.25f, Z3.ZW + 0.005f).rotX(PI.toFloat() / 2); b.cylinder(0.05f, 0.05f, 0f, 0.01f, 8, false, true); b.pop(); x += 0.6f }
+            for (z in Z3.ROW5) for (e in 0..1) {
+                val ex = if (e == 0) -0.004f else p.w + 0.004f
+                b.push().translate(ex, -0.25f, z).rotZ(if (e == 0) PI.toFloat() / 2 else -PI.toFloat() / 2); b.cylinder(0.05f, 0.05f, -0.01f, 0f, 8, false, true); b.pop()
+            }
             b.upload(gl)
         }
         plateBases = Array(level.plates.size) { i ->
@@ -563,7 +648,12 @@ class LevelModels3(gl: Gl, level: Level) {
             b.color(0x8A929E).mat(Lay.METAL, 0.3f, 0f, 0.95f)
             b.bevelBox(p.w / 2, 0.05f, 0f, p.w / 2 - 0.08f, 0.05f, Z3.ZW - 0.16f, 0.025f)
             b.color(col).mat(Lay.SMOOTH, 0.3f, 0.8f, 0f, Mode.UNLIT)
-            b.box(0.12f, 0.1f, Z3.ZW - 0.2f, p.w - 0.12f, 0.102f, Z3.ZW - 0.16f)
+            val ze = Z3.ZW - 0.2f
+            b.box(0.12f, 0.1f, ze, p.w - 0.12f, 0.102f, ze + 0.04f)
+            b.box(0.12f, 0.1f, -ze - 0.04f, p.w - 0.12f, 0.102f, -ze)
+            b.box(0.12f, 0.1f, -ze, 0.16f, 0.102f, ze)
+            b.box(p.w - 0.16f, 0.1f, -ze, p.w - 0.12f, 0.102f, ze)
+            for (z in Z3.ROW5) b.box(p.w / 2 - 0.1f, 0.1f, z - 0.1f, p.w / 2 + 0.1f, 0.102f, z + 0.1f)
             b.upload(gl)
         }
     }

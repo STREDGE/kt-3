@@ -23,6 +23,10 @@ object Mode {
     const val ICE = 5
     /** The cut face of the rock: sinks into shadow close to the camera, framing the view. */
     const val CLIFF = 6
+    /** Open water far below: ripples, a mirror of the horizon, the sun's path. */
+    const val WATER = 7
+    /** A lava lake: glowing melt under a slowly drifting dark crust. */
+    const val LAVA = 8
 }
 
 /** Texture layers of the material arrays (see [MatTex]). */

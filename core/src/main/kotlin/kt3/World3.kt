@@ -9,96 +9,106 @@ import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-/** Depth of the 3D slice the game is played in: the open front of the rock and the back wall. */
+/** The band the 3D mode is played across: rock, machines and hazards span -H..H in depth. */
 object Z3 {
-    /** Where the rock is cut open towards the camera. */
-    const val ZF = 0.9f
-    /** The back wall of the corridor. */
-    const val ZB = 1.2f
-    /** Boards, doors and bridges span this much of the corridor depth. */
-    const val ZW = 0.86f
+    const val H = Band.HALF
+    /** Boards, gates, lifts and plates: a hair short of the rock face. */
+    const val ZW = Band.HALF - 0.1f
+    /** Where the copies of a band-wide hazard sit across the band. */
+    @JvmField val ROW7 = floatArrayOf(-3.3f, -2.2f, -1.1f, 0f, 1.1f, 2.2f, 3.3f)
+    @JvmField val ROW5 = floatArrayOf(-3.2f, -1.6f, 0f, 1.6f, 3.2f)
+    @JvmField val ROW3 = floatArrayOf(-2.7f, 0f, 2.7f)
 }
 
 /** A light that belongs to the level: lamps, crystals, lava. */
 class Light3(val x: Float, val y: Float, val z: Float, val col: Int, val k: Float, val r: Float, val flicker: Int = 0)
 
+/** A soft glow far out in the view (a crater, a beacon, a big crystal). */
+class Glow3(val x: Float, val y: Float, val z: Float, val r: Float, val col: Int)
+
 /** How a world looks in 3D. Colours are 0xRRGGBB. */
 class Style3(
     val rockLayer: Int, val rockCol: Int, val topLayer: Int, val topCol: Int, val backLayer: Int, val backCol: Int,
-    /** The cut face of the rock towards the camera, and the far cavern wall around the level. */
+    /** The outer face of the cliff towards the valley. */
     val cliffLayer: Int, val cliffCol: Int,
     val accent: Int,
     /** Hemisphere light from above / below, the key light and its strength. */
     val sky: Int, val ground: Int, val sun: Int, val sunK: Float,
+    /** Haze (its colour is also the horizon) and how thick it is per unit of distance. */
     val fog: Int, val fogD: Float,
-    /** The backdrop: colour high up and deep down (the fog colour sits at the horizon); [skyKind] picks its features. */
+    /** The sky high up and deep down; [skyKind] picks its features. */
     val skyTop: Int, val skyLow: Int, val skyKind: Int,
+    /** The valley below the cliff: its ground, the far mountains, the water (or lava) and how much it glows. */
+    val landLayer: Int, val landCol: Int, val peakCol: Int, val lakeCol: Int, val lakeGlow: Float,
     val rockMetal: Float = 0f, val rockRough: Float = 0.95f,
     /** How much the rock bulges (0 for built walls). */
     val relief: Float = 1f,
 ) {
     companion object {
         val ALL = arrayOf(
-            // caves: blue-grey stone, teal crystals; warm lantern light against cool shadow
-            Style3(Lay.ROCK, 0x7480A8, Lay.ROCK, 0x6C8E92, Lay.STRATA, 0x434C70, Lay.CLIFF, 0x5E6A92, 0x6FF2D0,
-                sky = 0x2C3C6E, ground = 0x121A30, sun = 0xFFE4C4, sunK = 0.95f, fog = 0x111A3A, fogD = 0.03f,
-                skyTop = 0x04070F, skyLow = 0x070C1E, skyKind = 0),
-            // forge: basalt and brick, molten orange from far below
-            Style3(Lay.BASALT, 0x8A6A58, Lay.BRICK, 0x8E6A52, Lay.BRICK, 0x5A3E30, Lay.CLIFF, 0x6E5244, 0xFF8A3A,
-                sky = 0x4A2C1C, ground = 0x1E0C06, sun = 0xFFC48E, sunK = 0.85f, fog = 0x24130C, fogD = 0.034f,
-                skyTop = 0x0A0604, skyLow = 0x8A3410, skyKind = 1),
-            // lab: tiled panels, cyan neon
-            Style3(Lay.TILES, 0x7898A2, Lay.METAL, 0x8CA8B0, Lay.TILES, 0x3A5660, Lay.TILES, 0x5E7C86, 0x3CEBFF,
-                sky = 0x1E4A56, ground = 0x08181C, sun = 0xD8F6FF, sunK = 0.8f, fog = 0x0A1D24, fogD = 0.026f,
-                skyTop = 0x020A0E, skyLow = 0x06161C, skyKind = 2, rockMetal = 0.25f, rockRough = 0.7f, relief = 0f),
-            // garden: mossy stone, pink blossoms, a warm evening
-            Style3(Lay.ROCK, 0x7C6E92, Lay.MOSS, 0x5E9A58, Lay.STRATA, 0x4A3C60, Lay.CLIFF, 0x6A5C80, 0xFF8AD8,
-                sky = 0x4E3A70, ground = 0x1A1226, sun = 0xFFE2C4, sunK = 0.95f, fog = 0x22143A, fogD = 0.03f,
-                skyTop = 0x0C0618, skyLow = 0x2A1030, skyKind = 3),
-            // darkness: obsidian, violet runes
-            Style3(Lay.BASALT, 0x544A66, Lay.BASALT, 0x4E4660, Lay.ROCK, 0x2C2438, Lay.BASALT, 0x403850, 0xA77DFF,
-                sky = 0x22163A, ground = 0x0A080E, sun = 0x9A88E0, sunK = 0.4f, fog = 0x08060E, fogD = 0.045f,
-                skyTop = 0x020104, skyLow = 0x0A0614, skyKind = 4),
+            // caves: a cavern of blue stone above an underground lake, teal crystals everywhere
+            Style3(Lay.ROCK, 0x7480A8, Lay.ROCK, 0x6C8E92, Lay.STRATA, 0x485278, Lay.CLIFF, 0x5E6A92, 0x6FF2D0,
+                sky = 0x3C5088, ground = 0x141C34, sun = 0xD6ECFF, sunK = 0.8f, fog = 0x18294A, fogD = 0.0075f,
+                skyTop = 0x03060E, skyLow = 0x0A1A2C, skyKind = 0,
+                landLayer = Lay.ROCK, landCol = 0x4A5676, peakCol = 0x2A3452, lakeCol = 0x0E4650, lakeGlow = 0.9f),
+            // forge: basalt and brick above a valley of lava and smoking cones
+            Style3(Lay.BASALT, 0x8A6A58, Lay.BRICK, 0x8E6A52, Lay.BRICK, 0x5E4232, Lay.CLIFF, 0x6E5244, 0xFF8A3A,
+                sky = 0x6A3C26, ground = 0x261008, sun = 0xFFB878, sunK = 0.95f, fog = 0x4A2516, fogD = 0.008f,
+                skyTop = 0x0C0605, skyLow = 0x9A3A12, skyKind = 1,
+                landLayer = Lay.BASALT, landCol = 0x3E302A, peakCol = 0x2A1F1C, lakeCol = 0xFF5214, lakeGlow = 0.55f),
+            // lab: tiled terraces over a city at night, cyan neon
+            Style3(Lay.TILES, 0x7898A2, Lay.METAL, 0x8CA8B0, Lay.TILES, 0x3E5A64, Lay.TILES, 0x5E7C86, 0x3CEBFF,
+                sky = 0x2C5C6C, ground = 0x0A1C22, sun = 0xD8F6FF, sunK = 0.75f, fog = 0x0F2B38, fogD = 0.007f,
+                skyTop = 0x01060A, skyLow = 0x082028, skyKind = 2,
+                landLayer = Lay.TILES, landCol = 0x26363E, peakCol = 0x18262E, lakeCol = 0x0B3A4A, lakeGlow = 1f,
+                rockMetal = 0.25f, rockRough = 0.7f, relief = 0f),
+            // garden: mossy stone above a green valley at sunset
+            Style3(Lay.ROCK, 0x7C6E92, Lay.MOSS, 0x5E9A58, Lay.STRATA, 0x4E4064, Lay.CLIFF, 0x6A5C80, 0xFF8AD8,
+                sky = 0x6E528E, ground = 0x22182C, sun = 0xFFD2A2, sunK = 1.05f, fog = 0x7A4C70, fogD = 0.0062f,
+                skyTop = 0x1A1038, skyLow = 0x3A2040, skyKind = 3,
+                landLayer = Lay.MOSS, landCol = 0x4E7E46, peakCol = 0x4C3C68, lakeCol = 0x6E8EDC, lakeGlow = 0.06f),
+            // darkness: obsidian over the void, violet runes, floating islands
+            Style3(Lay.BASALT, 0x544A66, Lay.BASALT, 0x4E4660, Lay.ROCK, 0x302840, Lay.BASALT, 0x403850, 0xA77DFF,
+                sky = 0x2E2050, ground = 0x0C0A12, sun = 0xA494F2, sunK = 0.5f, fog = 0x140C26, fogD = 0.0085f,
+                skyTop = 0x020104, skyLow = 0x0A0618, skyKind = 4,
+                landLayer = Lay.BASALT, landCol = 0x342C48, peakCol = 0x1E1830, lakeCol = 0x5A2AD8, lakeGlow = 0.4f),
         )
         fun of(world: Int) = ALL[world.coerceIn(0, ALL.size - 1)]
     }
 }
 
 /**
- * Builds the static 3D geometry of a level: rock blocks with rounded-looking edges, a
- * craggy cliff face where the rock is cut open, the back wall, boards, spikes, gratings,
- * conveyors, ice, the fixed parts of machines — and decorations with their lights.
- * Everything is grouped into chunks of [CH]x[CH] cells for culling.
+ * Builds the static 3D geometry of a level as a walkway along a cliff: every rock cell is a
+ * shelf that spans the band, the back cliff rises behind it, the open side has a curb and a
+ * railing and looks out over a valley with far mountains. Machines and decorations come with
+ * their lights. Everything near is grouped into chunks of [CH]x[CH] cells for culling; the
+ * valley, the ridge above and the cliff below go to [far] (drawn with cheap lighting).
  */
 class World3(val level: Level, val diff: Int) {
     companion object {
         const val CH = 16
-        /** Rock drawn around the map so the camera never looks into the void. */
-        const val M = 8
+        /** Mountain drawn left and right of the map (cells). */
+        const val M = 22
+        /** Back cliff drawn above the map (rows). */
+        const val U = 12
+        /** Rock below the map in the chunks (rows); the cliff goes on down in [far]. */
+        const val D = 3
+        private const val H = Z3.H
     }
 
     val style = Style3.of(level.world)
     val cols = level.cols; val rows = level.rows
-    private val ew = cols + 2 * M; private val eh = rows + 2 * M
+    private val world = level.world.coerceIn(0, 4)
+    private val ew = cols + 2 * M; private val eh = rows + U + D
     private val ncx = (ew + CH - 1) / CH; private val ncy = (eh + CH - 1) / CH
     val chunks = Array(ncx * ncy) { MeshBuilder() }
     val lights = ArrayList<Light3>()
-
-    /** Cells that look like solid rock (illusions included). */
-    private fun rockish(t: Int) = t == T.SOLID || t == T.FAKE
-    /** Static cells that hide the faces next to them. */
-    private fun opaque(cx: Int, cy: Int): Boolean { val t = level.tile(cx, cy); return t == T.SOLID || t == T.ICE || t == T.CONV_L || t == T.CONV_R }
-    private fun tileAt(cx: Int, cy: Int) = level.tile(cx, cy)
-
-    /** Chebyshev distance from each extended cell to the nearest open (non-rock) cell, capped. */
-    private val distOpen = IntArray(ew * eh)
-    /** Distance from each extended cell to the nearest rock cell, capped. */
-    private val distRock = IntArray(ew * eh)
-
-    private fun chunkOf(cx: Int, cy: Int): MeshBuilder {
-        val ex = (cx + M).coerceIn(0, ew - 1); val ey = (cy + M).coerceIn(0, eh - 1)
-        return chunks[(ey / CH) * ncx + ex / CH]
-    }
+    /** The valley, the ridge above and the cliff below: far away, lit by sun and sky only. */
+    val far = MeshBuilder()
+    /** Big soft lights out in the valley (x, y, z, radius, colour): craters, beacons, crystals. */
+    val farGlows = ArrayList<Glow3>()
+    /** The floor of the valley under the cliff. */
+    val valleyY = -(rows + D + 14f)
 
     private fun h2(x: Int, y: Int, s: Int): Float {
         var h = x * 374761393 + y * 668265263 + s * 1442695041 + level.index * 977
@@ -114,18 +124,58 @@ class World3(val level: Level, val diff: Int) {
         return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy
     }
     private fun ss(e0: Float, e1: Float, x: Float): Float { val t = ((x - e0) / (e1 - e0)).coerceIn(0f, 1f); return t * t * (3 - 2 * t) }
+    private fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t
 
-    /** Rock relief at corner (i, j): the cliff bulges towards the camera away from the corridor. */
-    private val reliefF = FloatArray((ew + 1) * (eh + 1))
-    private val reliefB = FloatArray((ew + 1) * (eh + 1))
-    private fun rf(i: Int, j: Int): Float = reliefF[((j + M).coerceIn(0, eh)) * (ew + 1) + (i + M).coerceIn(0, ew)]
-    private fun rb(i: Int, j: Int): Float = reliefB[((j + M).coerceIn(0, eh)) * (ew + 1) + (i + M).coerceIn(0, ew)]
+    // ================================================================ what is rock
+    /** Height (cells above the map) of the mountain in each margin column: left 0..M-1, right M..2M-1. */
+    private val spurH = IntArray(2 * M)
 
     init {
-        // distance fields over the extended grid
+        for (k in 0 until 2 * M) {
+            val d = if (k < M) M - k else k - M + 1
+            val cx = if (k < M) k - M else cols + (k - M)
+            val n = vnoise(cx * 0.21f, 3.7f, 41) * 0.7f + vnoise(cx * 0.6f, 1.3f, 43) * 0.3f
+            spurH[k] = (1.2f + d * 0.42f + n * 3.2f).toInt().coerceIn(0, U - 1)
+        }
+    }
+
+    private fun tileIn(cx: Int, cy: Int) = level.tiles[cy * cols + cx]
+    private fun inMap(cx: Int, cy: Int) = cx in 0 until cols && cy in 0 until rows
+
+    /** Looks like rock: the map, the mountains left and right, everything below; open sky above the map. */
+    private fun solidX(cx: Int, cy: Int): Boolean {
+        if (cx < -M || cx >= cols + M || cy >= rows) return true
+        if (cy < -U) return false
+        if (cx in 0 until cols) { if (cy < 0) return false; val t = tileIn(cx, cy); return t == T.SOLID || t == T.FAKE }
+        if (cy >= 0) return true
+        return -cy <= spurH[if (cx < 0) cx + M else M + cx - cols]
+    }
+    private fun isFake(cx: Int, cy: Int) = inMap(cx, cy) && tileIn(cx, cy) == T.FAKE
+    /** Hides the faces next to it (illusions hide nothing). */
+    private fun opq(cx: Int, cy: Int): Boolean {
+        if (inMap(cx, cy)) { val t = tileIn(cx, cy); return t == T.SOLID || t == T.ICE || t == T.CONV_L || t == T.CONV_R }
+        return solidX(cx, cy)
+    }
+    private fun tileAt(cx: Int, cy: Int) = if (inMap(cx, cy)) tileIn(cx, cy) else if (solidX(cx, cy)) T.SOLID else T.EMPTY
+
+    private fun chunkOf(cx: Int, cy: Int): MeshBuilder {
+        val ex = (cx + M).coerceIn(0, ew - 1); val ey = (cy + U).coerceIn(0, eh - 1)
+        return chunks[(ey / CH) * ncx + ex / CH]
+    }
+
+    // ================================================================ relief
+    private val distOpen = IntArray(ew * eh)
+    private val distRock = IntArray(ew * eh)
+    /** Bulge of the outer cliff (towards the valley) and of the back cliff (away from the band) at each cell corner. */
+    private val reliefF = FloatArray((ew + 1) * (eh + 1))
+    private val reliefB = FloatArray((ew + 1) * (eh + 1))
+    private fun rf(ci: Int, cj: Int): Float = reliefF[(cj + U).coerceIn(0, eh) * (ew + 1) + (ci + M).coerceIn(0, ew)]
+    private fun rb(ci: Int, cj: Int): Float = reliefB[(cj + U).coerceIn(0, eh) * (ew + 1) + (ci + M).coerceIn(0, ew)]
+
+    init {
         val big = 99
         for (ey in 0 until eh) for (ex in 0 until ew) {
-            val r = rockish(tileAt(ex - M, ey - M))
+            val r = solidX(ex - M, ey - U)
             distOpen[ey * ew + ex] = if (r) big else 0
             distRock[ey * ew + ex] = if (r) 0 else big
         }
@@ -137,14 +187,13 @@ class World3(val level: Level, val diff: Int) {
                 dO = min(dO, distOpen[ey * ew + ex]); dR = min(dR, distRock[ey * ew + ex])
             }
             val n = vnoise(i * 0.31f, j * 0.31f, 5) * 0.7f + vnoise(i * 0.9f, j * 0.9f, 9) * 0.3f
-            reliefF[j * (ew + 1) + i] = ss(1.5f, 4.5f, dO.toFloat()) * (0.15f + 0.85f * n) * 0.62f * style.relief
+            reliefF[j * (ew + 1) + i] = ss(1.2f, 4.5f, dO.toFloat()) * (0.15f + 0.85f * n) * 1.35f * style.relief
             val nb = vnoise(i * 0.4f, j * 0.4f, 21)
-            reliefB[j * (ew + 1) + i] = ss(0.5f, 3.5f, dR.toFloat()) * (0.25f + 0.75f * nb) * 0.85f * style.relief
+            reliefB[j * (ew + 1) + i] = ss(0.5f, 3.5f, dR.toFloat()) * (0.25f + 0.75f * nb) * 0.9f * style.relief
         }
     }
 
     private fun chebyshev(d: IntArray) {
-        // two-pass chamfer with diagonal steps of cost 1
         for (ey in 0 until eh) for (ex in 0 until ew) {
             var v = d[ey * ew + ex]
             if (ex > 0) v = min(v, d[ey * ew + ex - 1] + 1)
@@ -162,19 +211,17 @@ class World3(val level: Level, val diff: Int) {
 
     // ================================================================ build
     private fun build() {
-        val st = style
-        for (cy in -M until rows + M) for (cx in -M until cols + M) {
-            val inside = cx in 0 until cols && cy in 0 until rows
-            val t = if (inside) level.tiles[cy * cols + cx] else T.SOLID
+        for (cy in -U until rows + D) for (cx in -M until cols + M) {
+            val inside = inMap(cx, cy)
+            val t = tileAt(cx, cy)
             val mb = chunkOf(cx, cy)
-            when {
-                t == T.SOLID || t == T.FAKE -> rockCell(mb, cx, cy, t == T.FAKE)
-                t == T.ICE -> blockCell(mb, cx, cy, Lay.ICE, 0xC8ECFF, 0.18f, 0.06f, 0f, Mode.ICE)
-                t == T.CONV_L || t == T.CONV_R -> conveyor(mb, cx, cy, t == T.CONV_L)
+            when (t) {
+                T.SOLID, T.FAKE -> rockCell(mb, cx, cy, t == T.FAKE)
+                T.ICE -> iceCell(mb, cx, cy)
+                T.CONV_L, T.CONV_R -> conveyor(mb, cx, cy, t == T.CONV_L)
             }
+            if (t != T.SOLID && t != T.ICE && t != T.CONV_L && t != T.CONV_R) backCell(mb, cx, cy)
             if (!inside) continue
-            if (!rockish(t) && !opaque(cx, cy)) backCell(mb, cx, cy)
-            if (t == T.FAKE) backCell(mb, cx, cy)
             when (t) {
                 T.ONEWAY -> board(mb, cx, cy)
                 T.SPIKE -> spikes(mb, cx, cy, false)
@@ -185,80 +232,46 @@ class World3(val level: Level, val diff: Int) {
                 T.FIELD_ION, T.FIELD_SPORE -> fieldFrame(mb, cx, cy, t == T.FIELD_ION)
             }
         }
+        rims()
         props()
         decor()
-        farCliff()
+        vista()
     }
 
-    /** The cavern wall around the level: the same cliff, curving towards the camera further out. */
-    val far = MeshBuilder()
-
-    /** Unit steps over [lo]..[hi], then steps growing outwards for [ext] more on each side. */
-    private fun gradedAxis(lo: Int, hi: Int, ext: Float): FloatArray {
-        val below = ArrayList<Float>()
-        var st = 1f; var p = lo.toFloat()
-        while (p - st > lo - ext) { p -= st; below += p; st = min(st * 1.4f, 9f) }
-        below.reverse()
-        val l = ArrayList<Float>(below)
-        for (k in lo..hi) l += k.toFloat()
-        st = 1f; p = hi.toFloat()
-        while (p + st < hi + ext) { p += st; l += p; st = min(st * 1.4f, 9f) }
-        return l.toFloatArray()
-    }
-
-    private fun farZ(x: Float, y: Float): Float {
-        val x0 = -M.toFloat(); val x1 = (cols + M).toFloat(); val yB = -(rows + M).toFloat(); val yT = M.toFloat()
-        val dx = max(0f, max(x0 - x, x - x1)); val dy = max(0f, max(yB - y, y - yT))
-        val d = sqrt(dx * dx + dy * dy)
-        // on the boundary this is exactly the relief of the outermost rock cells
-        val base = rf(Math.round(x), Math.round(-y))
-        val bulge = (vnoise(x * 0.11f, y * 0.11f, 61) * 2.2f + vnoise(x * 0.37f, y * 0.37f, 67) * 0.7f) * ss(0f, 5f, d) * style.relief
-        return Z3.ZF + base + bulge + d * d * 0.011f
-    }
-
-    private fun farCliff() {
-        val st = style
-        val xs = gradedAxis(-M, cols + M, 70f)
-        val ys = gradedAxis(-(rows + M), M, 45f)
-        val nx = xs.size; val ny = ys.size
-        val x0 = -M.toFloat(); val x1 = (cols + M).toFloat(); val yB = -(rows + M).toFloat(); val yT = M.toFloat()
-        val uvs = if (st.cliffLayer == Lay.CLIFF) 0.25f else 0.34f
-        far.color(st.cliffCol).mat(st.cliffLayer, st.rockRough, 0f, st.rockMetal, Mode.CLIFF)
-        val base = far.verts
-        val e = 0.35f
-        for (j in 0 until ny) for (i in 0 until nx) {
-            val x = xs[i]; val y = ys[j]
-            val z = farZ(x, y)
-            var gx = (farZ(x + e, y) - farZ(x - e, y)) / (2 * e); var gy = (farZ(x, y + e) - farZ(x, y - e)) / (2 * e)
-            val len = sqrt(gx * gx + gy * gy + 1f)
-            far.color(mulC(st.cliffCol, 0.86f + 0.2f * vnoise(x * 0.2f, y * 0.2f, 71)))
-            far.vert(x, y, z, -gx / len, -gy / len, 1f / len, x * uvs, y * uvs)
-        }
-        for (j in 0 until ny - 1) for (i in 0 until nx - 1) {
-            if (xs[i] >= x0 && xs[i + 1] <= x1 && ys[j] >= yB && ys[j + 1] <= yT) continue
-            val a = base + j * nx + i
-            far.quad(a, a + 1, a + nx + 1, a + nx)
+    private fun quads(mb: MeshBuilder, base: Int, nu: Int, nv: Int, flip: Boolean) {
+        for (j in 0 until nv - 1) for (i in 0 until nu - 1) {
+            val a = base + j * nu + i; val b = a + 1; val c = a + nu + 1; val d = a + nu
+            if (flip) mb.quad(a, d, c, b) else mb.quad(a, b, c, d)
         }
     }
 
-    // ---------------------------------------------------------------- rock
+    // ---------------------------------------------------------------- rock shelves
     private val xsB = FloatArray(4); private val ysB = FloatArray(4)
     private val bend = 0.07f
+    /** Across the band: tucked into the back cliff, the walk, the curb at the open edge. */
+    private val zTop = floatArrayOf(-H - 0.6f, -H + 0.9f, -H + 2.6f, H - 2.4f, H - 0.75f, H - 0.3f, H - bend, H)
+    private val aoTop = floatArrayOf(0.4f, 0.8f, 1f, 1f, 0.97f, 0.8f, 0.8f, 0.84f)
+    private val zBot = floatArrayOf(-H - 0.6f, -H + 0.9f, -H + 2.6f, H - 2.4f, H - bend, H)
+    private val aoBot = floatArrayOf(0.42f, 0.78f, 0.95f, 1f, 1f, 1f)
+    private val zSide = floatArrayOf(-H - 0.6f, -H + 0.9f, -H + 2.6f, H - bend, H)
+    private val aoSide = floatArrayOf(0.42f, 0.8f, 1f, 1f, 1f)
 
     private fun rockCell(mb: MeshBuilder, cx: Int, cy: Int, fake: Boolean) {
+        fun open(nx: Int, ny: Int): Boolean { if (opq(nx, ny)) return false; return if (isFake(nx, ny)) !fake else true }
+        val oL = open(cx - 1, cy); val oR = open(cx + 1, cy); val oU = open(cx, cy - 1); val oD = open(cx, cy + 1)
+        frontFace(mb, cx, cy, oL, oR, oU, oD)
+        if (oU) shelfFace(mb, cx, cy, true)
+        if (oD) shelfFace(mb, cx, cy, false)
+        if (oL) sideFace(mb, cx, cy, -1)
+        if (oR) sideFace(mb, cx, cy, 1)
+    }
+
+    /** The outer face of the cliff, bulging towards the valley deep in the rock. */
+    private fun frontFace(mb: MeshBuilder, cx: Int, cy: Int, oL: Boolean, oR: Boolean, oU: Boolean, oD: Boolean) {
         val st = style
         val x0 = cx.toFloat(); val x1 = x0 + 1f; val yT = -cy.toFloat(); val yB = yT - 1f
-        // which edges face open space (rock shows its faces into fake rock; fake cells hide nothing from each other)
-        fun open(nx: Int, ny: Int): Boolean {
-            if (opaque(nx, ny)) return false
-            return if (tileAt(nx, ny) == T.FAKE) !fake else true
-        }
-        val oL = open(cx - 1, cy); val oR = open(cx + 1, cy); val oU = open(cx, cy - 1); val oD = open(cx, cy + 1)
-        val tint = st.rockCol
-        val shade = 0.88f + 0.12f * h2(cx, cy, 3)
-        mb.color(mulC(st.cliffCol, shade)).mat(st.cliffLayer, st.rockRough, 0f, st.rockMetal, Mode.CLIFF)
+        mb.color(mulC(st.cliffCol, 0.86f + 0.16f * h2(cx, cy, 3))).mat(st.cliffLayer, st.rockRough, 0f, st.rockMetal)
         val uvs = if (st.cliffLayer == Lay.CLIFF) 0.25f else 0.34f
-        // ---- front face (the cut): a grid that is subdivided only where an edge is exposed
         var nx = 0; var ny = 0
         xsB[nx++] = x0; if (oL) xsB[nx++] = x0 + bend; if (oR) xsB[nx++] = x1 - bend; xsB[nx++] = x1
         ysB[ny++] = yB; if (oD) ysB[ny++] = yB + bend; if (oU) ysB[ny++] = yT - bend; ysB[ny++] = yT
@@ -266,142 +279,116 @@ class World3(val level: Level, val diff: Int) {
         for (j in 0 until ny) for (i in 0 until nx) {
             val x = xsB[i]; val y = ysB[j]
             val atL = i == 0; val atR = i == nx - 1; val atB = j == 0; val atT = j == ny - 1
-            // relief only on the true cell corners (exposed cells are flat anyway)
-            val ci = if (atL) cx else if (atR) cx + 1 else -9999
-            val cj = if (atT) cy else if (atB) cy + 1 else -9999
-            var z = Z3.ZF
-            var fnx = 0f; var fny = 0f; var fnz = 1f
-            if (ci != -9999 && cj != -9999) {
+            var z = H; var fnx = 0f; var fny = 0f
+            if ((atL || atR) && (atT || atB)) {
+                val ci = if (atL) cx else cx + 1; val cj = if (atT) cy else cy + 1
                 z += rf(ci, cj)
-                // normal from the relief heightfield
                 fnx = -(rf(ci + 1, cj) - rf(ci - 1, cj)) * 0.5f
                 fny = (rf(ci, cj + 1) - rf(ci, cj - 1)) * 0.5f
             }
             if (atL && oL) fnx -= 1f; if (atR && oR) fnx += 1f
             if (atB && oD) fny -= 1f; if (atT && oU) fny += 1f
-            val aoV = 1f
-            mb.vert(x, y, z, fnx, fny, fnz, x * uvs, y * uvs, aoV)
+            mb.vert(x, y, z, fnx, fny, 1f, x * uvs, y * uvs)
         }
-        for (j in 0 until ny - 1) for (i in 0 until nx - 1) {
-            val a = base + j * nx + i
-            mb.quad(a, a + 1, a + nx + 1, a + nx)
-        }
-        // ---- side faces into the corridor
-        if (oU) sideFace(mb, cx, cy, 0, st.topLayer, st.topCol, fake)
-        if (oD) sideFace(mb, cx, cy, 1, st.rockLayer, mulC(st.rockCol, 0.8f), fake)
-        if (oL) sideFace(mb, cx, cy, 2, st.rockLayer, tint, fake)
-        if (oR) sideFace(mb, cx, cy, 3, st.rockLayer, tint, fake)
+        quads(mb, base, nx, ny, false)
     }
 
-    /** A face of a rock cell towards open space: 0 top, 1 bottom, 2 left, 3 right. */
-    private fun sideFace(mb: MeshBuilder, cx: Int, cy: Int, side: Int, layer: Int, col: Int, fake: Boolean) {
+    /** A floor (top) or a ceiling (bottom) across the whole band. */
+    private fun shelfFace(mb: MeshBuilder, cx: Int, cy: Int, top: Boolean) {
         val st = style
-        val x0 = cx.toFloat(); val x1 = x0 + 1f; val yT = -cy.toFloat(); val yB = yT - 1f
-        mb.color(mulC(col, 0.9f + 0.1f * h2(cx, cy, 7 + side))).mat(layer, if (layer == Lay.METAL) 0.5f else st.rockRough, 0f, if (layer == Lay.METAL) 0.6f else st.rockMetal)
-        val zs = floatArrayOf(-Z3.ZB, -Z3.ZB + 0.3f, Z3.ZF - bend, Z3.ZF)
-        val aoZ = floatArrayOf(0.42f, 0.82f, 1f, 1f)
-        // along the face: is each end a convex edge (bevel) or a concave corner (shadowed)?
-        val ends = BooleanArray(2); val conc = BooleanArray(2)
-        when (side) {
-            0, 1 -> { // top/bottom: ends at x0 (left) and x1 (right)
-                val dy = if (side == 0) -1 else 1
-                for (e in 0..1) {
-                    val sx = if (e == 0) cx - 1 else cx + 1
-                    ends[e] = !opaque(sx, cy) && !rockish(tileAt(sx, cy))
-                    conc[e] = rockish(tileAt(sx, cy + dy)) || opaque(sx, cy + dy)
-                }
-            }
-            else -> { // left/right: ends at yB (bottom) and yT (top)
-                val dx = if (side == 2) -1 else 1
-                for (e in 0..1) {
-                    val sy = if (e == 0) cy + 1 else cy - 1
-                    ends[e] = !opaque(cx, sy) && !rockish(tileAt(cx, sy))
-                    conc[e] = rockish(tileAt(cx + dx, sy)) || opaque(cx + dx, sy)
-                }
-            }
-        }
-        val us = ArrayList<Float>(4)
-        val a0: Float; val a1: Float
-        if (side <= 1) { a0 = x0; a1 = x1 } else { a0 = yB; a1 = yT }
-        us += a0; if (ends[0]) us += a0 + bend; if (ends[1]) us += a1 - bend; us += a1
-        val nu = us.size
+        val x0 = cx.toFloat(); val x1 = x0 + 1f
+        val y = if (top) -cy.toFloat() else -cy - 1f
+        val dy = if (top) -1 else 1
+        // ends along x: a bevel where the shelf ends in the air, shadow where a wall meets it
+        val endL = !opq(cx - 1, cy) && !solidX(cx - 1, cy); val endR = !opq(cx + 1, cy) && !solidX(cx + 1, cy)
+        val wallL = solidX(cx - 1, cy + dy) || opq(cx - 1, cy + dy); val wallR = solidX(cx + 1, cy + dy) || opq(cx + 1, cy + dy)
+        var nu = 0
+        xsB[nu++] = x0; if (endL) xsB[nu++] = x0 + bend; if (endR) xsB[nu++] = x1 - bend; xsB[nu++] = x1
+        val zs = if (top) zTop else zBot; val aos = if (top) aoTop else aoBot
+        val layer = if (top) st.topLayer else st.rockLayer
+        val metal = layer == Lay.METAL
+        val col = if (top) st.topCol else mulC(st.rockCol, 0.8f)
+        val ny = if (top) 1f else -1f
         val base = mb.verts
-        for (k in 0 until 4) for (i in 0 until nu) {
-            val u = us[i]; val z = zs[k]
-            var nx: Float; var ny: Float; var nz = 0f
-            val px: Float; val py: Float
-            when (side) {
-                0 -> { nx = 0f; ny = 1f; px = u; py = yT }
-                1 -> { nx = 0f; ny = -1f; px = u; py = yB }
-                2 -> { nx = -1f; ny = 0f; px = x0; py = u }
-                else -> { nx = 1f; ny = 0f; px = x1; py = u }
-            }
-            if (k == 3) nz = 1f
-            // convex ends bend towards the neighbouring face
-            if (i == 0 && ends[0]) { if (side <= 1) nx -= 1f else ny -= 1f }
-            if (i == nu - 1 && ends[1]) { if (side <= 1) nx += 1f else ny += 1f }
-            var ao = aoZ[k]
-            if ((i == 0 && conc[0]) || (i == nu - 1 && conc[1])) ao *= 0.55f
-            // floors: a touch darker towards the back
-            val uu: Float; val vv: Float
-            when (side) { 0 -> { uu = px; vv = -z }; 1 -> { uu = px; vv = z }; 2 -> { uu = z; vv = py }; else -> { uu = -z; vv = py } }
-            mb.vert(px, py, z, nx, ny, nz, uu * 0.34f, vv * 0.34f, ao)
+        for (k in zs.indices) for (i in 0 until nu) {
+            val x = xsB[i]; val z = zs[k]
+            var nx = 0f; val nz = if (k == zs.size - 1) 1f else 0f
+            if (i == 0 && endL) nx = -1f; if (i == nu - 1 && endR) nx = 1f
+            var ao = aos[k]
+            if ((i == 0 && wallL) || (i == nu - 1 && wallR)) ao *= 0.6f
+            val sh = 0.86f + 0.24f * vnoise(x * 0.7f, z * 0.45f + cy * 3.1f, if (top) 13 else 15)
+            mb.color(mulC(col, sh)).mat(layer, if (metal) 0.5f else st.rockRough, 0f, if (metal) 0.6f else st.rockMetal)
+            mb.vert(x, y, z, nx, ny, nz, x * 0.34f, (if (top) -z else z) * 0.34f, ao)
         }
-        for (k in 0 until 3) for (i in 0 until nu - 1) {
-            val a = base + k * nu + i; val b = a + 1; val c = a + nu + 1; val d = a + nu
-            // orientation: the grid runs along u then towards +z
-            when (side) {
-                0 -> mb.quad(a, d, c, b)    // top: +x then +z is clockwise seen from above
-                1 -> mb.quad(a, b, c, d)
-                2 -> mb.quad(a, d, c, b)    // left: +y then +z is clockwise seen from -x
-                else -> mb.quad(a, b, c, d)
-            }
-        }
+        quads(mb, base, nu, zs.size, top)
     }
 
-    /** A cube cell of a special material (ice), with all exposed faces. */
-    private fun blockCell(mb: MeshBuilder, cx: Int, cy: Int, layer: Int, col: Int, rough: Float, emis: Float, metal: Float, mode: Int) {
-        mb.color(col).mat(layer, rough, emis, metal, mode)
-        val x0 = cx.toFloat(); val yT = -cy.toFloat()
-        mb.push().translate(x0 + 0.5f, yT - 0.5f, (Z3.ZF - Z3.ZB) / 2)
-        mb.bevelBox(0f, 0f, 0f, 0.5f, 0.5f, (Z3.ZF + Z3.ZB) / 2, 0.06f, 0.5f)
+    /** A wall of a shelf facing along x (-1 left, +1 right), across the whole band. */
+    private fun sideFace(mb: MeshBuilder, cx: Int, cy: Int, dir: Int) {
+        val st = style
+        val x = if (dir < 0) cx.toFloat() else cx + 1f
+        val yT = -cy.toFloat(); val yB = yT - 1f
+        val endB = !opq(cx, cy + 1) && !solidX(cx, cy + 1); val endT = !opq(cx, cy - 1) && !solidX(cx, cy - 1)
+        val concB = solidX(cx + dir, cy + 1) || opq(cx + dir, cy + 1); val concT = solidX(cx + dir, cy - 1) || opq(cx + dir, cy - 1)
+        var nu = 0
+        ysB[nu++] = yB; if (endB) ysB[nu++] = yB + bend; if (endT) ysB[nu++] = yT - bend; ysB[nu++] = yT
+        val base = mb.verts
+        for (k in zSide.indices) for (i in 0 until nu) {
+            val y = ysB[i]; val z = zSide[k]
+            var ny = 0f; val nz = if (k == zSide.size - 1) 1f else 0f
+            if (i == 0 && endB) ny = -1f; if (i == nu - 1 && endT) ny = 1f
+            var ao = aoSide[k]
+            if ((i == 0 && concB) || (i == nu - 1 && concT)) ao *= 0.6f
+            mb.color(mulC(st.rockCol, 0.86f + 0.2f * vnoise(z * 0.5f + cx * 1.7f, y * 0.6f, 17))).mat(st.rockLayer, st.rockRough, 0f, st.rockMetal)
+            mb.vert(x, y, z, dir.toFloat(), ny, nz, -dir * z * 0.34f, y * 0.34f, ao)
+        }
+        quads(mb, base, nu, zSide.size, dir < 0)
+    }
+
+    private fun iceCell(mb: MeshBuilder, cx: Int, cy: Int) {
+        mb.color(0x9CCCE6).mat(Lay.ICE, 0.18f, 0.04f, 0f, Mode.ICE)
+        mb.push().translate(cx + 0.5f, -cy - 0.5f, -0.3f)
+        mb.bevelBox(0f, 0f, 0f, 0.5f, 0.5f, H + 0.3f, 0.06f, 0.5f)
         mb.pop()
     }
 
     private fun conveyor(mb: MeshBuilder, cx: Int, cy: Int, left: Boolean) {
         val x0 = cx.toFloat(); val yT = -cy.toFloat()
         mb.color(0x5A6270).mat(Lay.METAL, 0.45f, 0f, 0.8f)
-        mb.push().translate(x0 + 0.5f, yT - 0.55f, (Z3.ZF - Z3.ZB) / 2)
-        mb.bevelBox(0f, 0f, 0f, 0.5f, 0.45f, (Z3.ZF + Z3.ZB) / 2, 0.05f)
-        mb.pop()
+        mb.push().translate(x0 + 0.5f, yT - 0.55f, -0.3f); mb.bevelBox(0f, 0f, 0f, 0.5f, 0.45f, H + 0.3f, 0.05f); mb.pop()
         // the belt: rubber with ridges, its texture scrolls in the shader
         mb.color(0x2A2C30).mat(Lay.GRATE, 0.8f, 0f, 0f, Mode.SCROLL)
         val y = yT - 0.04f
-        val z0 = -Z3.ZB + 0.05f; val z1 = Z3.ZF - 0.02f
+        val z0 = -H + 0.05f; val z1 = H - 0.02f
         val s = if (left) -1f else 1f
         val a = mb.vert(x0, y, z1, 0f, 1f, 0f, s * x0 * 0.5f, -z1 * 0.5f); val b = mb.vert(x0 + 1f, y, z1, 0f, 1f, 0f, s * (x0 + 1f) * 0.5f, -z1 * 0.5f)
         val c = mb.vert(x0 + 1f, y, z0, 0f, 1f, 0f, s * (x0 + 1f) * 0.5f, -z0 * 0.5f); val d = mb.vert(x0, y, z0, 0f, 1f, 0f, s * x0 * 0.5f, -z0 * 0.5f)
         mb.quad(a, b, c, d)
-        // arrows of light on the front
+        // arrows of light along the belt edge and on the outer face
         mb.color(0xFFC040).mat(Lay.SMOOTH, 0.5f, 0.6f, 0f, Mode.UNLIT)
-        val ax = x0 + 0.5f; val ay = yT - 0.5f; val az = Z3.ZF + 0.003f
+        val ax = x0 + 0.5f; val ay = yT - 0.5f; val az = H + 0.003f
         val p = mb.vert(ax + s * 0.18f, ay, az, 0f, 0f, 1f, 0f, 0f)
         val q = mb.vert(ax - s * 0.12f, ay + 0.14f, az, 0f, 0f, 1f, 0f, 0f)
         val r = mb.vert(ax - s * 0.12f, ay - 0.14f, az, 0f, 0f, 1f, 0f, 0f)
         if (left) mb.tri(p, r, q) else mb.tri(p, q, r)
+        for (zz in floatArrayOf(-H + 0.25f, H - 0.25f)) {
+            val e = mb.vert(ax + s * 0.18f, yT - 0.02f, zz, 0f, 1f, 0f, 0f, 0f)
+            val f = mb.vert(ax - s * 0.12f, yT - 0.02f, zz - 0.14f, 0f, 1f, 0f, 0f, 0f)
+            val g = mb.vert(ax - s * 0.12f, yT - 0.02f, zz + 0.14f, 0f, 1f, 0f, 0f, 0f)
+            if (left) mb.tri(e, f, g) else mb.tri(e, g, f)
+        }
     }
 
-    // ---------------------------------------------------------------- back wall
+    // ---------------------------------------------------------------- back cliff
     private fun backCell(mb: MeshBuilder, cx: Int, cy: Int) {
         val st = style
-        mb.color(mulC(st.backCol, 0.92f + 0.16f * vnoise(cx * 0.5f, cy * 0.5f, 31))).mat(st.backLayer, 0.95f, 0f, if (st.backLayer == Lay.TILES) 0.2f else 0f)
+        mb.color(mulC(st.backCol, 0.9f + 0.18f * vnoise(cx * 0.5f, cy * 0.5f, 31))).mat(st.backLayer, 0.95f, 0f, if (st.backLayer == Lay.TILES) 0.2f else 0f)
         val base = mb.verts
         for (j in 0..1) for (i in 0..1) {
             val ci = cx + i; val cj = cy + 1 - j
-            val z = -Z3.ZB - rb(ci, cj)
-            // ambient occlusion: darker where rock meets the wall
+            val z = -H - rb(ci, cj)
             var n = 0
-            for (dj in -1..0) for (di in -1..0) if (opaque(ci + di, cj + dj) || rockish(tileAt(ci + di, cj + dj))) n++
+            for (dj in -1..0) for (di in -1..0) if (solidX(ci + di, cj + dj) || opq(ci + di, cj + dj)) n++
             val ao = when (n) { 0 -> 1f; 1 -> 0.66f; 2 -> 0.52f; else -> 0.42f }
             val nx = (rb(ci + 1, cj) - rb(ci - 1, cj)) * 0.5f
             val ny = -(rb(ci, cj + 1) - rb(ci, cj - 1)) * 0.5f
@@ -414,28 +401,26 @@ class World3(val level: Level, val diff: Int) {
     private fun board(mb: MeshBuilder, cx: Int, cy: Int) {
         val x0 = cx.toFloat(); val yT = -cy.toFloat()
         val leftEnd = tileAt(cx - 1, cy) != T.ONEWAY; val rightEnd = tileAt(cx + 1, cy) != T.ONEWAY
-        // two planks per cell, slightly uneven
+        // planks laid across the band, slightly uneven
         for (k in 0..1) {
             val px0 = x0 + k * 0.5f + 0.01f; val px1 = px0 + 0.48f
-            val sag = 0.01f * h2(cx, k, 5)
+            val sag = 0.012f * h2(cx, k, 5)
             mb.color(mulC(0x9A6A42, 0.85f + 0.3f * h2(cx, cy, k))).mat(Lay.WOOD, 0.75f)
             mb.push().translate((px0 + px1) / 2, yT - 0.075f - sag, 0f)
             mb.bevelBox(0f, 0f, 0f, (px1 - px0) / 2, 0.07f, Z3.ZW, 0.025f, 0.6f)
             mb.pop()
         }
-        // iron straps across the planks
         mb.color(0x3A3C42).mat(Lay.METAL, 0.5f, 0f, 0.9f)
-        for (zz in floatArrayOf(-Z3.ZW + 0.12f, Z3.ZW - 0.12f)) mb.box(x0, yT - 0.155f, zz - 0.04f, x0 + 1f, yT + 0.008f, zz + 0.04f)
-        // brackets into the wall at the ends of a run
-        if (leftEnd && opaque(cx - 1, cy)) bracket(mb, x0, yT, 1f)
-        if (rightEnd && opaque(cx + 1, cy)) bracket(mb, x0 + 1f, yT, -1f)
+        for (zz in floatArrayOf(-Z3.ZW + 0.15f, 0f, Z3.ZW - 0.15f)) mb.box(x0, yT - 0.155f, zz - 0.05f, x0 + 1f, yT + 0.008f, zz + 0.05f)
+        if (leftEnd && opq(cx - 1, cy)) bracket(mb, x0, yT, 1f)
+        if (rightEnd && opq(cx + 1, cy)) bracket(mb, x0 + 1f, yT, -1f)
     }
 
     private fun bracket(mb: MeshBuilder, x: Float, yT: Float, dir: Float) {
         mb.color(0x34363C).mat(Lay.METAL, 0.45f, 0f, 0.9f)
-        for (zz in floatArrayOf(-Z3.ZW + 0.12f, Z3.ZW - 0.12f)) {
+        for (zz in floatArrayOf(-Z3.ZW + 0.15f, 0f, Z3.ZW - 0.15f)) {
             mb.push().translate(x + dir * 0.16f, yT - 0.32f, zz).rotZ(dir * 0.78f)
-            mb.box(-0.03f, -0.2f, -0.03f, 0.03f, 0.2f, 0.03f)
+            mb.box(-0.035f, -0.2f, -0.035f, 0.035f, 0.2f, 0.035f)
             mb.pop()
         }
     }
@@ -445,13 +430,12 @@ class World3(val level: Level, val diff: Int) {
         mb.color(0x4A4E58).mat(Lay.METAL, 0.4f, 0f, 0.9f)
         val baseY = if (ceiling) yT else yB
         val dir = if (ceiling) -1f else 1f
-        // a steel strip with the spikes bolted on
         if (ceiling) mb.box(x0 + 0.04f, yT - 0.07f, -Z3.ZW, x0 + 0.96f, yT, Z3.ZW) else mb.box(x0 + 0.04f, yB, -Z3.ZW, x0 + 0.96f, yB + 0.07f, Z3.ZW)
-        for (iz in 0 until 3) for (ix in 0 until 3) {
-            val sx = x0 + 0.2f + ix * 0.3f + (if (iz == 1) 0.0f else 0f)
-            val sz = -0.6f + iz * 0.6f + (h2(cx * 3 + ix, iz, 11) - 0.5f) * 0.1f
+        mb.color(0x8A8E98).mat(Lay.METAL, 0.25f, 0f, 1f)
+        for (iz in 0 until 9) for (ix in 0 until 3) {
+            val sx = x0 + 0.2f + ix * 0.3f + (if (iz % 2 == 1) 0.08f else 0f)
+            val sz = -3.6f + iz * 0.9f + (h2(cx * 3 + ix, iz, 11) - 0.5f) * 0.12f
             val len = 0.38f + 0.06f * h2(cx * 3 + ix, iz, 13)
-            mb.color(0x8A8E98).mat(Lay.METAL, 0.25f, 0f, 1f)
             mb.push().translate(sx, baseY + dir * 0.06f, sz)
             if (ceiling) mb.rotX(PI.toFloat())
             mb.cone(0.1f, 0f, len, 6)
@@ -462,13 +446,12 @@ class World3(val level: Level, val diff: Int) {
     private fun grate(mb: MeshBuilder, cx: Int, cy: Int) {
         val x0 = cx.toFloat(); val yB = -cy.toFloat() - 1f
         mb.color(0x3A3E46).mat(Lay.METAL, 0.5f, 0f, 0.8f)
-        mb.box(x0 + 0.02f, yB, -Z3.ZW - 0.05f, x0 + 0.98f, yB + 0.06f, Z3.ZW + 0.05f)
+        mb.box(x0 + 0.02f, yB, -Z3.ZW, x0 + 0.98f, yB + 0.06f, Z3.ZW)
         mb.color(0x707680).mat(Lay.GRATE, 0.5f, 0f, 0.7f)
-        mb.box(x0 + 0.08f, yB + 0.06f, -Z3.ZW + 0.05f, x0 + 0.92f, yB + 0.075f, Z3.ZW - 0.05f, 0.5f)
-        // warning stripes on the front edge
+        mb.box(x0 + 0.08f, yB + 0.06f, -Z3.ZW + 0.08f, x0 + 0.92f, yB + 0.075f, Z3.ZW - 0.08f, 0.5f)
         for (k in 0 until 4) {
             mb.color(if (k % 2 == 0) 0xE0B020 else 0x202020).mat(Lay.SMOOTH, 0.6f)
-            mb.box(x0 + 0.02f + k * 0.24f, yB, Z3.ZW + 0.05f, x0 + 0.26f + k * 0.24f, yB + 0.06f, Z3.ZW + 0.07f)
+            mb.box(x0 + 0.02f + k * 0.24f, yB, Z3.ZW, x0 + 0.26f + k * 0.24f, yB + 0.06f, Z3.ZW + 0.03f)
         }
     }
 
@@ -477,11 +460,10 @@ class World3(val level: Level, val diff: Int) {
         mb.color(0x30343C).mat(Lay.METAL, 0.4f, 0f, 0.9f)
         mb.push().translate(x0 + 0.5f, yB + 0.05f, 0f); mb.bevelBox(0f, 0f, 0f, 0.47f, 0.05f, Z3.ZW, 0.02f); mb.pop()
         mb.color(0xC08A3A).mat(Lay.METAL, 0.3f, 0f, 1f)
-        for (k in 0 until 3) mb.box(x0 + 0.1f, yB + 0.1f, -0.7f + k * 0.7f - 0.04f, x0 + 0.9f, yB + 0.115f, -0.7f + k * 0.7f + 0.04f)
+        for (z in Z3.ROW5) mb.box(x0 + 0.1f, yB + 0.1f, z - 0.05f, x0 + 0.9f, yB + 0.115f, z + 0.05f)
     }
 
     private fun fieldFrame(mb: MeshBuilder, cx: Int, cy: Int, ion: Boolean) {
-        // emitters only where the barrier meets rock (top and bottom of a column)
         val x0 = cx.toFloat(); val yT = -cy.toFloat(); val yB = yT - 1f
         val c = if (ion) 0x3FD8FF else 0x9BEA4C
         val t = if (ion) T.FIELD_ION else T.FIELD_SPORE
@@ -497,27 +479,135 @@ class World3(val level: Level, val diff: Int) {
         }
     }
 
+    // ---------------------------------------------------------------- the open edge: curb and railing
+    private fun floorTop(cx: Int, cy: Int): Boolean {
+        if (!inMap(cx, cy) || tileIn(cx, cy) != T.SOLID) return false
+        val up = tileAt(cx, cy - 1)
+        return !opq(cx, cy - 1) && !T.isPool(up) && up != T.FAKE
+    }
+
+    private fun rims() {
+        for (cy in 1 until rows) {
+            var cx = 0
+            while (cx < cols) {
+                if (!floorTop(cx, cy)) { cx++; continue }
+                var e = cx
+                while (e + 1 < cols && floorTop(e + 1, cy) && (e + 1 + M) % CH != 0) e++
+                rimRun(cx, e, cy)
+                cx = e + 1
+            }
+        }
+    }
+
+    private fun rimRun(c0: Int, c1: Int, cy: Int) {
+        val st = style
+        val mb = chunkOf(c0, cy)
+        val y = -cy.toFloat()
+        val xa = c0.toFloat(); val xb = c1 + 1f
+        val len = xb - xa
+        // the curb
+        when (world) {
+            1 -> mb.color(mulC(0x8E6A52, 0.9f)).mat(Lay.BRICK, 0.9f)
+            2 -> mb.color(0x6A808A).mat(Lay.METAL, 0.45f, 0f, 0.7f)
+            4 -> mb.color(0x3A3248).mat(Lay.BASALT, 0.7f)
+            else -> mb.color(mulC(st.rockCol, 1.05f)).mat(st.rockLayer, 0.9f)
+        }
+        mb.push().translate((xa + xb) / 2, y + 0.11f, H - 0.15f); mb.bevelBox(0f, 0f, 0f, len / 2, 0.11f, 0.15f, 0.04f, 0.6f); mb.pop()
+        // posts along it
+        val posts = ArrayList<Float>()
+        var px = xa + 0.3f
+        while (px < xb - 0.2f) { posts += px; px += 2f }
+        if (posts.isEmpty() || xb - 0.3f - posts.last() > 0.8f) posts += xb - 0.3f
+        val zp = H - 0.15f
+        for ((k, x) in posts.withIndex()) {
+            when (world) {
+                0 -> { // stone posts, a crystal on every other one
+                    mb.color(mulC(st.rockCol, 0.95f)).mat(st.rockLayer, 0.9f)
+                    mb.push().translate(x, y + 0.5f, zp); mb.bevelBox(0f, 0f, 0f, 0.1f, 0.3f, 0.1f, 0.03f, 0.6f); mb.pop()
+                    if (k % 2 == 0) { mb.color(st.accent).mat(Lay.ICE, 0.15f, 0.5f, 0f, Mode.CORE); mb.push().translate(x, y + 0.8f, zp); mb.lathe(floatArrayOf(0.06f, 0f, 0.07f, 0.16f, 0f, 0.3f), 6, smooth = false); mb.pop() }
+                }
+                1 -> { // iron posts with spikes
+                    mb.color(0x2E2A28).mat(Lay.METAL, 0.5f, 0f, 0.85f)
+                    mb.push().translate(x, y + 0.2f, zp); mb.cylinder(0.045f, 0.04f, 0f, 0.72f, 6); mb.translate(0f, 0.72f, 0f); mb.cone(0.06f, 0f, 0.14f, 6); mb.pop()
+                }
+                2 -> { // slim metal posts
+                    mb.color(0x9AB0BA).mat(Lay.METAL, 0.3f, 0f, 1f)
+                    mb.push().translate(x, y + 0.2f, zp); mb.cylinder(0.03f, 0.03f, 0f, 0.7f, 6); mb.pop()
+                }
+                3 -> { // wooden posts with a flower at the foot
+                    mb.color(0x6A4A32).mat(Lay.WOOD, 0.85f)
+                    mb.push().translate(x, y + 0.2f, zp); mb.cylinder(0.06f, 0.055f, 0f, 0.68f, 6); mb.pop()
+                    if (k % 2 == 1) { mb.color(st.accent).mat(Lay.SKIN, 0.5f, 0.25f); mb.push().translate(x + 0.16f, y + 0.27f, zp - 0.12f); mb.sphere(0.07f, 6, 4); mb.pop() }
+                }
+                else -> { // obsidian posts with a rune
+                    mb.color(0x2A2236).mat(Lay.BASALT, 0.6f)
+                    mb.push().translate(x, y + 0.55f, zp); mb.bevelBox(0f, 0f, 0f, 0.09f, 0.35f, 0.09f, 0.03f); mb.pop()
+                    mb.color(st.accent).mat(Lay.SMOOTH, 0.3f, 1f, 0f, Mode.UNLIT)
+                    mb.box(x - 0.025f, y + 0.4f, zp - 0.095f, x + 0.025f, y + 0.72f, zp - 0.09f)
+                }
+            }
+            // a lantern now and then: it lights the open side of the walkway
+            if (k % 4 == 1 && h2(x.toInt(), cy, 151) < 0.75f) rimLantern(mb, x, y + 0.9f, zp)
+        }
+        // rails between the posts
+        if (posts.size >= 2) when (world) {
+            1 -> { mb.color(0x2E2A28).mat(Lay.METAL, 0.5f, 0f, 0.85f); for (hh in floatArrayOf(0.5f, 0.82f)) mb.tube(floatArrayOf(posts.first(), y + hh, zp, posts.last(), y + hh, zp), 0.025f, 5) }
+            2 -> {
+                mb.color(0x9AB0BA).mat(Lay.METAL, 0.3f, 0f, 1f); mb.tube(floatArrayOf(posts.first(), y + 0.9f, zp, posts.last(), y + 0.9f, zp), 0.03f, 6)
+                mb.color(st.accent).mat(Lay.SMOOTH, 0.3f, 0.8f, 0f, Mode.UNLIT); mb.box(posts.first(), y + 0.235f, zp - 0.01f, posts.last(), y + 0.25f, zp + 0.01f)
+                mb.color(0x9ADCF0).mat(Lay.SMOOTH, 0.1f, 0.05f, 0f, Mode.ICE); mb.box(posts.first(), y + 0.3f, zp - 0.008f, posts.last(), y + 0.85f, zp + 0.008f)
+            }
+            3 -> { // a sagging rope from post to post
+                mb.color(0xB89A6A).mat(Lay.WOOD, 0.9f)
+                for (i in 1 until posts.size) {
+                    val a = posts[i - 1]; val b = posts[i]
+                    val pts = FloatArray(5 * 3)
+                    for (q in 0 until 5) { val t = q / 4f; pts[q * 3] = a + (b - a) * t; pts[q * 3 + 1] = y + 0.82f - 0.14f * 4f * t * (1f - t); pts[q * 3 + 2] = zp }
+                    mb.tube(pts, 0.02f, 4)
+                }
+            }
+            0 -> { mb.color(0x8A8E98).mat(Lay.METAL, 0.35f, 0f, 1f); mb.tube(floatArrayOf(posts.first(), y + 0.7f, zp, posts.last(), y + 0.7f, zp), 0.02f, 4) }
+        }
+    }
+
+    private fun rimLantern(mb: MeshBuilder, x: Float, y: Float, z: Float) {
+        val st = style
+        when (world) {
+            1 -> { mb.color(0xFF7A20).mat(Lay.SMOOTH, 0.5f, 1f, 0f, Mode.UNLIT); mb.push().translate(x, y - 0.02f, z); mb.sphere(0.1f, 7, 4); mb.pop(); lights += Light3(x, y + 0.2f, z - 0.4f, 0xFF8A30, 1.7f, 5.5f, 1) }
+            2 -> { mb.color(0xD8FCFF).mat(Lay.SMOOTH, 0.3f, 1f, 0f, Mode.UNLIT); mb.box(x - 0.06f, y - 0.06f, z - 0.06f, x + 0.06f, y + 0.06f, z + 0.06f); lights += Light3(x, y + 0.2f, z - 0.4f, 0xBFF6FF, 1.5f, 5.5f) }
+            3 -> { mb.color(0xFFB0E8).mat(Lay.SMOOTH, 0.5f, 0.9f, 0f, Mode.CORE); mb.push().translate(x, y, z); mb.sphere(0.11f, 8, 5); mb.pop(); lights += Light3(x, y + 0.2f, z - 0.4f, 0xFF9AE0, 1.6f, 5.5f, 2) }
+            4 -> { mb.color(st.accent).mat(Lay.SMOOTH, 0.3f, 1f, 0f, Mode.UNLIT); mb.push().translate(x, y, z); mb.sphere(0.07f, 6, 4); mb.pop(); lights += Light3(x, y + 0.2f, z - 0.4f, 0x9A70FF, 1.3f, 5f, 2) }
+            else -> { mb.color(st.accent).mat(Lay.ICE, 0.12f, 0.6f, 0f, Mode.CORE); mb.push().translate(x, y - 0.05f, z); mb.lathe(floatArrayOf(0.05f, 0f, 0.06f, 0.2f, 0f, 0.34f), 6, smooth = false); mb.pop(); lights += Light3(x, y + 0.2f, z - 0.4f, 0x7FF2D8, 1.4f, 5.5f, 2) }
+        }
+    }
+
     // ---------------------------------------------------------------- fixed parts of machines
+    private fun axle(mb: MeshBuilder, x: Float, y: Float, r: Float) {
+        mb.push().translate(x, y, 0f).rotX(PI.toFloat() / 2); mb.cylinder(r, r, -H + 0.1f, H - 0.1f, 10, false, false); mb.pop()
+        for (zz in floatArrayOf(-H + 0.12f, H - 0.12f)) { mb.push().translate(x, y, zz); mb.bevelBox(0f, 0f, 0f, r + 0.1f, r + 0.1f, 0.1f, 0.03f); mb.pop() }
+    }
+
     private fun props() {
         val lv = level
-        // saw rails
+        // saw rollers: rails at both edges of the band carry the ends of the axle
         for (o in lv.saws) {
-            if (o.dx == 0f && o.dy == 0f) continue
             val mb = chunkOf(o.x.toInt(), o.y.toInt())
-            mb.color(0x3C3E44).mat(Lay.METAL, 0.45f, 0f, 0.9f)
             val ax = o.x; val ay = -o.y; val bx = o.x + o.dx; val by = -(o.y + o.dy)
-            for (zz in floatArrayOf(-0.16f, 0.16f)) mb.tube(floatArrayOf(ax, ay, zz, bx, by, zz), 0.035f, 6)
-            mb.color(0x2A2C30)
-            for (p in arrayOf(ax to ay, bx to by)) { mb.push().translate(p.first, p.second, 0f).rotX(PI.toFloat() / 2); mb.cylinder(0.09f, 0.09f, -0.25f, 0.25f, 10); mb.pop() }
+            val moving = o.dx != 0f || o.dy != 0f
+            mb.color(0x3C3E44).mat(Lay.METAL, 0.45f, 0f, 0.9f)
+            for (zz in floatArrayOf(-H + 0.12f, H - 0.12f)) {
+                if (moving) mb.tube(floatArrayOf(ax, ay, zz, bx, by, zz), 0.05f, 6)
+                for (p in 0..(if (moving) 1 else 0)) { val px = if (p == 0) ax else bx; val py = if (p == 0) ay else by; mb.push().translate(px, py, zz); mb.bevelBox(0f, 0f, 0f, 0.15f, 0.15f, 0.1f, 0.03f); mb.pop() }
+            }
         }
-        // pendulum pivots
+        // pendulum pivots: an axle across the band hung from the rock
         for (o in lv.pendulums) {
             val mb = chunkOf(o.x.toInt(), o.y.toInt())
             mb.color(0x34363C).mat(Lay.METAL, 0.4f, 0f, 0.9f)
-            mb.push().translate(o.x, -o.y, 0f).rotX(PI.toFloat() / 2); mb.cylinder(0.16f, 0.16f, -0.4f, 0.4f, 12); mb.pop()
-            mb.box(o.x - 0.3f, -o.y, -0.5f, o.x + 0.3f, -o.y + 0.5f, 0.5f)
+            axle(mb, o.x, -o.y, 0.14f)
+            for (zz in floatArrayOf(-H + 0.12f, H - 0.12f)) mb.box(o.x - 0.22f, -o.y, zz - 0.1f, o.x + 0.22f, -o.y + 0.55f, zz + 0.1f)
         }
-        // wall guns: a plate on the face of their rock cell, barrels towards their direction
+        // wall guns: a plate across the band, a row of barrels
         for (o in lv.turrets) {
             val mb = chunkOf(o.x.toInt(), o.y.toInt())
             val cx = o.x + 0.5f; val cy = -(o.y + 0.5f)
@@ -528,84 +618,95 @@ class World3(val level: Level, val diff: Int) {
             val fy = if (abs(ay0) > abs(ax0)) kotlin.math.sign(ay0) else 0f
             mb.color(0x4A4E56).mat(Lay.METAL, 0.35f, 0f, 0.9f)
             mb.push().translate(cx + fx * 0.5f, cy + fy * 0.5f, 0f).rotZ(kotlin.math.atan2(fy, fx))
-            mb.bevelBox(0f, 0f, 0f, 0.09f, 0.42f, 0.42f, 0.035f)
+            mb.bevelBox(0f, 0f, 0f, 0.09f, 0.42f, Z3.ZW, 0.035f)
             mb.color(0xE0A020).mat(Lay.SMOOTH, 0.5f)
-            mb.box(0.09f, -0.42f, 0.36f, 0.1f, 0.42f, 0.42f)
+            mb.box(0.09f, 0.34f, -Z3.ZW, 0.1f, 0.42f, Z3.ZW)
             mb.pop()
             for (k in 0 until n) {
                 val a = if (n == 1) base else base - o.range / 2 + o.range * k / (n - 1)
                 val wx = cos(a); val wy = -sin(a)
                 val off = 0.5f / max(abs(wx), abs(wy)) + 0.1f
-                mb.color(0x26282E).mat(Lay.METAL, 0.3f, 0f, 1f)
-                mb.push().translate(cx, cy, 0f).rotZ(kotlin.math.atan2(wy, wx) - PI.toFloat() / 2)
-                mb.cylinder(0.1f, 0.085f, 0.3f, off, 10)
-                mb.color(0x101114)
-                mb.translate(0f, off, 0f); mb.cylinder(0.05f, 0.05f, -0.02f, 0.002f, 8, false, true)
-                mb.pop()
+                for (z in Z3.ROW5) {
+                    mb.color(0x26282E).mat(Lay.METAL, 0.3f, 0f, 1f)
+                    mb.push().translate(cx, cy, z).rotZ(kotlin.math.atan2(wy, wx) - PI.toFloat() / 2)
+                    mb.cylinder(0.1f, 0.085f, 0.3f, off, 8)
+                    mb.color(0x101114); mb.translate(0f, off, 0f); mb.cylinder(0.05f, 0.05f, -0.02f, 0.002f, 6, false, true)
+                    mb.pop()
+                }
             }
         }
-        // sentries: a column from the back wall (the turning head is drawn live)
+        // sentries: bearings at both edges of the band carry the turning drum
         for (o in lv.sentries) {
             val mb = chunkOf(o.x.toInt(), o.y.toInt())
+            val x = o.x + 0.5f; val y = -(o.y + 0.5f)
             mb.color(0x3A3E46).mat(Lay.METAL, 0.4f, 0f, 0.9f)
-            mb.push().translate(o.x + 0.5f, -(o.y + 0.5f), 0f).rotX(PI.toFloat() / 2)
-            mb.cylinder(0.16f, 0.16f, -Z3.ZB - 0.1f, -0.25f, 10, false, false)
-            mb.cylinder(0.36f, 0.3f, -0.32f, -0.2f, 16)
-            mb.pop()
+            for (zz in floatArrayOf(-H + 0.14f, H - 0.14f)) {
+                mb.push().translate(x, y, zz); mb.bevelBox(0f, 0f, 0f, 0.3f, 0.3f, 0.12f, 0.04f); mb.pop()
+            }
         }
+        // rocket launchers: a block across the band with a row of hatches
         for (o in lv.rockets) {
             val mb = chunkOf(o.x.toInt(), o.y.toInt())
             mb.color(0x4E4A40).mat(Lay.METAL, 0.4f, 0f, 0.8f)
-            mb.push().translate(o.x + 0.5f, -(o.y + 0.5f), 0f); mb.bevelBox(0f, 0f, 0f, 0.45f, 0.45f, 0.45f, 0.06f); mb.pop()
+            mb.push().translate(o.x + 0.5f, -(o.y + 0.5f), 0f); mb.bevelBox(0f, 0f, 0f, 0.45f, 0.45f, Z3.ZW, 0.06f); mb.pop()
+            mb.color(0x1C1C20).mat(Lay.METAL, 0.5f, 0f, 0.6f)
+            for (z in Z3.ROW5) { mb.push().translate(o.x + 0.5f, -o.y + 0.002f, z); mb.cylinder(0.16f, 0.16f, -0.01f, 0f, 10, false, true); mb.pop() }
             mb.color(0xE0A020).mat(Lay.SMOOTH, 0.5f)
-            for (k in 0 until 3) mb.box(o.x + 0.1f + k * 0.28f, -(o.y + 0.95f), 0.45f, o.x + 0.24f + k * 0.28f, -(o.y + 0.05f), 0.47f)
+            for (k in 0 until 3) mb.box(o.x + 0.1f + k * 0.28f, -(o.y + 0.95f), Z3.ZW, o.x + 0.24f + k * 0.28f, -(o.y + 0.05f), Z3.ZW + 0.02f)
         }
-        // hubs of the turning hazards
+        // hubs of the turning hazards: an axle across the band, a drum at each arm
         for (o in lv.firebars + lv.spinLasers + lv.sawArms) {
             val mb = chunkOf(o.x.toInt(), o.y.toInt())
             mb.color(0x3A3C42).mat(Lay.METAL, 0.35f, 0f, 0.95f)
-            mb.push().translate(o.x, -o.y, 0f).rotX(PI.toFloat() / 2)
-            mb.cylinder(0.3f, 0.3f, -0.45f, 0.1f, 14)
-            mb.cylinder(0.2f, 0.12f, 0.1f, 0.3f, 12)
-            mb.pop()
-            // a column to the back wall
-            mb.push().translate(o.x, -o.y, -Z3.ZB / 2 - 0.2f).rotX(PI.toFloat() / 2); mb.cylinder(0.12f, 0.12f, -0.6f, 0.6f, 8, false, false); mb.pop()
+            axle(mb, o.x, -o.y, 0.16f)
+            val zs = if (o in lv.firebars) Z3.ROW5 else Z3.ROW3
+            for (z in zs) { mb.push().translate(o.x, -o.y, z).rotX(PI.toFloat() / 2); mb.cylinder(0.3f, 0.3f, -0.12f, 0.12f, 12); mb.pop() }
         }
-        // laser emitters and receivers
+        // laser emitters and receivers: housings across the band
         for (o in lv.lasers) emitterBox(o.x.toInt(), o.y.toInt(), o.dir, 0xFF3B5C)
         for (o in lv.receivers) {
             val mb = chunkOf(o.x.toInt(), o.y.toInt())
             mb.color(0x3A3E46).mat(Lay.METAL, 0.4f, 0f, 0.9f)
-            mb.push().translate(o.x + 0.5f, -(o.y + 0.5f), 0f); mb.bevelBox(0f, 0f, 0f, 0.32f, 0.32f, 0.3f, 0.05f); mb.pop()
+            mb.push().translate(o.x + 0.5f, -(o.y + 0.5f), 0f); mb.bevelBox(0f, 0f, 0f, 0.32f, 0.32f, Z3.ZW, 0.05f); mb.pop()
         }
-        // fans: housing
+        // fans: a housing across the band with three rotors
         for (o in lv.fans) {
             val mb = chunkOf(o.x.toInt(), o.y.toInt())
-            mb.color(0x40444C).mat(Lay.METAL, 0.4f, 0f, 0.9f)
             val x = o.x + 0.5f; val y = -(o.y + 1f)
-            mb.push().translate(x, y + 0.12f, 0f); mb.cylinder(0.48f, 0.48f, -0.12f, 0.12f, 20); mb.pop()
+            mb.color(0x40444C).mat(Lay.METAL, 0.4f, 0f, 0.9f)
+            mb.push().translate(x, y + 0.08f, 0f); mb.bevelBox(0f, 0f, 0f, 0.5f, 0.08f, Z3.ZW, 0.03f); mb.pop()
             mb.color(0x22242A)
-            mb.push().translate(x, y + 0.25f, 0f); mb.torus(0.46f, 0.045f, 20, 6); mb.pop()
+            for (z in Z3.ROW3) { mb.push().translate(x, y + 0.2f, z); mb.torus(0.46f, 0.045f, 18, 5); mb.pop() }
         }
-        // exits: stone arches with the element's colour
+        // exits: a stone doorway in the middle of the band, open along x
         for (o in lv.exits) arch(o.x, o.y, if (o.element == ION) 0x3FD8FF else 0x9BEA4C)
         for (o in lv.teleports) {
             if (o.kind == 3) continue
-            if (o.kind == 1 || o.kind == 2) { arch(o.x, o.y - 1f, if (o.kind == 1) 0x3FD8FF else 0x9BEA4C); continue }
             val mb = chunkOf(o.x.toInt(), o.y.toInt())
+            if (o.kind == 1 || o.kind == 2) {
+                // a gate frame across the band
+                val col = if (o.kind == 1) 0x3FD8FF else 0x9BEA4C
+                val cx = o.x + 0.5f; val yB = -(o.y + 1f)
+                mb.color(0x3E4250).mat(Lay.METAL, 0.35f, 0f, 0.9f)
+                for (zz in floatArrayOf(-Z3.ZW, Z3.ZW)) { mb.push().translate(cx, yB + 1f, zz); mb.bevelBox(0f, 0f, 0f, 0.16f, 1f, 0.12f, 0.04f); mb.pop() }
+                mb.push().translate(cx, yB + 2.05f, 0f); mb.bevelBox(0f, 0f, 0f, 0.18f, 0.1f, Z3.ZW + 0.12f, 0.04f); mb.pop()
+                mb.color(col).mat(Lay.SMOOTH, 0.3f, 0.9f, 0f, Mode.UNLIT)
+                mb.box(cx - 0.17f, yB + 1.93f, -Z3.ZW, cx - 0.16f, yB + 1.99f, Z3.ZW)
+                continue
+            }
             mb.color(0x3E4250).mat(Lay.METAL, 0.35f, 0f, 0.9f)
-            mb.push().translate(o.x + 0.5f, -(o.y + 1f) + 0.05f, 0f); mb.cylinder(0.48f, 0.44f, -0.05f, 0.05f, 20); mb.pop()
+            mb.push().translate(o.x + 0.5f, -(o.y + 1f) + 0.05f, 0f); mb.bevelBox(0f, 0f, 0f, 0.47f, 0.05f, Z3.ZW, 0.03f); mb.pop()
         }
-        // checkpoints: the pole (the banner moves)
+        // checkpoints: a tall mast at the back of the band (the banner moves)
         for (o in lv.checkpoints) {
             val mb = chunkOf(o.x.toInt(), o.y.toInt())
+            val x = o.x + 0.5f; val y = -(o.y + 1f); val z = -H + 0.45f
             mb.color(0x8A8E98).mat(Lay.METAL, 0.3f, 0f, 1f)
-            val x = o.x + 0.3f; val y = -(o.y + 1f)
-            mb.push().translate(x, y, -0.3f); mb.cylinder(0.035f, 0.03f, 0f, 1.6f, 8); mb.pop()
+            mb.push().translate(x, y, z); mb.cylinder(0.05f, 0.04f, 0f, 2.5f, 8); mb.pop()
             mb.color(0x4A4E58)
-            mb.push().translate(x, y, -0.3f); mb.cylinder(0.12f, 0.1f, 0f, 0.08f, 10); mb.pop()
+            mb.push().translate(x, y, z); mb.cylinder(0.18f, 0.14f, 0f, 0.1f, 10); mb.pop()
             mb.color(0xFFD860).mat(Lay.SMOOTH, 0.3f, 0.2f, 1f)
-            mb.push().translate(x, y + 1.62f, -0.3f); mb.sphere(0.06f, 8, 5); mb.pop()
+            mb.push().translate(x, y + 2.52f, z); mb.sphere(0.08f, 8, 5); mb.pop()
         }
     }
 
@@ -613,90 +714,117 @@ class World3(val level: Level, val diff: Int) {
         val mb = chunkOf(cx, cy)
         mb.color(0x3A3E46).mat(Lay.METAL, 0.35f, 0f, 0.9f)
         mb.push().translate(cx + 0.5f, -(cy + 0.5f), 0f).rotZ(-dir * PI.toFloat() / 2)
-        mb.bevelBox(-0.12f, 0f, 0f, 0.3f, 0.3f, 0.3f, 0.05f)
-        mb.color(0x22242A)
-        mb.push().translate(0.2f, 0f, 0f).rotZ(-PI.toFloat() / 2); mb.cylinder(0.14f, 0.1f, 0f, 0.18f, 12); mb.pop()
-        mb.color(col).mat(Lay.SMOOTH, 0.3f, 0.8f, 0f, Mode.UNLIT)
-        mb.push().translate(0.39f, 0f, 0f).rotZ(-PI.toFloat() / 2); mb.cylinder(0.07f, 0.07f, 0f, 0.015f, 10); mb.pop()
+        mb.bevelBox(-0.12f, 0f, 0f, 0.3f, 0.3f, Z3.ZW, 0.05f)
+        for (z in Z3.ROW7) {
+            mb.color(0x22242A).mat(Lay.METAL, 0.35f, 0f, 0.9f)
+            mb.push().translate(0.2f, 0f, z).rotZ(-PI.toFloat() / 2); mb.cylinder(0.13f, 0.09f, 0f, 0.18f, 10); mb.pop()
+            mb.color(col).mat(Lay.SMOOTH, 0.3f, 0.8f, 0f, Mode.UNLIT)
+            mb.push().translate(0.39f, 0f, z).rotZ(-PI.toFloat() / 2); mb.cylinder(0.065f, 0.065f, 0f, 0.015f, 8); mb.pop()
+        }
         mb.pop()
     }
 
+    /** The way out: a stone doorway standing across the middle of the band, walked through along x. */
     private fun arch(x: Float, y: Float, col: Int) {
-        // the exit occupies (x, y) .. (x+1, y+2) in map cells
         val mb = chunkOf(x.toInt(), y.toInt() + 1)
         val st = style
         val cx = x + 0.5f; val yB = -(y + 2f)
+        val w = Band.EXIT + 0.22f
         mb.color(mulC(st.rockCol, 1.1f)).mat(st.rockLayer, 0.8f, 0f, st.rockMetal)
-        for (s in arrayOf(-1f, 1f)) {
-            mb.push().translate(cx + s * 0.62f, yB + 0.95f, -0.35f); mb.bevelBox(0f, 0f, 0f, 0.14f, 0.95f, 0.22f, 0.04f, 0.5f); mb.pop()
-        }
-        // the arch itself: a half ring of stones
+        for (s in arrayOf(-1f, 1f)) { mb.push().translate(cx, yB + 0.95f, s * w); mb.bevelBox(0f, 0f, 0f, 0.2f, 0.95f, 0.14f, 0.04f, 0.5f); mb.pop() }
         for (k in 0 until 9) {
             val a = PI.toFloat() * k / 8
-            mb.push().translate(cx + cos(a) * 0.62f, yB + 1.9f + sin(a) * 0.5f, -0.35f).rotZ(a)
-            mb.bevelBox(0f, 0f, 0f, 0.15f, 0.1f, 0.22f, 0.03f, 0.5f)
+            mb.push().translate(cx, yB + 1.9f + sin(a) * 0.55f, cos(a) * w).rotX(-a + PI.toFloat() / 2)
+            mb.bevelBox(0f, 0f, 0f, 0.22f, 0.1f, 0.16f, 0.03f, 0.5f)
             mb.pop()
         }
-        // glowing runes on the posts
         mb.color(col).mat(Lay.SMOOTH, 0.3f, 0.9f, 0f, Mode.UNLIT)
-        for (s in arrayOf(-1f, 1f)) for (k in 0 until 3) mb.box(cx + s * 0.62f - 0.05f, yB + 0.4f + k * 0.45f, -0.12f, cx + s * 0.62f + 0.05f, yB + 0.6f + k * 0.45f, -0.115f)
+        for (s in arrayOf(-1f, 1f)) for (side in arrayOf(-1f, 1f)) for (k in 0 until 3)
+            mb.box(cx + side * 0.2f - (if (side < 0) 0.005f else 0f), yB + 0.4f + k * 0.45f, s * w - 0.05f, cx + side * 0.2f + (if (side > 0) 0.005f else 0f), yB + 0.6f + k * 0.45f, s * w + 0.05f)
+        // a threshold glowing with the element's colour
         mb.color(0x2A2C34).mat(Lay.METAL, 0.5f, 0f, 0.6f)
-        mb.box(cx - 0.8f, yB, -0.6f, cx + 0.8f, yB + 0.06f, -0.1f)
+        mb.box(cx - 0.45f, yB, -w - 0.2f, cx + 0.45f, yB + 0.06f, w + 0.2f)
+        mb.color(col).mat(Lay.SMOOTH, 0.3f, 0.8f, 0f, Mode.UNLIT)
+        mb.box(cx - 0.3f, yB + 0.06f, -w + 0.05f, cx + 0.3f, yB + 0.065f, w - 0.05f)
     }
 
     // ---------------------------------------------------------------- decoration and level lights
     private fun decor() {
-        val st = style
         val lastLight = HashMap<Int, Int>()
         for (cy in 0 until rows) for (cx in 0 until cols) {
             val t = level.tiles[cy * cols + cx]
-            if (rockish(t) || opaque(cx, cy) || T.isPool(t)) continue
-            val below = tileAt(cx, cy + 1); val above = tileAt(cx, cy - 1)
-            val floor = (below == T.SOLID) && t == T.EMPTY
-            val ceil = above == T.SOLID && t == T.EMPTY
-            val h = h2(cx, cy, 101)
+            if (t == T.SOLID || t == T.FAKE || opq(cx, cy) || T.isPool(t)) continue
+            val floor = tileAt(cx, cy + 1) == T.SOLID && t == T.EMPTY
+            val ceil = tileAt(cx, cy - 1) == T.SOLID && t == T.EMPTY
             val mb = chunkOf(cx, cy)
             val x = cx + 0.5f; val yT = -cy.toFloat(); val yB = yT - 1f
-            if (floor && h < 0.34f) floorDecor(mb, cx, cy, x, yB, h)
-            if (ceil && h2(cx, cy, 103) < 0.32f) ceilDecor(mb, cx, cy, x, yT)
-            // a lamp every few cells along walls/floors, never too close to another
-            val k = cy / 5 * 1000 + cx / 7
-            if (h2(cx, cy, 107) < 0.16f && !lastLight.containsKey(k) && (floor || ceil || h2(cx, cy, 109) < 0.3f)) {
+            if (floor) {
+                if (h2(cx, cy, 101) < 0.5f) floorDecor(mb, cx, cy, x + (h2(cx, cy, 6) - 0.5f) * 0.6f, yB, -H + 0.3f + h2(cx, cy, 5) * 1.0f, 1f)
+                if (h2(cx, cy, 111) < 0.3f) pebbles(mb, cx, cy, yB)
+            }
+            if (ceil) {
+                if (h2(cx, cy, 103) < 0.42f) ceilDecor(mb, cx, cy, x + (h2(cx, cy, 16) - 0.5f) * 0.6f, yT, -H + 0.35f + h2(cx, cy, 15) * 1.2f, true)
+                if (h2(cx, cy, 113) < 0.25f) ceilDecor(mb, cx, cy, x + (h2(cx, cy, 26) - 0.5f) * 0.6f, yT, -H + 2f + h2(cx, cy, 25) * 5f, false)
+            }
+            if (h2(cx, cy, 121) < 0.13f) wallDecor(mb, cx, cy, x, yT - 0.5f)
+            // a lamp on the back cliff every few cells, never too close to another
+            val k = cy / 4 * 1000 + cx / 6
+            if (h2(cx, cy, 107) < 0.2f && !lastLight.containsKey(k) && (floor || ceil || h2(cx, cy, 109) < 0.35f)) {
                 lastLight[k] = 1
-                lamp(mb, cx, cy, x, if (floor) yB else if (ceil) yT else yT - 0.5f, if (floor) 0 else if (ceil) 1 else 2)
+                lamp(mb, x, if (floor) yB else if (ceil) yT else yT - 0.5f, if (floor) 0 else if (ceil) 1 else 2)
+            }
+        }
+        // the tops of the mountain: the slab over the level and the spurs either side
+        for (cx in -M until cols + M) {
+            var cy = -U
+            while (cy < rows && !solidX(cx, cy)) cy++
+            if (cy >= rows || cy > 0) continue
+            if (h2(cx, cy, 131) < 0.32f) topDecor(chunkOf(cx, cy), cx, cy, cx + 0.5f + (h2(cx, cy, 133) - 0.5f) * 0.5f, -cy.toFloat(), -H + 0.6f + h2(cx, cy, 135) * (2 * H - 1.4f))
+        }
+    }
+
+    private fun floorDecor(mb: MeshBuilder, cx: Int, cy: Int, x: Float, y: Float, z: Float, s: Float) {
+        val st = style
+        val h = h2(cx, cy, 101)
+        when (world) {
+            0, 4 -> crystals(mb, x, y, z, (0.6f + h2(cx, cy, 8) * 0.7f) * s, st.accent, cx, cy)
+            1 -> { // scrap and glowing ingots
+                mb.color(0x5A4A40).mat(Lay.METAL, 0.5f, 0f, 0.7f)
+                mb.push().translate(x, y + 0.08f, z).rotY(h * 6f); mb.bevelBox(0f, 0f, 0f, 0.22f, 0.08f, 0.12f, 0.02f); mb.pop()
+                mb.color(0xFF9A40).mat(Lay.SMOOTH, 0.4f, 0.5f, 0f, Mode.UNLIT)
+                mb.push().translate(x, y + 0.17f, z).rotY(h * 6f); mb.box(-0.15f, 0f, -0.05f, 0.15f, 0.015f, 0.05f); mb.pop()
+                mb.color(0x4A3C34).mat(Lay.METAL, 0.6f, 0f, 0.6f)
+                mb.push().translate(x + 0.3f, y, z + 0.25f); mb.cylinder(0.16f, 0.16f, 0f, 0.4f, 10); mb.pop()
+            }
+            2 -> { // canisters
+                mb.color(0x8A9AA4).mat(Lay.METAL, 0.3f, 0f, 0.9f)
+                mb.push().translate(x, y, z); mb.cylinder(0.14f, 0.14f, 0f, 0.42f, 10); mb.pop()
+                mb.color(st.accent).mat(Lay.SMOOTH, 0.3f, 0.7f, 0f, Mode.UNLIT)
+                mb.push().translate(x, y + 0.18f, z); mb.cylinder(0.145f, 0.145f, 0f, 0.05f, 10, false, false); mb.pop()
+            }
+            else -> { // garden: glowing mushrooms and grass
+                for (k in 0 until 3) {
+                    val mx = x + (h2(cx, k, 9) - 0.5f) * 0.5f; val mz = z + (h2(cy, k, 10) - 0.5f) * 0.5f
+                    val sc = (0.6f + h2(cx + k, cy, 11) * 0.8f) * s
+                    mb.color(0xE8E0D0).mat(Lay.SKIN, 0.7f)
+                    mb.push().translate(mx, y, mz).scale(sc); mb.cylinder(0.03f, 0.025f, 0f, 0.22f, 6, false, false)
+                    mb.color(if (k == 1) 0x9AF0FF else st.accent).mat(Lay.SMOOTH, 0.5f, 0.45f, 0f, Mode.CORE)
+                    mb.translate(0f, 0.2f, 0f); mb.lathe(floatArrayOf(0.0f, 0.0f, 0.12f, 0.0f, 0.1f, 0.05f, 0.0f, 0.09f), 8); mb.pop()
+                }
+                grass(mb, x, y, z + 0.3f, cx, cy, 8)
             }
         }
     }
 
-    private fun floorDecor(mb: MeshBuilder, cx: Int, cy: Int, x: Float, y: Float, h: Float) {
+    /** Small stones and tufts scattered over the walk (too low to look like an obstacle). */
+    private fun pebbles(mb: MeshBuilder, cx: Int, cy: Int, y: Float) {
         val st = style
-        val z = -Z3.ZB + 0.25f + h2(cx, cy, 5) * 0.4f
-        val ox = (h2(cx, cy, 6) - 0.5f) * 0.6f
-        when (level.world.coerceIn(0, 4)) {
-            0, 4 -> crystals(mb, x + ox, y, z, 0.5f + h2(cx, cy, 8) * 0.6f, st.accent, cx, cy)
-            1 -> { // forge: scrap and ingots
-                mb.color(0x5A4A40).mat(Lay.METAL, 0.5f, 0f, 0.7f)
-                mb.push().translate(x + ox, y + 0.08f, z).rotY(h * 6f); mb.bevelBox(0f, 0f, 0f, 0.22f, 0.08f, 0.12f, 0.02f); mb.pop()
-                mb.color(0xFF9A40).mat(Lay.SMOOTH, 0.4f, 0.5f, 0f, Mode.UNLIT)
-                mb.push().translate(x + ox, y + 0.17f, z).rotY(h * 6f); mb.box(-0.15f, 0f, -0.05f, 0.15f, 0.015f, 0.05f); mb.pop()
-            }
-            2 -> { // lab: canisters
-                mb.color(0x8A9AA4).mat(Lay.METAL, 0.3f, 0f, 0.9f)
-                mb.push().translate(x + ox, y, z); mb.cylinder(0.14f, 0.14f, 0f, 0.42f, 12); mb.pop()
-                mb.color(st.accent).mat(Lay.SMOOTH, 0.3f, 0.7f, 0f, Mode.UNLIT)
-                mb.push().translate(x + ox, y + 0.18f, z); mb.cylinder(0.145f, 0.145f, 0f, 0.05f, 12, false, false); mb.pop()
-            }
-            else -> { // garden: glowing mushrooms and grass
-                for (k in 0 until 3) {
-                    val mx = x + ox + (h2(cx, k, 9) - 0.5f) * 0.4f; val mz = z + (h2(cy, k, 10) - 0.5f) * 0.3f
-                    val s = 0.6f + h2(cx + k, cy, 11) * 0.7f
-                    mb.color(0xE8E0D0).mat(Lay.SKIN, 0.7f)
-                    mb.push().translate(mx, y, mz).scale(s); mb.cylinder(0.03f, 0.025f, 0f, 0.22f, 6, false, false)
-                    mb.color(if (k == 1) 0x9AF0FF else st.accent).mat(Lay.SMOOTH, 0.5f, 0.45f, 0f, Mode.CORE)
-                    mb.translate(0f, 0.2f, 0f); mb.lathe(floatArrayOf(0.0f, 0.0f, 0.12f, 0.0f, 0.1f, 0.05f, 0.0f, 0.09f), 10); mb.pop()
-                }
-                grass(mb, x + ox * 0.5f, y, z + 0.2f, cx, cy)
-            }
+        for (k in 0 until 3) {
+            val px = cx + 0.15f + h2(cx, cy, 140 + k) * 0.7f
+            val pz = -H + 1.4f + h2(cx, cy, 150 + k) * (2 * H - 2.2f)
+            if (world == 3 && k == 0) { grass(mb, px, y, pz, cx + k, cy, 5); continue }
+            mb.color(mulC(st.topCol, 0.75f + 0.3f * h2(cx, k, 160))).mat(st.topLayer, 0.9f)
+            mb.push().translate(px, y, pz).rotY(h2(cx, k, 161) * 6f).scale(1f, 0.55f, 0.8f); mb.sphere(0.06f + 0.05f * h2(cx, k, 162), 6, 3); mb.pop()
         }
     }
 
@@ -713,28 +841,30 @@ class World3(val level: Level, val diff: Int) {
         }
     }
 
-    private fun grass(mb: MeshBuilder, x: Float, y: Float, z: Float, cx: Int, cy: Int) {
+    private fun grass(mb: MeshBuilder, x: Float, y: Float, z: Float, cx: Int, cy: Int, n: Int) {
         mb.color(0x6AB858).mat(Lay.SMOOTH, 0.8f, 0f, 0f, Mode.SWAY)
-        for (k in 0 until 6) {
-            val bx = x + (h2(cx, cy, 70 + k) - 0.5f) * 0.6f; val bz = z + (h2(cx, cy, 80 + k) - 0.5f) * 0.3f
-            val hgt = 0.15f + h2(cx, cy, 90 + k) * 0.2f
-            val a = mb.vert(bx - 0.025f, y, bz, 0f, 0f, 1f, 0f, 0f); val b = mb.vert(bx + 0.025f, y, bz, 0f, 0f, 1f, 0f, 0f)
-            val c = mb.vert(bx + (h2(cx, k, 3) - 0.5f) * 0.1f, y + hgt, bz, 0f, 0.3f, 1f, 0f, 1f)
+        for (k in 0 until n) {
+            val bx = x + (h2(cx, cy, 70 + k) - 0.5f) * 0.6f; val bz = z + (h2(cx, cy, 80 + k) - 0.5f) * 0.5f
+            val hgt = 0.15f + h2(cx, cy, 90 + k) * 0.22f
+            val rot = h2(cx, k, 95) * 3f
+            val dx = cos(rot) * 0.025f; val dz = sin(rot) * 0.025f
+            val a = mb.vert(bx - dx, y, bz - dz, -dz, 0f, dx, 0f, 0f); val b = mb.vert(bx + dx, y, bz + dz, -dz, 0f, dx, 0f, 0f)
+            val c = mb.vert(bx + (h2(cx, k, 3) - 0.5f) * 0.1f, y + hgt, bz, -dz, 0.3f, dx, 0f, 1f)
             mb.tri(a, b, c); mb.tri(a, c, b)
         }
     }
 
-    private fun ceilDecor(mb: MeshBuilder, cx: Int, cy: Int, x: Float, y: Float) {
+    /** Hanging things: long ones near the back cliff, short ones over the walk. */
+    private fun ceilDecor(mb: MeshBuilder, cx: Int, cy: Int, x: Float, y: Float, z: Float, long: Boolean) {
         val st = style
-        val z = -Z3.ZB + 0.3f + h2(cx, cy, 15) * 0.5f
-        val ox = (h2(cx, cy, 16) - 0.5f) * 0.6f
-        when (level.world.coerceIn(0, 4)) {
-            3 -> { // hanging vines with leaves
+        val kLen = if (long) 1f else 0.45f
+        when (world) {
+            3 -> { // vines with leaves
                 mb.color(0x3E7A3A).mat(Lay.SMOOTH, 0.8f, 0f, 0f, Mode.SWAY)
-                val len = 0.5f + h2(cx, cy, 17) * 0.9f
+                val len = (0.5f + h2(cx, cy, 17) * 1.1f) * kLen
                 val pts = FloatArray(5 * 3)
-                for (k in 0 until 5) { pts[k * 3] = x + ox + sin(k * 1.3f) * 0.05f; pts[k * 3 + 1] = y - len * k / 4; pts[k * 3 + 2] = z }
-                mb.tube(pts, 0.02f, 5)
+                for (k in 0 until 5) { pts[k * 3] = x + sin(k * 1.3f) * 0.05f; pts[k * 3 + 1] = y - len * k / 4; pts[k * 3 + 2] = z }
+                mb.tube(pts, 0.02f, 4)
                 mb.color(0x58A850)
                 for (k in 1 until 5) {
                     val lx = pts[k * 3]; val ly = pts[k * 3 + 1]
@@ -743,39 +873,96 @@ class World3(val level: Level, val diff: Int) {
                     mb.tri(a, b, c); mb.tri(a, c, b)
                 }
             }
-            2 -> { // lab: cable bundles
+            2 -> { // cable bundles across the band
                 mb.color(0x202428).mat(Lay.SMOOTH, 0.6f)
-                val pts = floatArrayOf(x - 0.5f, y - 0.02f, z, x, y - 0.25f, z, x + 0.5f, y - 0.02f, z)
-                mb.tube(pts, 0.025f, 5)
+                val sag = 0.25f * kLen
+                mb.tube(floatArrayOf(x, y - 0.02f, z - 0.8f, x, y - sag, z, x, y - 0.02f, z + 0.8f), 0.025f, 5)
+            }
+            1 -> { // chains
+                mb.color(0x3A3634).mat(Lay.METAL, 0.45f, 0f, 0.9f)
+                val len = (0.4f + h2(cx, cy, 19) * 0.9f) * kLen
+                mb.push().translate(x, y, z); mb.cylinder(0.02f, 0.02f, -len, 0f, 4, false, false); mb.translate(0f, -len, 0f); mb.torus(0.06f, 0.018f, 8, 4); mb.pop()
             }
             else -> { // stalactites
                 mb.color(mulC(st.rockCol, 0.95f)).mat(st.rockLayer, 0.9f, 0f, st.rockMetal)
-                val len = 0.25f + h2(cx, cy, 18) * 0.5f
-                mb.push().translate(x + ox, y, z).rotX(PI.toFloat()); mb.cone(0.09f + len * 0.12f, 0f, len, 7); mb.pop()
-                if (level.world == 0 || level.world == 4) {
+                val len = (0.25f + h2(cx, cy, 18) * 0.6f) * kLen
+                mb.push().translate(x, y, z).rotX(PI.toFloat()); mb.cone(0.09f + len * 0.12f, 0f, len, 7); mb.pop()
+                if (world == 0 || world == 4) {
                     mb.color(style.accent).mat(Lay.ICE, 0.15f, 0.35f, 0f, Mode.CORE)
-                    mb.push().translate(x + ox + 0.12f, y, z + 0.1f).rotX(PI.toFloat()); mb.cone(0.04f, 0f, len * 0.5f, 6); mb.pop()
+                    mb.push().translate(x + 0.12f, y, z + 0.1f).rotX(PI.toFloat()); mb.cone(0.04f, 0f, len * 0.5f, 6); mb.pop()
                 }
             }
         }
     }
 
-    /** A light fitting of the world's kind; registers its light. where: 0 floor, 1 ceiling, 2 wall. */
-    private fun lamp(mb: MeshBuilder, cx: Int, cy: Int, x: Float, y: Float, where: Int) {
+    /** Something growing on, or fixed to, the back cliff. */
+    private fun wallDecor(mb: MeshBuilder, cx: Int, cy: Int, x: Float, y: Float) {
         val st = style
-        val z = -Z3.ZB + 0.08f
-        when (level.world.coerceIn(0, 4)) {
+        val z = -H - rb(cx, cy) + 0.02f
+        when (world) {
+            0, 4 -> { // a crystal cluster growing out of the cliff
+                mb.color(st.accent).mat(Lay.ICE, 0.15f, 0.4f, 0f, Mode.CORE)
+                for (k in 0 until 3) {
+                    mb.push().translate(x + (k - 1) * 0.14f, y + (h2(cx, k, 171) - 0.5f) * 0.3f, z).rotX(PI.toFloat() / 2 - 0.3f).rotZ((k - 1) * 0.5f)
+                    mb.lathe(floatArrayOf(0.06f, 0f, 0.07f, 0.25f, 0f, 0.4f + 0.2f * h2(cx, k, 172)), 6, smooth = false)
+                    mb.pop()
+                }
+            }
+            1 -> { // a pipe running along the cliff with a valve wheel
+                mb.color(0x6A4E3E).mat(Lay.METAL, 0.45f, 0f, 0.8f)
+                mb.tube(floatArrayOf(x - 0.6f, y, z + 0.15f, x + 0.6f, y, z + 0.15f), 0.07f, 6)
+                mb.color(0xB03A2A).mat(Lay.METAL, 0.4f, 0f, 0.7f)
+                mb.push().translate(x, y, z + 0.27f).rotX(PI.toFloat() / 2); mb.torus(0.12f, 0.02f, 12, 4); mb.pop()
+            }
+            2 -> { // a lit panel
+                mb.color(0x24303A).mat(Lay.METAL, 0.4f, 0f, 0.8f)
+                mb.box(x - 0.35f, y - 0.25f, z, x + 0.35f, y + 0.25f, z + 0.06f)
+                mb.color(st.accent).mat(Lay.SMOOTH, 0.3f, 0.7f, 0f, Mode.UNLIT)
+                for (k in 0 until 3) mb.box(x - 0.28f, y - 0.16f + k * 0.12f, z + 0.06f, x - 0.28f + 0.2f + 0.3f * h2(cx, k, 173), y - 0.12f + k * 0.12f, z + 0.065f)
+            }
+            else -> { // roots and a curtain of ivy
+                mb.color(0x3E6A34).mat(Lay.SMOOTH, 0.8f, 0f, 0f, Mode.SWAY)
+                for (k in 0 until 4) {
+                    val vx = x + (k - 1.5f) * 0.18f; val len = 0.5f + h2(cx, k, 174) * 0.7f
+                    mb.tube(floatArrayOf(vx, y + 0.5f, z + 0.03f, vx + 0.04f, y + 0.5f - len * 0.5f, z + 0.06f, vx, y + 0.5f - len, z + 0.04f), 0.018f, 4)
+                }
+            }
+        }
+    }
+
+    /** On top of the mountain: boulders, trees, crystals or masts, seen from afar. */
+    private fun topDecor(mb: MeshBuilder, cx: Int, cy: Int, x: Float, y: Float, z: Float) {
+        val st = style
+        val s = 0.8f + h2(cx, cy, 137) * 0.9f
+        when (world) {
+            3 -> {
+                mb.color(0x5A3E2E).mat(Lay.WOOD, 0.9f)
+                mb.push().translate(x, y, z); mb.cylinder(0.12f * s, 0.08f * s, 0f, 1.4f * s, 6, false, false)
+                mb.color(if (h2(cx, cy, 139) < 0.5f) 0xF08AC8 else 0x5E9E50).mat(if (h2(cx, cy, 139) < 0.5f) Lay.SKIN else Lay.MOSS, 0.85f)
+                mb.translate(0f, 1.5f * s, 0f); mb.scale(1f, 0.8f, 1f); mb.sphere(0.75f * s, 8, 5); mb.pop()
+            }
+            0, 4 -> crystals(mb, x, y, z, 1.6f * s, st.accent, cx, cy)
+            2 -> { mb.color(0x8A9AA4).mat(Lay.METAL, 0.35f, 0f, 0.9f); mb.push().translate(x, y, z); mb.cylinder(0.05f, 0.04f, 0f, 2.2f * s, 6); mb.pop(); farGlows += Glow3(x, y + 2.25f * s, z, 0.5f, 0xFF4040) }
+            else -> { mb.color(mulC(st.rockCol, 0.9f)).mat(st.rockLayer, 0.95f); mb.push().translate(x, y - 0.1f, z).scale(1f * s, 0.7f * s, 0.9f * s); mb.sphere(0.45f, 7, 4); mb.pop() }
+        }
+    }
+
+    /** A light fitting on the back cliff of the world's kind; registers its light. where: 0 floor, 1 ceiling, 2 wall. */
+    private fun lamp(mb: MeshBuilder, x: Float, y: Float, where: Int) {
+        val st = style
+        val z = -H + 0.08f
+        when (world) {
             1 -> { // brazier
                 val by = if (where == 1) y - 0.6f else if (where == 0) y else y - 0.2f
                 mb.color(0x2A2420).mat(Lay.METAL, 0.6f, 0f, 0.8f)
-                mb.push().translate(x, by, z + 0.25f)
+                mb.push().translate(x, by, z + 0.35f)
                 mb.cylinder(0.05f, 0.05f, 0f, 0.35f, 6)
                 mb.translate(0f, 0.35f, 0f)
                 mb.lathe(floatArrayOf(0.05f, 0f, 0.22f, 0.08f, 0.25f, 0.18f), 10)
                 mb.color(0xFF7A20).mat(Lay.SMOOTH, 0.5f, 1f, 0f, Mode.UNLIT)
                 mb.translate(0f, 0.12f, 0f); mb.sphere(0.17f, 8, 4)
                 mb.pop()
-                lights += Light3(x, by + 0.6f, z + 0.3f, 0xFF8A30, 2.4f, 6f, 1)
+                lights += Light3(x, by + 0.6f, z + 0.7f, 0xFF8A30, 2.6f, 7f, 1)
             }
             2 -> { // panel light
                 val ly = if (where == 0) y + 0.5f else if (where == 1) y - 0.35f else y
@@ -783,7 +970,7 @@ class World3(val level: Level, val diff: Int) {
                 mb.box(x - 0.4f, ly - 0.12f, z - 0.02f, x + 0.4f, ly + 0.12f, z + 0.06f)
                 mb.color(0xD8FCFF).mat(Lay.SMOOTH, 0.3f, 1f, 0f, Mode.UNLIT)
                 mb.box(x - 0.34f, ly - 0.06f, z + 0.06f, x + 0.34f, ly + 0.06f, z + 0.08f)
-                lights += Light3(x, ly, z + 0.6f, 0xBFF6FF, 2.0f, 6.5f)
+                lights += Light3(x, ly, z + 0.9f, 0xBFF6FF, 2.2f, 7.5f)
             }
             3 -> { // a lantern flower
                 val ly = if (where == 1) y - 0.5f else if (where == 0) y + 0.45f else y
@@ -791,7 +978,7 @@ class World3(val level: Level, val diff: Int) {
                 if (where == 1) { mb.push().translate(x, ly, z + 0.3f); mb.cylinder(0.012f, 0.012f, 0f, y - ly, 4, false, false); mb.pop() }
                 mb.color(0xFFB0E8).mat(Lay.SMOOTH, 0.5f, 0.9f, 0f, Mode.CORE)
                 mb.push().translate(x, ly, z + 0.3f); mb.sphere(0.13f, 10, 6); mb.pop()
-                lights += Light3(x, ly, z + 0.5f, 0xFF9AE0, 1.8f, 5f, 2)
+                lights += Light3(x, ly, z + 0.8f, 0xFF9AE0, 2f, 6f, 2)
             }
             4 -> { // a violet rune stone
                 val ly = if (where == 0) y + 0.4f else if (where == 1) y - 0.4f else y
@@ -800,20 +987,20 @@ class World3(val level: Level, val diff: Int) {
                 mb.color(st.accent).mat(Lay.SMOOTH, 0.3f, 1f, 0f, Mode.UNLIT)
                 mb.box(x - 0.03f, ly - 0.2f, z + 0.13f, x + 0.03f, ly + 0.2f, z + 0.14f)
                 mb.box(x - 0.13f, ly - 0.03f, z + 0.13f, x + 0.13f, ly + 0.03f, z + 0.14f)
-                lights += Light3(x, ly, z + 0.5f, 0x9A70FF, 1.6f, 4.5f, 2)
+                lights += Light3(x, ly, z + 0.8f, 0x9A70FF, 1.8f, 5.5f, 2)
             }
-            else -> { // caves: a big crystal growing out of the wall
-                val ly = if (where == 0) y else if (where == 1) y else y - 0.3f
+            else -> { // caves: a big crystal growing out of the cliff
                 val up = where != 1
+                val ly = if (where == 2) y - 0.3f else y
                 mb.color(st.accent).mat(Lay.ICE, 0.12f, 0.6f, 0f, Mode.CORE)
                 for (k in 0 until 3) {
                     mb.push().translate(x + (k - 1) * 0.12f, ly, z + 0.25f).rotZ((k - 1) * 0.4f)
                     if (!up) mb.rotX(PI.toFloat())
-                    val len = 0.5f - abs(k - 1) * 0.15f
+                    val len = 0.55f - abs(k - 1) * 0.15f
                     mb.lathe(floatArrayOf(0.07f, 0f, 0.09f, len * 0.75f, 0f, len), 6, smooth = false)
                     mb.pop()
                 }
-                lights += Light3(x, ly + (if (up) 0.4f else -0.4f), z + 0.5f, 0x7FF2D8, 1.7f, 5f, 2)
+                lights += Light3(x, ly + (if (up) 0.4f else -0.4f), z + 0.8f, 0x7FF2D8, 1.9f, 6f, 2)
             }
         }
     }
@@ -822,8 +1009,221 @@ class World3(val level: Level, val diff: Int) {
         val r = (((c shr 16) and 255) * k).toInt().coerceIn(0, 255); val g = (((c shr 8) and 255) * k).toInt().coerceIn(0, 255); val b = ((c and 255) * k).toInt().coerceIn(0, 255)
         return (r shl 16) or (g shl 8) or b
     }
+    private fun mixC(a: Int, b: Int, t: Float): Int {
+        val k = t.coerceIn(0f, 1f)
+        fun ch(s: Int) = (((a shr s) and 255) * (1f - k) + ((b shr s) and 255) * k).toInt().coerceIn(0, 255)
+        return (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
+    }
 
-    /** Liquid geometry: per pool run a wavy surface grid and the glassy front of the volume. */
+    // ================================================================ the view: valley, mountains, ridge
+    /** A grid of points (x, y, z each, u fastest) with normals from its own slopes and a colour per point. */
+    private fun sheet(mb: MeshBuilder, nu: Int, nv: Int, p: FloatArray, cl: IntArray, flip: Boolean, uvXZ: Boolean, uvs: Float) {
+        val base = mb.verts
+        val s = if (flip) -1f else 1f
+        for (j in 0 until nv) for (i in 0 until nu) {
+            val k = (j * nu + i) * 3
+            val ia = (j * nu + max(0, i - 1)) * 3; val ib = (j * nu + min(nu - 1, i + 1)) * 3
+            val ja = (max(0, j - 1) * nu + i) * 3; val jb = (min(nv - 1, j + 1) * nu + i) * 3
+            val ux = p[ib] - p[ia]; val uy = p[ib + 1] - p[ia + 1]; val uz = p[ib + 2] - p[ia + 2]
+            val vx = p[jb] - p[ja]; val vy = p[jb + 1] - p[ja + 1]; val vz = p[jb + 2] - p[ja + 2]
+            var nx = (uy * vz - uz * vy) * s; var ny = (uz * vx - ux * vz) * s; var nz = (ux * vy - uy * vx) * s
+            if (nx * nx + ny * ny + nz * nz < 1e-10f) { nx = 0f; ny = 1f; nz = 0f }
+            mb.color(cl[j * nu + i])
+            val x = p[k]; val y = p[k + 1]; val z = p[k + 2]
+            mb.vert(x, y, z, nx, ny, nz, x * uvs, if (uvXZ) -z * uvs else y * uvs)
+        }
+        quads(mb, base, nu, nv, flip)
+    }
+
+    private var seed = level.index * 7919 + 17
+    private fun rnd(): Float { seed = seed * 1103515245 + 12345; return ((seed ushr 8) and 0xFFFF) / 65536f }
+
+    /** Height of the valley floor (or the far mountains) at a point beyond the cliff. */
+    private fun landH(x: Float, z: Float): Float {
+        val q = z - H
+        val amp = when (world) { 2 -> 0.25f; 1 -> 1.5f; else -> 1.1f }
+        val hills = ((vnoise(x * 0.045f, q * 0.045f, 81) - 0.5f) * 6f + (vnoise(x * 0.13f, q * 0.13f, 83) - 0.5f) * 1.8f) * amp
+        val river = -5f * ss(40f, 62f, q) * (1f - ss(88f, 110f, q))
+        val tall = when (world) { 0 -> 110f; 2 -> 18f; 1 -> 45f; else -> 52f }
+        val rn = vnoise(x * 0.018f, q * 0.012f, 87)
+        val ridged = 1f - abs(vnoise(x * 0.05f, q * 0.03f, 89) * 2f - 1f)
+        val rise = ss(125f, 320f, q) * tall * (0.55f + 0.45f * rn) + ss(150f, 300f, q) * ridged * tall * 0.25f
+        return valleyY + hills * ss(4f, 25f, q).coerceAtLeast(0.3f) + river + rise
+    }
+
+    private fun vista() {
+        val st = style
+        val mb = far
+        val xa = -M - 110f; val xb = cols + M + 110f
+        // columns: one per cell along the level and its mountains, growing steps beyond
+        val xs = ArrayList<Float>()
+        run {
+            val left = ArrayList<Float>(); var p = -M.toFloat(); var s = 0.25f
+            while (p > xa) { p -= s; left += max(p, xa); s = if (s < 1f) 1.5f else min(s * 1.35f, 14f) }
+            left.reverse(); xs += left
+        }
+        for (i in -M..cols + M) xs += i.toFloat()
+        run { var p = (cols + M).toFloat(); var s = 0.25f; while (p < xb) { p += s; xs += min(p, xb); s = if (s < 1f) 1.5f else min(s * 1.35f, 14f) } }
+        val nx = xs.size
+        val gridBot = -(rows + D).toFloat()
+        val edgeL = spurH[0].toFloat(); val edgeR = spurH[2 * M - 1].toFloat()
+        fun inner(x: Float) = x >= -M - 0.01f && x <= cols + M + 0.01f
+        fun outside(x: Float) = if (x < -M) -M - x else x - cols - M
+        fun massifTop(x: Float): Float {
+            val d = outside(x)
+            val e = if (x < 0) edgeL else edgeR
+            return (e + 1.2f + d * 0.55f + vnoise(x * 0.08f, 7.1f, 91) * 7f * ss(0f, 6f, d)).coerceAtMost(U + 26f)
+        }
+        // ---- the outer cliff below the level, and the massifs closing the view at both ends
+        run {
+            val np = 9
+            val p = FloatArray(nx * np * 3); val cl = IntArray(nx * np)
+            for (i in 0 until nx) {
+                val x = xs[i]
+                val inn = inner(x)
+                val top = if (inn) gridBot else massifTop(x)
+                val zTop = if (inn) H + rf(Math.round(x), rows + D) else H + 0.4f + vnoise(x * 0.3f, 2f, 93) * 0.8f
+                val n1 = vnoise(x * 0.15f, 1f, 95) * 2f; val n2 = vnoise(x * 0.3f, 4f, 97) * 1.2f
+                val ys = floatArrayOf(valleyY - 3f, valleyY + 1.5f, lerp(valleyY, top, 0.3f), lerp(valleyY, top, 0.6f), lerp(valleyY, top, 0.85f), top,
+                    if (inn) top else top + 0.6f, if (inn) top else top + 0.3f, if (inn) top else top - 3f)
+                val zs = floatArrayOf(H + 20f + n1 * 2f, H + 11f + n1, H + 5f + n1 + n2, H + 2.6f + n2, H + 1.2f + n2 * 0.5f, zTop,
+                    if (inn) zTop else H - 1.5f, if (inn) zTop else -H - 1f, if (inn) zTop else -H - 9f)
+                // keep the face no further in than the rock above it
+                for (j in 0 until np) {
+                    val k = (j * nx + i) * 3
+                    p[k] = x; p[k + 1] = ys[j]; p[k + 2] = zs[j]
+                    val hgt = (ys[j] - valleyY) / max(1f, top - valleyY)
+                    cl[j * nx + i] = mulC(mixC(st.cliffCol, st.peakCol, 0.25f - hgt * 0.25f), 0.8f + 0.25f * vnoise(x * 0.2f, ys[j] * 0.2f, 71))
+                }
+            }
+            mb.mat(st.cliffLayer, st.rockRough, 0f, st.rockMetal)
+            sheet(mb, nx, np, p, cl, false, false, 0.12f)
+        }
+        // ---- the ridge of the back cliff, over the level and beyond
+        run {
+            val np = 6
+            val p = FloatArray(nx * np * 3); val cl = IntArray(nx * np)
+            for (i in 0 until nx) {
+                val x = xs[i]
+                val inn = inner(x)
+                val yLow = if (inn) U.toFloat() else valleyY
+                val zLow = if (inn) -H - rb(Math.round(x), -U) else -H - 1.5f
+                val top = max(U + 6f + vnoise(x * 0.06f, 3.3f, 99) * 13f + vnoise(x * 0.2f, 5.5f, 101) * 3f, if (inn) 0f else massifTop(x) + 4f)
+                val n = vnoise(x * 0.25f, 9f, 103)
+                val ys = floatArrayOf(yLow, lerp(yLow, top, 0.3f), lerp(yLow, top, 0.55f), lerp(yLow, top, 0.8f), top, top - 2.5f)
+                val zs = floatArrayOf(zLow, zLow - 0.5f - n * 0.6f, zLow - 1.3f - n, zLow - 2.6f - n, zLow - 4.4f - n, zLow - 12f)
+                for (j in 0 until np) {
+                    val k = (j * nx + i) * 3
+                    p[k] = x; p[k + 1] = ys[j]; p[k + 2] = zs[j]
+                    cl[j * nx + i] = mulC(mixC(st.backCol, st.cliffCol, 0.35f + 0.13f * j), 0.85f + 0.25f * vnoise(x * 0.3f, ys[j] * 0.25f, 105))
+                }
+            }
+            mb.mat(st.backLayer, 0.95f, 0f, if (st.backLayer == Lay.TILES) 0.2f else 0f)
+            sheet(mb, nx, np, p, cl, false, false, 0.15f)
+        }
+        // ---- the valley and the far mountains
+        val lakeY = valleyY - 1.6f
+        if (world != 4) {
+            val zs = floatArrayOf(11f, 14f, 18f, 24f, 32f, 43f, 57f, 75f, 98f, 128f, 165f, 210f, 265f, 330f)
+            val nz = zs.size
+            val p = FloatArray(nx * nz * 3); val cl = IntArray(nx * nz)
+            for (j in 0 until nz) for (i in 0 until nx) {
+                val x = xs[i]; val z = H + zs[j]
+                val y = landH(x, z)
+                val k = (j * nz * 0 + j * nx + i) * 3
+                p[k] = x; p[k + 1] = y; p[k + 2] = z
+                val hi = ss(6f, 45f, y - valleyY)
+                var c = mixC(st.landCol, st.peakCol, hi)
+                if (world == 3 && y - valleyY > 48f) c = mixC(c, 0xE8E0F0, ss(48f, 62f, y - valleyY))
+                cl[j * nx + i] = mulC(c, 0.8f + 0.3f * vnoise(x * 0.1f, z * 0.1f, 107))
+            }
+            mb.mat(st.landLayer, 0.95f)
+            sheet(mb, nx, nz, p, cl, true, true, 0.1f)
+            // the lake (or the lava, or a canal of light) in the low ground
+            mb.color(st.lakeCol)
+            // lava and the void glow by themselves; water is dark and mirrors the sky and the sun
+            when (world) {
+                1 -> mb.mat(Lay.SMOOTH, 0.2f, st.lakeGlow * 0.5f, 0f, Mode.LAVA)
+                4 -> mb.mat(Lay.SMOOTH, 0.1f, st.lakeGlow * 0.5f, 0f, Mode.WATER)
+                else -> mb.mat(Lay.SMOOTH, 0.06f, st.lakeGlow * 0.07f, 0f, Mode.WATER)
+            }
+            val la = mb.vert(xa, lakeY, H + 14f, 0f, 1f, 0f, 0f, 0f); val lb = mb.vert(xb, lakeY, H + 14f, 0f, 1f, 0f, 1f, 0f)
+            val lc = mb.vert(xb, lakeY, H + 170f, 0f, 1f, 0f, 1f, 1f); val ld = mb.vert(xa, lakeY, H + 170f, 0f, 1f, 0f, 0f, 1f)
+            mb.quad(la, ld, lc, lb)
+        }
+        // ---- things out in the valley
+        val n = when (world) { 3 -> 110; 2 -> 70; 1 -> 46; 0 -> 70; else -> 34 }
+        var made = 0; var tries = 0
+        while (made < n && tries < n * 6) {
+            tries++
+            val x = lerp(xa + 15f, xb - 15f, rnd())
+            val q = 13f + rnd() * rnd() * 230f
+            val z = H + q
+            val y = if (world == 4) valleyY + 6f + rnd() * 46f else landH(x, z)
+            if (world != 4 && y < lakeY + 0.35f) continue
+            made++
+            when (world) {
+                0 -> { // crystal spires and stalagmites
+                    if (rnd() < 0.6f) {
+                        val r = 0.6f + rnd() * 1.8f; val h = 3f + rnd() * 13f
+                        mb.color(mixC(st.accent, 0xFFFFFF, rnd() * 0.3f)).mat(Lay.ICE, 0.15f, 0.45f, 0f, Mode.CORE)
+                        mb.push().translate(x, y - 0.5f, z).rotZ((rnd() - 0.5f) * 0.5f).rotX((rnd() - 0.5f) * 0.4f)
+                        mb.lathe(floatArrayOf(r, 0f, r * 1.05f, h * 0.78f, 0f, h), 6, smooth = false); mb.pop()
+                        if (h > 10f) farGlows += Glow3(x, y + h * 0.6f, z, h * 0.45f, st.accent)
+                    } else {
+                        val r = 1f + rnd() * 2.5f; val h = 4f + rnd() * 10f
+                        mb.color(mulC(st.landCol, 1.1f)).mat(st.landLayer, 0.95f)
+                        mb.push().translate(x, y - 0.4f, z); mb.cone(r, 0f, h, 7); mb.pop()
+                    }
+                }
+                1 -> { // smoking cones with lava in the crater, basalt stacks
+                    if (rnd() < 0.35f) {
+                        val r = 8f + rnd() * 12f; val h = 7f + rnd() * 12f
+                        mb.color(st.peakCol).mat(st.landLayer, 0.95f)
+                        mb.push().translate(x, y - 1f, z); mb.lathe(floatArrayOf(r, 0f, r * 0.55f, h * 0.55f, r * 0.17f, h, r * 0.12f, h * 0.94f), 12)
+                        mb.color(0xFF7A2A).mat(Lay.SMOOTH, 0.5f, 1f, 0f, Mode.UNLIT); mb.disc(r * 0.125f, h * 0.95f, 10, true); mb.pop()
+                        farGlows += Glow3(x, y + h + 0.5f, z, r * 0.7f, 0xFF6A20)
+                    } else {
+                        val r = 0.8f + rnd() * 1.6f; val h = 2f + rnd() * 7f
+                        mb.color(mulC(st.landCol, 0.9f)).mat(Lay.BASALT, 0.9f)
+                        mb.push().translate(x, y - 0.3f, z); mb.lathe(floatArrayOf(r, 0f, r * 0.9f, h, 0f, h + 0.01f), 6, smooth = false); mb.pop()
+                    }
+                }
+                2 -> { // towers with lit windows and a beacon on top
+                    val w = 1.5f + rnd() * 3f; val d = 1.5f + rnd() * 3f; val h = 6f + rnd() * rnd() * 40f
+                    mb.color(mulC(0x2E3E48, 0.8f + rnd() * 0.4f)).mat(Lay.METAL, 0.4f, 0f, 0.7f)
+                    mb.box(x - w, y - 1f, z - d, x + w, y + h, z + d, 0.2f)
+                    mb.color(if (rnd() < 0.8f) st.accent else 0xFFD27A).mat(Lay.SMOOTH, 0.4f, 0.9f, 0f, Mode.UNLIT)
+                    var yy = y + 1.5f
+                    while (yy < y + h - 1f) { if (rnd() < 0.7f) mb.box(x - w * 0.85f, yy, z - d - 0.06f, x + w * 0.85f, yy + 0.32f, z - d - 0.01f); yy += 1.5f }
+                    if (h > 18f) farGlows += Glow3(x, y + h + 0.6f, z, 1.6f, 0xFF4040)
+                }
+                3 -> { // trees in blossom and green ones
+                    val s = 0.7f + rnd() * 1.4f
+                    val pink = rnd() < 0.4f
+                    mb.color(0x5A3E2E).mat(Lay.WOOD, 0.9f)
+                    mb.push().translate(x, y - 0.2f, z); mb.cylinder(0.35f * s, 0.22f * s, 0f, 2.6f * s, 6, false, false)
+                    mb.color(if (pink) mixC(0xF08AC8, 0xFFFFFF, rnd() * 0.25f) else mixC(0x4E8E46, 0x7AB858, rnd())).mat(if (pink) Lay.SKIN else Lay.MOSS, 0.85f)
+                    mb.translate(0f, 2.9f * s, 0f); mb.scale(1f, 0.82f, 1f); mb.sphere(1.9f * s, 9, 6); mb.pop()
+                }
+                else -> { // islands floating over the void, crystals on top
+                    val r = 3f + rnd() * 7f; val h = r * (0.8f + rnd() * 0.8f)
+                    mb.color(mixC(st.landCol, st.accent, 0.12f)).mat(Lay.BASALT, 0.9f)
+                    mb.push().translate(x, y, z); mb.lathe(floatArrayOf(0f, -h, r * 0.35f, -h * 0.6f, r * 0.8f, -h * 0.2f, r, 0f, r * 0.7f, 0.15f, 0f, 0.2f), 9); mb.pop()
+                    // a glowing crystal root hangs from its tip
+                    mb.color(st.accent).mat(Lay.ICE, 0.15f, 0.55f, 0f, Mode.CORE)
+                    mb.push().translate(x, y - h * 0.8f, z); mb.lathe(floatArrayOf(0f, -h * 0.55f, r * 0.13f, -h * 0.2f, r * 0.17f, 0f, 0f, 0.05f), 6, smooth = false); mb.pop()
+                    farGlows += Glow3(x, y - h * 1.05f, z, r * 0.45f, st.accent)
+                    mb.color(st.accent).mat(Lay.ICE, 0.15f, 0.5f, 0f, Mode.CORE)
+                    for (k in 0 until 3) { mb.push().translate(x + (rnd() - 0.5f) * r, y + 0.1f, z + (rnd() - 0.5f) * r).rotZ((rnd() - 0.5f) * 0.6f); mb.lathe(floatArrayOf(0.4f, 0f, 0.45f, 2f, 0f, 3.2f), 6, smooth = false); mb.pop() }
+                    farGlows += Glow3(x, y + 1.5f, z, r * 0.6f, st.accent)
+                }
+            }
+        }
+    }
+
+    // ================================================================ liquids
+    /** Liquid geometry: per pool run a wavy surface across the band and the glassy outer face of the volume. */
     fun liquids(): MeshBuilder {
         val mb = MeshBuilder()
         for (cy in 0 until rows) {
@@ -833,36 +1233,32 @@ class World3(val level: Level, val diff: Int) {
                 if (!T.isPool(t)) { cx++; continue }
                 var e = cx
                 while (e + 1 < cols && level.tiles[cy * cols + e + 1] == t) e++
-                // only the topmost pool row gets a surface; lower rows are volume
                 val top = !T.isPool(level.tile(cx, cy - 1))
                 val kind = when (t) { T.PLASMA -> 0; T.GOO -> 1; else -> 2 }
                 val col = when (t) { T.PLASMA -> 0x8AF0FF; T.GOO -> 0xD6FF6E; else -> 0xC77DFF }
                 mb.color(col).mat(kind, 0.1f, when (t) { T.PLASMA -> 0.12f; T.GOO -> 0.05f; else -> 0.1f })
                 val x0 = cx.toFloat(); val x1 = e + 1f
                 val ys = -cy.toFloat() - (if (top) Phys.POOL_TOP else 0f)
-                // depth of the whole pool below this row
                 var bottom = cy; while (T.isPool(level.tile(cx, bottom + 1))) bottom++
                 val yBot = -(bottom + 1f)
                 if (top) {
-                    val nxs = ((x1 - x0) * 3).toInt().coerceAtLeast(2); val nzs = 6
+                    val nxs = ((x1 - x0) * 3).toInt().coerceAtLeast(2); val nzs = 20
                     val base = mb.verts
                     for (j in 0..nzs) for (i in 0..nxs) {
-                        val x = x0 + (x1 - x0) * i / nxs; val z = -Z3.ZB + (Z3.ZF + Z3.ZB) * j / nzs
+                        val x = x0 + (x1 - x0) * i / nxs; val z = -H - 0.3f + (2 * H + 0.3f) * j / nzs
                         mb.vert(x, ys, z, 0f, 1f, 0f, x, -z)
                     }
                     for (j in 0 until nzs) for (i in 0 until nxs) {
                         val a = base + j * (nxs + 1) + i
                         mb.quad(a + (nxs + 1), a + (nxs + 1) + 1, a + 1, a)
                     }
-                    // front: from the surface down to the bottom of the pool, uv.y = depth below the surface
-                    val nf = nxs
                     val fb = mb.verts
-                    for (i in 0..nf) {
-                        val x = x0 + (x1 - x0) * i / nf
-                        mb.vert(x, ys, Z3.ZF, 0f, 0f, 1f, x, 0f)
-                        mb.vert(x, yBot, Z3.ZF, 0f, 0f, 1f, x, ys - yBot)
+                    for (i in 0..nxs) {
+                        val x = x0 + (x1 - x0) * i / nxs
+                        mb.vert(x, ys, H, 0f, 0f, 1f, x, 0f)
+                        mb.vert(x, yBot, H, 0f, 0f, 1f, x, ys - yBot)
                     }
-                    for (i in 0 until nf) { val a = fb + i * 2; mb.quad(a + 1, a + 3, a + 2, a) }
+                    for (i in 0 until nxs) { val a = fb + i * 2; mb.quad(a + 1, a + 3, a + 2, a) }
                 }
                 cx = e + 1
             }

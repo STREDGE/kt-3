@@ -20,6 +20,58 @@ object In {
     const val DOWN = 8
     /** Raise a shield (if you have one left). */
     const val SHIELD = 16
+    /** 3D: the stick's exact direction rides in the upper bits — x in bits 8..15, z in 16..23 (signed, ±127). */
+    const val ANALOG = 32
+
+    fun ax(b: Int) = if (b and ANALOG != 0) (b shl 16) shr 24 else 0
+    fun az(b: Int) = if (b and ANALOG != 0) (b shl 8) shr 24 else 0
+
+    /** Nothing pressed and the stick at rest. */
+    fun idle(b: Int) = b and ANALOG.inv() == 0
+
+    /**
+     * Adds a stick direction ([x] along the level, [z] across the band; length ≤ 1) to [base].
+     * LEFT/RIGHT are set from x as well, so everything that only knows the buttons still works.
+     */
+    fun stick(base: Int, x: Float, z: Float): Int {
+        val l = sqrt(x * x + z * z)
+        val k = if (l > 1f) 1f / l else 1f
+        val qx = Math.round(x * k * 127f).coerceIn(-127, 127)
+        val qz = Math.round(z * k * 127f).coerceIn(-127, 127)
+        var b = base and (LEFT or RIGHT or ANALOG or (0xFFFF shl 8)).inv()
+        if (qx == 0 && qz == 0) return b
+        b = b or ANALOG or ((qx and 0xFF) shl 8) or ((qz and 0xFF) shl 16)
+        if (qx > 25) b = b or RIGHT
+        if (qx < -25) b = b or LEFT
+        return b
+    }
+}
+
+/**
+ * The 3D band: in 3D the level is a wide strip of ground, [HALF] each side of its middle line.
+ * Heroes walk anywhere across it; rock, doors, hazards and moving things span all of it, so
+ * every puzzle works exactly as in 2D. Small things — gems, keys, levers, buttons, doors out —
+ * stand at one spot across the band and have to be walked up to.
+ */
+object Band {
+    const val HALF = 4f
+    /** How far across the band a hero's middle may go. */
+    const val WALK = 3.35f
+    /** Across-the-band overlap needed to stand on the partner's head. */
+    const val STACK = 0.62f
+    /** Across-the-band reach for gems, keys, levers and buttons. */
+    const val REACH = 0.85f
+    /** Across-the-band half-width of a door out. */
+    const val EXIT = 0.8f
+
+    private fun hash(a: Int, b: Int): Int {
+        var h = a * 73856093 xor b * 19349663
+        h = h xor (h ushr 13); h *= 0x5bd1e995; h = h xor (h ushr 15)
+        return h
+    }
+    /** Where a gem floats across the band (the same on every device). */
+    fun gemZ(x: Float, y: Float): Float = (((hash(x.toInt(), y.toInt()) ushr 3) and 1023) / 1023f * 2f - 1f) * 2.3f
+    fun keyZ(x: Float, y: Float): Float = (((hash(y.toInt() + 17, x.toInt()) ushr 3) and 1023) / 1023f * 2f - 1f) * 1.2f
 }
 
 object Phys {
@@ -177,6 +229,9 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
     val ppush = BooleanArray(2)
     val pin = IntArray(2)
     val pdrop = IntArray(2) // ticks left while dropping through one-way platforms
+    /** 3D only: heroes also move across the band (z). In 2D this stays off and nothing changes. */
+    var depth = false
+    val pz = FloatArray(2); val pvz = FloatArray(2)
 
     // boxes
     private val nb = level.boxes.size
@@ -201,8 +256,15 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
     val prevPx = FloatArray(2); val prevPy = FloatArray(2)
     val prevBx = FloatArray(level.boxes.size); val prevBy = FloatArray(level.boxes.size)
     val prevPlatT = FloatArray(level.platforms.size)
+    val prevPz = FloatArray(2)
+    val prevDoorOpen = FloatArray(level.doors.size)
+    val prevFallY = FloatArray(level.fallers.size)
+    val prevRkX = FloatArray(level.rockets.size); val prevRkY = FloatArray(level.rockets.size); val prevRkA = FloatArray(level.rockets.size)
+    val prevSentA = FloatArray(level.sentries.size)
     fun capturePrev() {
-        px.copyInto(prevPx); py.copyInto(prevPy); bx.copyInto(prevBx); by.copyInto(prevBy); platT.copyInto(prevPlatT)
+        px.copyInto(prevPx); py.copyInto(prevPy); bx.copyInto(prevBx); by.copyInto(prevBy); platT.copyInto(prevPlatT); pz.copyInto(prevPz)
+        doorOpen.copyInto(prevDoorOpen); fallY.copyInto(prevFallY); rkX.copyInto(prevRkX); rkY.copyInto(prevRkY); rkA.copyInto(prevRkA)
+        sentA.copyInto(prevSentA)
     }
     val mineT = IntArray(level.mines.size) // 0 idle, >0 fuse ticks left, -1 exploded
     /** Checkpoint flags touched so far (bit per flag). */
@@ -255,6 +317,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
             px[p] = level.spawn[p][0] - Phys.PW / 2; py[p] = level.spawn[p][1] - Phys.PH
             pvx[p] = 0f; pvy[p] = 0f; pground[p] = 0; pface[p] = 1; pcoyote[p] = 0; pbuf[p] = 0
             pprevJump[p] = false; pdrop[p] = 0; pkey[p] = -1; ptpLock[p] = -1; pair[p] = 0; ppush[p] = false; pin[p] = 0
+            pz[p] = 0f; pvz[p] = 0f
         }
         level.boxes.forEachIndexed { i, o -> bx[i] = o.x; by[i] = o.y; bvx[i] = 0f; bvy[i] = 0f; bground[i] = 0 }
         level.platforms.forEachIndexed { i, _ -> platT[i] = 0f; platDir[i] = 1 }
@@ -277,7 +340,8 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         for (p in 0..1) {
             o.writeFloat(px[p]); o.writeFloat(py[p]); o.writeFloat(pvx[p]); o.writeFloat(pvy[p])
             o.writeInt(pground[p]); o.writeByte(pface[p]); o.writeByte(pcoyote[p]); o.writeByte(pbuf[p]); o.writeBoolean(pprevJump[p])
-            o.writeByte(pdrop[p]); o.writeByte(pkey[p]); o.writeByte(ptpLock[p]); o.writeShort(pair[p]); o.writeBoolean(ppush[p]); o.writeByte(pin[p])
+            o.writeByte(pdrop[p]); o.writeByte(pkey[p]); o.writeByte(ptpLock[p]); o.writeShort(pair[p]); o.writeBoolean(ppush[p]); o.writeInt(pin[p])
+            o.writeFloat(pz[p]); o.writeFloat(pvz[p])
         }
         for (i in 0 until nb) { o.writeFloat(bx[i]); o.writeFloat(by[i]); o.writeFloat(bvx[i]); o.writeFloat(bvy[i]); o.writeInt(bground[i]) }
         for (i in platT.indices) { o.writeFloat(platT[i]); o.writeByte(platDir[i]) }
@@ -308,7 +372,8 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         for (p in 0..1) {
             px[p] = i.readFloat(); py[p] = i.readFloat(); pvx[p] = i.readFloat(); pvy[p] = i.readFloat()
             pground[p] = i.readInt(); pface[p] = i.readByte().toInt(); pcoyote[p] = i.readByte().toInt(); pbuf[p] = i.readByte().toInt(); pprevJump[p] = i.readBoolean()
-            pdrop[p] = i.readByte().toInt(); pkey[p] = i.readByte().toInt(); ptpLock[p] = i.readByte().toInt(); pair[p] = i.readShort().toInt(); ppush[p] = i.readBoolean(); pin[p] = i.readByte().toInt()
+            pdrop[p] = i.readByte().toInt(); pkey[p] = i.readByte().toInt(); ptpLock[p] = i.readByte().toInt(); pair[p] = i.readShort().toInt(); ppush[p] = i.readBoolean(); pin[p] = i.readInt()
+            pz[p] = i.readFloat(); pvz[p] = i.readFloat()
         }
         for (k in 0 until nb) { bx[k] = i.readFloat(); by[k] = i.readFloat(); bvx[k] = i.readFloat(); bvy[k] = i.readFloat(); bground[k] = i.readInt() }
         for (k in platT.indices) { platT[k] = i.readFloat(); platDir[k] = i.readByte().toInt() }
@@ -394,7 +459,8 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         // other players are one-way platforms (you can stand on a partner's head)
         if (self < 2) {
             val o = 1 - self
-            if (o != self && 3000 + o != excludeRef) add(px[o], py[o], Phys.PW, Phys.PH, 3000 + o, oneWay = true)
+            // in 3D only when you are lined up with them across the band
+            if (o != self && 3000 + o != excludeRef && (!depth || abs(pz[self] - pz[o]) < Band.STACK)) add(px[o], py[o], Phys.PW, Phys.PH, 3000 + o, oneWay = true)
         } else {
             for (p in 0..1) if (3000 + p != excludeRef) add(px[p], py[p], Phys.PW, Phys.PH, 3000 + p, oneWay = true)
         }
@@ -490,7 +556,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         pin[0] = input0; pin[1] = input1
         // back at a checkpoint the world waits — every trap stands still — until someone moves
         if (hold && phase == PLAY) {
-            if (input0 == 0 && input1 == 0) return
+            if (In.idle(input0) && In.idle(input1)) return
             hold = false
             invuln[0] = max(invuln[0], 30); invuln[1] = max(invuln[1], 30)
         }
@@ -502,7 +568,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
                 if (cp != null) {
                     // back to the last checkpoint: the world as it was, both players together and still
                     load(cp); phase = PLAY; phaseT = 0; deadWho = -1; cause = Cause.NONE
-                    for (p in 0..1) { pvx[p] = 0f; pvy[p] = 0f }
+                    for (p in 0..1) { pvx[p] = 0f; pvy[p] = 0f; pvz[p] = 0f }
                     // both stand at the flag, side by side, inside its calm
                     if (lastFlag in level.checkpoints.indices) {
                         val c = level.checkpoints[lastFlag]
@@ -514,6 +580,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
                             if (fits) { px[p] = if (p == 0) lx else rx; py[p] = y0 }
                             else { px[p] = c.x + 0.5f - Phys.PW / 2; py[p] = y0 - (if (p == 1) Phys.PH + 0.02f else 0f) }
                             pground[p] = 0; pdrop[p] = 0; ptpLock[p] = -1; pair[p] = 0
+                            pz[p] = 0f
                         }
                     }
                     hold = true
@@ -603,20 +670,33 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         var nax = (if (bent) cx else bx2) - ax; var nay = (if (bent) cy else by2) - ay
         var nbx = (if (bent) cx else ax) - bx2; var nby = (if (bent) cy else ay) - by2
         val la = sqrt(nax * nax + nay * nay).coerceAtLeast(1e-4f); val lb = sqrt(nbx * nbx + nby * nby).coerceAtLeast(1e-4f)
-        val d = if (bent) la + lb else la
+        val dxy = if (bent) la + lb else la
+        // in 3D the chain also spans the gap across the band: its length is the path along
+        // the level unfolded against that gap; the pull splits the same way (2D: dz = 0, no change)
+        val dz = if (depth) pz[1] - pz[0] else 0f
+        val d = if (dz != 0f) sqrt(dxy * dxy + dz * dz) else dxy
         if (d <= len) { chainTaut = false; return }
         nax /= la; nay /= la; nbx /= lb; nby /= lb
+        // across-the-band part of the pull on player 0 (player 1 gets the opposite)
+        var uz = 0f
+        if (dz != 0f) {
+            val kxy = dxy / d
+            nax *= kxy; nay *= kxy; nbx *= kxy; nby *= kxy
+            uz = dz / d
+        }
         // resistance: a braced player (on the ground, not walking towards the partner) anchors the chain
-        fun weight(p: Int, towardsX: Float): Float {
+        fun weight(p: Int, towardsX: Float, towardsZ: Float): Float {
             if (pground[p] == 0) return 1f
-            val dir = (if (pin[p] and In.RIGHT != 0) 1f else 0f) - (if (pin[p] and In.LEFT != 0) 1f else 0f)
+            val analog = depth && pin[p] and In.ANALOG != 0
+            val mx = if (analog) In.ax(pin[p]) / 127f else (if (pin[p] and In.RIGHT != 0) 1f else 0f) - (if (pin[p] and In.LEFT != 0) 1f else 0f)
+            val mz = if (analog) In.az(pin[p]) / 127f else 0f
             return when {
-                dir * towardsX > 0.2f -> 1f     // walking towards the partner: gives way
-                dir != 0f -> 0.3f               // walking away: drags the partner along
-                else -> 0.14f                   // standing braced
+                mx * towardsX + mz * towardsZ > 0.2f -> 1f     // walking towards the partner: gives way
+                mx != 0f || mz != 0f -> 0.3f                   // walking away: drags the partner along
+                else -> 0.14f                                  // standing braced
             }
         }
-        val wa = weight(0, nax); val wb = weight(1, nbx)
+        val wa = weight(0, nax, uz); val wb = weight(1, nbx, -uz)
         val excess = d - len
         val ka = wa / (wa + wb); val kb = wb / (wa + wb)
         for (p in 0..1) {
@@ -625,13 +705,15 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
             val sy = sweepY(px[p], py[p], Phys.PW, Phys.PH, my, p, p); py[p] += sy
             val sx = sweepX(px[p], py[p], Phys.PW, Phys.PH, mx, p, p); px[p] += sx
             if (sy < -0.001f) pground[p] = 0
+            if (uz != 0f) pz[p] = (pz[p] + (if (p == 0) uz else -uz) * excess * k).coerceIn(-Band.WALK, Band.WALK)
         }
         // the chain does not stretch: cancel the speed with which each moves away along the chain
-        val va = -(pvx[0] * nax + pvy[0] * nay); val vb = -(pvx[1] * nbx + pvy[1] * nby)
+        val va = -(pvx[0] * nax + pvy[0] * nay + pvz[0] * uz); val vb = -(pvx[1] * nbx + pvy[1] * nby - pvz[1] * uz)
         val rel = va + vb
         if (rel > 0f) {
             pvx[0] += nax * rel * ka; pvy[0] += nay * rel * ka
             pvx[1] += nbx * rel * kb; pvy[1] += nby * rel * kb
+            if (uz != 0f) { pvz[0] += uz * rel * ka; pvz[1] -= uz * rel * kb }
             if (!chainTaut && rel > 3f) emit(Ev.CHAIN, if (bent) cx else (ax + bx2) / 2, if (bent) cy else (ay + by2) / 2)
         }
         chainTaut = true
@@ -898,10 +980,14 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
 
         // horizontal
         if (invuln[p] > 0) invuln[p]--
-        val target = dir * Phys.RUN * (if (perks.run[p]) 1.12f else 1f)
+        // 3D: the stick gives an exact direction — part along the level, part across the band
+        val analog = depth && inp and In.ANALOG != 0
+        val runK = Phys.RUN * (if (perks.run[p]) 1.12f else 1f)
+        val target = if (analog) In.ax(inp) / 127f * runK else dir * runK
         val onIce = grounded && groundTile(pground[p]) == T.ICE
         val acc = (if (onIce) Phys.ACC_GROUND * 0.09f else if (grounded) Phys.ACC_GROUND else Phys.ACC_AIR) * Phys.DT
         pvx[p] = if (pvx[p] < target) min(target, pvx[p] + acc) else max(target, pvx[p] - acc)
+        if (depth) moveAcross(p, if (analog) In.az(inp) / 127f else 0f, runK, acc)
 
         // jump
         if (grounded) pcoyote[p] = Diff.coyote(diff) else if (pcoyote[p] > 0) pcoyote[p]--
@@ -991,6 +1077,25 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         }
     }
 
+    /** 3D: steps a hero across the band, carrying a partner who stands on their head. */
+    private fun moveAcross(p: Int, mz: Float, runK: Float, acc: Float) {
+        val o = 1 - p
+        val tz = mz * runK
+        pvz[p] = if (pvz[p] < tz) min(tz, pvz[p] + acc) else max(tz, pvz[p] - acc)
+        // dropping onto the partner's head: a gentle pull to line up (unless steering away)
+        if (pground[p] == 0 && pvy[p] > 0f && abs(mz) < 0.35f && playerAlive(o)) {
+            val gap = pz[o] - pz[p]
+            val above = py[p] + Phys.PH <= py[o] + 0.25f && py[o] - (py[p] + Phys.PH) < 2.2f
+            if (above && abs(px[p] - px[o]) < Phys.PW * 0.9f && abs(gap) < 1.25f) pz[p] += gap.coerceIn(-0.045f, 0.045f)
+        }
+        var nz = pz[p] + pvz[p] * Phys.DT
+        if (nz > Band.WALK) { nz = Band.WALK; if (pvz[p] > 0f) pvz[p] = 0f }
+        if (nz < -Band.WALK) { nz = -Band.WALK; if (pvz[p] < 0f) pvz[p] = 0f }
+        val dz = nz - pz[p]
+        pz[p] = nz
+        if (dz != 0f && pground[o] == 3000 + p) pz[o] = (pz[o] + dz).coerceIn(-Band.WALK, Band.WALK)
+    }
+
     private fun onLand(id: Int, ref: Int) {
         val t = groundTile(ref)
         if (t == T.SPRING) {
@@ -1016,6 +1121,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
             if (dir < 0 && abs(px[p] - (x + w)) < 0.06f) n++
             // a player pushing the partner who pushes the box also counts
             val o = 1 - p
+            if (depth && abs(pz[p] - pz[o]) >= Band.STACK) continue
             if (dir > 0 && abs(px[p] + Phys.PW - px[o]) < 0.06f && abs(px[o] + Phys.PW - x) < 0.06f && abs(py[p] - py[o]) < 0.2f) n++
             if (dir < 0 && abs(px[p] - (px[o] + Phys.PW)) < 0.06f && abs(px[o] - (x + w)) < 0.06f && abs(py[p] - py[o]) < 0.2f) n++
         }
@@ -1068,15 +1174,17 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         for (p in 0..1) {
             if (!playerAlive(p)) continue
             val x = px[p]; val y = py[p]
+            // 3D: small things stand at one spot across the band (levers, buttons and keys in the middle)
+            val mid = !depth || abs(pz[p]) < Band.REACH
             // levers: flip in the direction you walk through them
             level.levers.forEachIndexed { i, o ->
-                if (overlap(x, y, Phys.PW, Phys.PH, o.x + 0.3f, o.y + 0.4f, 0.4f, 0.6f)) {
+                if (mid && overlap(x, y, Phys.PW, Phys.PH, o.x + 0.3f, o.y + 0.4f, 0.4f, 0.6f)) {
                     if (pvx[p] > 1f && !leverOn[i]) { leverOn[i] = true; emit(Ev.LEVER, o.x + 0.5f, o.y + 0.7f, p) }
                     if (pvx[p] < -1f && leverOn[i]) { leverOn[i] = false; emit(Ev.LEVER, o.x + 0.5f, o.y + 0.7f, p) }
                 }
             }
             level.buttons.forEachIndexed { i, o ->
-                if (overlap(x, y, Phys.PW, Phys.PH, o.x + 0.15f, o.y + 0.75f, 0.7f, 0.25f)) {
+                if (mid && overlap(x, y, Phys.PW, Phys.PH, o.x + 0.15f, o.y + 0.75f, 0.7f, 0.25f)) {
                     if (buttonT[i] <= 0) emit(Ev.BUTTON, o.x + 0.5f, o.y + 0.9f, p)
                     buttonT[i] = (o.time * 60).toInt()
                 }
@@ -1084,13 +1192,15 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
             if (!authority) continue
             // gems
             level.gems.forEachIndexed { i, o ->
-                if (o.element == p && (gems shr i) and 1L == 0L && overlap(x, y, Phys.PW, Phys.PH, o.x + 0.2f, o.y + 0.2f, 0.6f, 0.6f)) {
+                if (o.element == p && (gems shr i) and 1L == 0L && overlap(x, y, Phys.PW, Phys.PH, o.x + 0.2f, o.y + 0.2f, 0.6f, 0.6f) &&
+                    (!depth || abs(pz[p] - Band.gemZ(o.x, o.y)) < Band.REACH)) {
                     gems = gems or (1L shl i); emit(Ev.GEM, o.x + 0.5f, o.y + 0.5f, p)
                 }
             }
             // keys
             level.keys.forEachIndexed { i, o ->
-                if (keyState[i] == -1 && pkey[p] < 0 && overlap(x, y, Phys.PW, Phys.PH, o.x + 0.2f, o.y + 0.2f, 0.6f, 0.6f)) {
+                if (keyState[i] == -1 && pkey[p] < 0 && overlap(x, y, Phys.PW, Phys.PH, o.x + 0.2f, o.y + 0.2f, 0.6f, 0.6f) &&
+                    (!depth || abs(pz[p] - Band.keyZ(o.x, o.y)) < Band.REACH)) {
                     keyState[i] = p; pkey[p] = i; emit(Ev.KEY, o.x + 0.5f, o.y + 0.5f, p)
                 }
             }
@@ -1214,7 +1324,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
                 invuln[p] = 24
                 emit(Ev.SHIELD, px[p] + Phys.PW / 2, py[p] + Phys.PH / 2, p)
                 when {
-                    py[p] > level.rows - 0.5f -> { px[p] = px[1 - p]; py[p] = py[1 - p] - Phys.PH - 0.05f }
+                    py[p] > level.rows - 0.5f -> { px[p] = px[1 - p]; py[p] = py[1 - p] - Phys.PH - 0.05f; pz[p] = pz[1 - p] }
                     c == Cause.POOL || c == Cause.VOID -> { py[p] -= 0.7f; pvy[p] = -12f }
                     else -> { pvy[p] = -9f; pvx[p] = -pvx[p] * 0.6f }
                 }
@@ -1261,7 +1371,8 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         if (phase == PLAY) trapHazards()
         if (phase == PLAY && level.tether > 0f && !level.rope) {
             val dx = (px[0] - px[1]); val dy = (py[0] - py[1])
-            if (dx * dx + dy * dy > level.tether * level.tether) kill(if (pin[0] != 0) 0 else 1, Cause.TETHER)
+            val dz = if (depth) pz[0] - pz[1] else 0f
+            if (dx * dx + dy * dy + dz * dz > level.tether * level.tether) kill(if (pin[0] != 0) 0 else 1, Cause.TETHER)
         }
     }
 
@@ -1546,7 +1657,8 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
     fun inExit(p: Int): Boolean {
         val e = level.exits[p]
         val cx = px[p] + Phys.PW / 2
-        return abs(cx - (e.x + 0.5f)) < 0.42f && py[p] + Phys.PH > e.y + 1f && py[p] + Phys.PH <= e.y + 2.05f && pground[p] != 0
+        return abs(cx - (e.x + 0.5f)) < 0.42f && py[p] + Phys.PH > e.y + 1f && py[p] + Phys.PH <= e.y + 2.05f && pground[p] != 0 &&
+            (!depth || abs(pz[p]) < Band.EXIT)
     }
 
     private fun checkExit() {
@@ -1563,7 +1675,8 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
     fun tetherTension(): Float {
         if (level.tether <= 0f) return 0f
         val dx = (px[0] - px[1]); val dy = (py[0] - py[1])
-        return (sqrt(dx * dx + dy * dy) / chainLen).coerceIn(0f, 1f)
+        val dz = if (depth) pz[0] - pz[1] else 0f
+        return (sqrt(dx * dx + dy * dy + dz * dz) / chainLen).coerceIn(0f, 1f)
     }
 
     fun gemCount(): Int = java.lang.Long.bitCount(gems)

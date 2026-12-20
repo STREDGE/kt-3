@@ -32,7 +32,7 @@ class Session(val mode: Int, val conn: Connection?, var hostRole: Int = ION, var
     val remoteIdx: Int get() = if (localIdx < 0) -1 else 1 - localIdx
 
     // host side
-    private val clientQueue = ArrayDeque<Long>() // (seq shl 8) | bits
+    private val clientQueue = ArrayDeque<Long>() // (seq shl 32) | bits
     private var clientBits = 0
     private var ackSeq = 0
     private var snapCounter = 0
@@ -79,7 +79,7 @@ class Session(val mode: Int, val conn: Connection?, var hostRole: Int = ION, var
 
     fun startLevel(index: Int) {
         levelIndex = index
-        sim = Sim(Levels.all[index], diff, Perks().also { it.copyFrom(perks) }).also { it.authority = mode != CLIENT }
+        sim = Sim(Levels.all[index], diff, Perks().also { it.copyFrom(perks) }).also { it.authority = mode != CLIENT; it.depth = view3d }
         clientQueue.clear(); clientBits = 0; ackSeq = 0; seq = 0; pendingSnap = null; hostBits = 0
         deaths = 0
         if (mode != CLIENT) modeLocked = true
@@ -97,8 +97,8 @@ class Session(val mode: Int, val conn: Connection?, var hostRole: Int = ION, var
         }
     }
 
-    fun sendMark(x: Float, y: Float, who: Int) {
-        send(msg(Proto.MARK) { writeFloat(x); writeFloat(y); writeByte(who) })
+    fun sendMark(x: Float, y: Float, who: Int, z: Float = 0f) {
+        send(msg(Proto.MARK) { writeFloat(x); writeFloat(y); writeByte(who); writeFloat(z) })
     }
 
     /** Handles network messages. Call once per tick before [tick]. */
@@ -126,12 +126,12 @@ class Session(val mode: Int, val conn: Connection?, var hostRole: Int = ION, var
                     if (mode == CLIENT) { view3d = r.readBoolean(); modeLocked = true; startRequested = idx }
                 }
                 Proto.INPUT -> if (mode == HOST) {
-                    val s = r.readInt(); val b = r.readByte().toInt() and 0xFF
-                    clientQueue.addLast((s.toLong() shl 8) or b.toLong())
+                    val s = r.readInt(); val b = r.readInt()
+                    clientQueue.addLast((s.toLong() shl 32) or (b.toLong() and 0xFFFFFFFFL))
                 }
                 Proto.SNAP -> if (mode == CLIENT) {
                     val lvl = r.readInt()
-                    val ack = r.readInt(); val hb = r.readByte().toInt()
+                    val ack = r.readInt(); val hb = r.readInt()
                     val len = r.readInt(); val data = ByteArray(len); r.readFully(data)
                     if (lvl == levelIndex) { pendingSnap = data; pendingAck = ack; pendingHostBits = hb }
                 }
@@ -143,7 +143,7 @@ class Session(val mode: Int, val conn: Connection?, var hostRole: Int = ION, var
                 }
                 Proto.PING -> send(msg(Proto.PONG) { writeLong(r.readLong()) })
                 Proto.PONG -> rttMs = (now - r.readLong()).toInt()
-                Proto.MARK -> marks.add(floatArrayOf(r.readFloat(), r.readFloat(), r.readByte().toFloat()))
+                Proto.MARK -> marks.add(floatArrayOf(r.readFloat(), r.readFloat(), r.readByte().toFloat(), r.readFloat()))
                 Proto.RESTART -> if (mode == HOST) restartLevel()
                 Proto.TO_LOBBY -> toLobby = true
                 Proto.SHOP -> if (mode == CLIENT) shopRequested = r.readInt()
@@ -181,7 +181,7 @@ class Session(val mode: Int, val conn: Connection?, var hostRole: Int = ION, var
                 // consume one client input per tick; catch up if the queue grows
                 while (clientQueue.size > 4) clientQueue.removeFirst()
                 val next = clientQueue.removeFirstOrNull()
-                if (next != null) { clientBits = (next and 0xFF).toInt(); ackSeq = (next shr 8).toInt() }
+                if (next != null) { clientBits = next.toInt(); ackSeq = (next ushr 32).toInt() }
                 val inp = IntArray(2)
                 inp[hostRole] = localBits; inp[1 - hostRole] = clientBits
                 val before = s.phase
@@ -194,13 +194,13 @@ class Session(val mode: Int, val conn: Connection?, var hostRole: Int = ION, var
                 snapCounter++
                 if (snapCounter % 2 == 0 || s.events.isNotEmpty()) {
                     val state = s.save()
-                    send(msg(Proto.SNAP) { writeInt(levelIndex); writeInt(ackSeq); writeByte(localBits); writeInt(state.size); write(state) })
+                    send(msg(Proto.SNAP) { writeInt(levelIndex); writeInt(ackSeq); writeInt(localBits); writeInt(state.size); write(state) })
                 }
             }
             CLIENT -> {
                 seq++
                 history[seq % HIST] = localBits
-                send(msg(Proto.INPUT) { writeInt(seq); writeByte(localBits) })
+                send(msg(Proto.INPUT) { writeInt(seq); writeInt(localBits) })
                 val me = localIdx
                 val snap = pendingSnap
                 if (snap != null) {

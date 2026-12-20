@@ -170,7 +170,7 @@ class Particles {
     fun clear() { life.fill(0f) }
 }
 
-class Ping(val x: Float, val y: Float, val who: Int, var t: Float = 0f)
+class Ping(val x: Float, val y: Float, val who: Int, var t: Float = 0f, val z: Float = 0f)
 
 /** Playable characters: three looks for each element team. */
 object Skins {
@@ -2439,10 +2439,12 @@ class Renderer {
             val a = hintFor(sim, p)
             if (a <= 0f) continue
             val h = hints[p]
-            if (h.kind == 1 || h.kind == 2) strips += floatArrayOf(h.x0, h.x1, h.y, if (h.dangerNow) 1f else 0f, a)
+            if (h.kind == 1 || h.kind == 2) strips += stripPool[p].also { it[0] = h.x0; it[1] = h.x1; it[2] = h.y; it[3] = if (h.dangerNow) 1f else 0f; it[4] = a }
             val wx = ipx(sim, p) + Phys.PW / 2; val wy = -(ipy(sim, p) - 0.9f)
-            if (!cam.project(wx, wy, 0f, pr3)) continue
-            val u = (cam.unitAt(wx, wy, 0f) * g.height).coerceIn(g.height * 0.05f, g.height * 0.09f)
+            // over the hero's head wherever they walk across the band
+            val wz = if (sim.depth) sim.prevPz[p] + (sim.pz[p] - sim.prevPz[p]) * alpha else 0f
+            if (!cam.project(wx, wy, wz, pr3)) continue
+            val u = (cam.unitAt(wx, wy, wz) * g.height).coerceIn(g.height * 0.05f, g.height * 0.09f)
             g.save()
             g.translate(pr3[0] * g.width, pr3[1] * g.height); g.scale(u, u)
             hintBadge(g, sim, p, 0f, 0f, a, time)
@@ -2450,6 +2452,7 @@ class Renderer {
         }
     }
     private val pr3 = FloatArray(2)
+    private val stripPool = Array(2) { FloatArray(5) }
 
     /** Works out player [p]'s hint for this frame and fades it in or out; returns its opacity. */
     private fun hintFor(sim: Sim, p: Int): Float {

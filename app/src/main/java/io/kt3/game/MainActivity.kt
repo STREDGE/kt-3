@@ -216,7 +216,8 @@ class GameView(ctx: Context) : SurfaceView(ctx), SurfaceHolder.Callback {
         syncWorld(true)
         if (egl.failed) { a.fail3d("no EGL / OpenGL ES 3 context"); return }
         if (!egl.makeCurrent()) return
-        egl.interval(if (refreshHz > 100f) 2 else 1)
+        // full refresh rate (90/120/144 Hz) unless the player capped it at 60
+        egl.interval(if (a.cap60 && refreshHz > 100f) 2 else 1)
         egl.size(size3)
         if (size3[0] <= 0 || size3[1] <= 0) return
         val gl = gl3 ?: AndroidGl().also {
@@ -262,6 +263,7 @@ class GameView(ctx: Context) : SurfaceView(ctx), SurfaceHolder.Callback {
                     ?: CanvasGfx(c, c.width.toFloat(), c.height.toFloat()).also { gfx = it }
                 clock += dt
                 val a = app
+                a?.displayHz = refreshHz
                 val pl = platform
                 // with a 3D surface below, this layer starts see-through every frame
                 if (world != null) c.drawColor(0, PorterDuff.Mode.CLEAR)

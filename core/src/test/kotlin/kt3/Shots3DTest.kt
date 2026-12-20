@@ -38,9 +38,10 @@ class Shots3DTest {
         val dir = out()
         val picks = (System.getenv("SHOTS3D") ?: "0,3,6,9,12,15,18,21,24,27,30,33,35,44,50,58").split(',').map { it.trim().toInt() }
         for (i in picks) {
-            val sim = Sim(Levels.all[i])
+            val sim = Sim(Levels.all[i]).apply { depth = true }
             val view = View3D()
-            val time = play(view, sim, 100, 0, 0f, { if (it in 20..32) In.RIGHT else 0 })
+            // walk right and drift towards the open side of the band, like a player looking around
+            val time = play(view, sim, 130, 0, 0f, { if (it in 20..60) In.stick(0, 0.8f, if (it < 44) 0.5f else -0.2f) else 0 })
             val t0 = System.nanoTime()
             r.draw(view, sim, w, h, time, 0f, intArrayOf(0, 0), 0)
             val err = gl.getError()
@@ -60,7 +61,7 @@ class Shots3DTest {
         gl.screen(w, h)
         val r = Render3D(gl)
         val dir = out()
-        val sim = Sim(Levels.all[30])
+        val sim = Sim(Levels.all[30]).apply { depth = true }
         val view = View3D()
         val time = play(view, sim, 120, -1, 0f, { if (it in 10..90) In.RIGHT else 0 }, { if (it in 30..100) In.RIGHT else 0 })
         for (q in 1..3) {
@@ -82,10 +83,10 @@ class Shots3DTest {
         r.quality = 3; r.scale = 1f
         val dir = out()
         for (pair in 0 until Skins.COUNT) {
-            val sim = Sim(Levels.all[0])
+            val sim = Sim(Levels.all[0]).apply { depth = true }
             val view = View3D()
-            var time = play(view, sim, 40, 0, 0f, { 0 }, { if (it < 14) In.LEFT else 0 })
-            view.cam.zoom = 1.6f
+            var time = play(view, sim, 40, 0, 0f, { 0 }, { if (it < 14) In.stick(0, -0.7f, 0.6f) else 0 })
+            view.cam.zoom = 1.3f
             time = play(view, sim, 60, 0, time, { 0 })
             r.draw(view, sim, w, h, time, 0f, intArrayOf(pair, pair), 0)
             assertEquals(0, gl.getError())

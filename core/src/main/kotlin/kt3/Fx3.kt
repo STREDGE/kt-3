@@ -15,6 +15,8 @@ object Gl3Fx {
     const val SMOKE = 5
     const val HALO = 6
     const val DOT = 7
+    /** Even light with soft edges: curtains, fences, strips across the band. */
+    const val SHEET = 8
 }
 
 /**
@@ -104,6 +106,17 @@ class GlowBatch(private val gl: Gl, private val maxQuads: Int = 6000) {
         quads++
     }
 
+    /**
+     * A quad from map-plane point (ax, ay) to (bx, by), stretched across depth from [z0] to [z1]:
+     * fences, curtains and bars that span the band. u runs along the line, v across depth.
+     */
+    fun sheet(ax: Float, ay: Float, bx: Float, by: Float, z0: Float, z1: Float, col: Int, a: Float, shape: Int = Gl3Fx.BLOB, bloom: Float = 0.8f, phase: Float = 0f) {
+        if (quads >= maxQuads || a <= 0.003f) return
+        style(col, a, shape, bloom, phase); vi = 0
+        v(ax, ay, z0, 0f, 0f); v(bx, by, z0, 1f, 0f); v(bx, by, z1, 1f, 1f); v(ax, ay, z1, 0f, 1f)
+        quads++
+    }
+
     /** A beam from (x0,y0,z0) to (x1,y1,z1) of width [w], turned to face the camera. */
     fun beam(x0: Float, y0: Float, z0: Float, x1: Float, y1: Float, z1: Float, w: Float, col: Int, a: Float, shape: Int = Gl3Fx.BEAM, bloom: Float = 1f) {
         if (quads >= maxQuads || a <= 0.003f) return
@@ -179,10 +192,10 @@ class Particles3 {
         }
     }
 
-    fun dust(px: Float, py: Float, count: Int, spread: Float, dir: Float = 0f) {
+    fun dust(px: Float, py: Float, count: Int, spread: Float, dir: Float = 0f, pz: Float = 0f) {
         repeat(count) {
             val side = if (dir != 0f) dir else (if (rnd() < 0.5f) -1f else 1f)
-            add(px + (rnd() - 0.5f) * 0.2f, py - 0.03f, (rnd() - 0.5f) * 0.5f, side * spread * (0.3f + rnd() * 0.7f), -0.25f - rnd() * 0.35f, (rnd() - 0.5f) * spread * 0.6f,
+            add(px + (rnd() - 0.5f) * 0.2f, py - 0.03f, pz + (rnd() - 0.5f) * 0.5f, side * spread * (0.3f + rnd() * 0.7f), -0.25f - rnd() * 0.35f, (rnd() - 0.5f) * spread * 0.6f,
                 0.5f + rnd() * 0.45f, 0.06f + rnd() * 0.05f, 0x968C82, -0.2f, 1, 0.3f)
         }
     }
