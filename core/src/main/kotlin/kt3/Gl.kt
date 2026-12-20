@@ -31,6 +31,7 @@ interface Gl {
     fun uniform2f(loc: Int, x: Float, y: Float)
     fun uniform3f(loc: Int, x: Float, y: Float, z: Float)
     fun uniform4f(loc: Int, x: Float, y: Float, z: Float, w: Float)
+    fun uniform1fv(loc: Int, count: Int, v: FloatArray)
     fun uniform4fv(loc: Int, count: Int, v: FloatArray)
     fun uniformMatrix4fv(loc: Int, v: FloatArray)
     fun uniformMatrix3fv(loc: Int, v: FloatArray)
@@ -80,6 +81,19 @@ interface Gl {
     fun colorMask(r: Boolean, g: Boolean, b: Boolean, a: Boolean)
     fun polygonOffset(factor: Float, units: Float)
     fun readPixels(x: Int, y: Int, w: Int, h: Int, format: Int, type: Int, out: ByteBuffer)
+    /** glGetIntegerv for one value. */
+    fun getInteger(pname: Int): Int
+    fun renderbufferStorageMultisample(target: Int, samples: Int, format: Int, w: Int, h: Int)
+    fun blitFramebuffer(sx0: Int, sy0: Int, sx1: Int, sy1: Int, dx0: Int, dy0: Int, dx1: Int, dy1: Int, mask: Int, filter: Int)
+
+    /**
+     * EXT_multisampled_render_to_texture: a tiled GPU (Adreno, Mali) keeps the samples in its tile
+     * memory and writes only the resolved pixels, so MSAA costs almost nothing. False when the
+     * calls are not there; the renderer then resolves with [blitFramebuffer].
+     */
+    fun hasMsaaToTexture(): Boolean = false
+    fun framebufferTexture2DMultisample(target: Int, attachment: Int, texTarget: Int, tex: Int, level: Int, samples: Int) {}
+    fun renderbufferStorageMultisampleExt(target: Int, samples: Int, format: Int, w: Int, h: Int) {}
 }
 
 /** OpenGL ES 3.0 enums (the standard values). */
@@ -150,6 +164,9 @@ object GL {
     const val RENDERER = 0x1F01
     const val VERSION = 0x1F02
     const val EXTENSIONS = 0x1F03
+    const val MAX_SAMPLES = 0x8D57
+    const val TEXTURE_MAX_ANISOTROPY = 0x84FE
+    const val MAX_TEXTURE_MAX_ANISOTROPY = 0x84FF
 }
 
 /** Native-order direct buffers, grown on demand and reused (no garbage per frame). */

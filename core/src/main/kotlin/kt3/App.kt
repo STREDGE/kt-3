@@ -2067,7 +2067,7 @@ class App(val platform: Platform) {
         return try {
             val r = r3 ?: Render3D(gl).also { r3 = it }
             r.quality = quality3d
-            r.targetHz = if (cap60 && displayHz > 100f) displayHz / 2f else displayHz
+            r.targetHz = if ((cap60 || r.halfRate) && displayHz > 100f) displayHz / 2f else displayHz
             r.ghostGems = renderer.ghostGems
             r.hintStrips = hintStrips
             r.draw(view3, sim, w, h, time, if (paused && s.mode == Session.LOCAL) 0f else dt, s.skins, s.localIdx)
@@ -2110,7 +2110,10 @@ class App(val platform: Platform) {
     }
 
     /** Stats of the 3D renderer for the FPS overlay ("" when 3D is off). */
-    fun status3d(): String { val r = r3 ?: return ""; return "3D ${Quality3.NAMES[quality3d]} · ${(r.scale * 100).toInt()}% · ${r.drawCalls} dc" }
+    fun status3d(): String { val r = r3 ?: return ""; return "3D ${Quality3.NAMES[quality3d]} · ${(r.scale * 100).toInt()}%" + (if (r.samples > 0) " · MSAA ${r.samples}x" else "") + (if (r.halfRate) " · ½ частоты" else "") + " · ${r.drawCalls} dc" }
+
+    /** The 3D renderer asks for every other refresh (it cannot hold 120/144 Hz crisply on this phone). */
+    val halfRate3d: Boolean get() = r3?.halfRate == true
 
     /** The GL context is gone: its objects died with it, so just forget them (no GL calls). */
     fun drop3d() { r3 = null }

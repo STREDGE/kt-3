@@ -36,6 +36,7 @@ class LwjglGl : Gl {
     override fun uniform2f(loc: Int, x: Float, y: Float) = GLES30.glUniform2f(loc, x, y)
     override fun uniform3f(loc: Int, x: Float, y: Float, z: Float) = GLES30.glUniform3f(loc, x, y, z)
     override fun uniform4f(loc: Int, x: Float, y: Float, z: Float, w: Float) = GLES30.glUniform4f(loc, x, y, z, w)
+    override fun uniform1fv(loc: Int, count: Int, v: FloatArray) { fb.clear(); fb.put(v, 0, count); fb.flip(); GLES30.glUniform1fv(loc, fb) }
     override fun uniform4fv(loc: Int, count: Int, v: FloatArray) { fb.clear(); fb.put(v, 0, count * 4); fb.flip(); GLES30.glUniform4fv(loc, fb) }
     override fun uniformMatrix4fv(loc: Int, v: FloatArray) { fb.clear(); fb.put(v, 0, 16); fb.flip(); GLES30.glUniformMatrix4fv(loc, false, fb) }
     override fun uniformMatrix3fv(loc: Int, v: FloatArray) { fb.clear(); fb.put(v, 0, 9); fb.flip(); GLES30.glUniformMatrix3fv(loc, false, fb) }
@@ -90,6 +91,18 @@ class LwjglGl : Gl {
     override fun colorMask(r: Boolean, g: Boolean, b: Boolean, a: Boolean) = GLES30.glColorMask(r, g, b, a)
     override fun polygonOffset(factor: Float, units: Float) = GLES30.glPolygonOffset(factor, units)
     override fun readPixels(x: Int, y: Int, w: Int, h: Int, format: Int, type: Int, out: ByteBuffer) = GLES30.glReadPixels(x, y, w, h, format, type, out)
+    override fun getInteger(pname: Int): Int = GLES30.glGetInteger(pname)
+    override fun renderbufferStorageMultisample(target: Int, samples: Int, format: Int, w: Int, h: Int) =
+        GLES30.glRenderbufferStorageMultisample(target, samples, format, w, h)
+    override fun blitFramebuffer(sx0: Int, sy0: Int, sx1: Int, sy1: Int, dx0: Int, dy0: Int, dx1: Int, dy1: Int, mask: Int, filter: Int) =
+        GLES30.glBlitFramebuffer(sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1, mask, filter)
+    /** KT3_MSAA=blit forces the resolve-by-blit path even where the driver has the extension. */
+    private val msaaToTexture by lazy { System.getenv("KT3_MSAA") != "blit" && GLES.getCapabilities().GL_EXT_multisampled_render_to_texture }
+    override fun hasMsaaToTexture() = msaaToTexture
+    override fun framebufferTexture2DMultisample(target: Int, attachment: Int, texTarget: Int, tex: Int, level: Int, samples: Int) =
+        org.lwjgl.opengles.EXTMultisampledRenderToTexture.glFramebufferTexture2DMultisampleEXT(target, attachment, texTarget, tex, level, samples)
+    override fun renderbufferStorageMultisampleExt(target: Int, samples: Int, format: Int, w: Int, h: Int) =
+        org.lwjgl.opengles.EXTMultisampledRenderToTexture.glRenderbufferStorageMultisampleEXT(target, samples, format, w, h)
 
     /** Headless: "the screen" is an offscreen framebuffer of this size. */
     var defaultFbo = 0

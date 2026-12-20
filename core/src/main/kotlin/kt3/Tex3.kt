@@ -7,19 +7,24 @@ import kotlin.math.min
 import kotlin.math.sqrt
 
 /**
- * Procedural material textures for the 3D mode, generated once on the CPU (tileable).
- * Two arrays share the layers listed in [Lay]:
+ * Procedural material textures for the 3D mode, generated once on the CPU (tileable), one
+ * layer per core in parallel. Two arrays share the layers listed in [Lay]:
  *  - albedo: grey-scale detail (the vertex colour tints it) in rgb, height in a;
  *  - surface: normal x/y in rg, roughness in b, cavity (ambient occlusion) in a.
+ * [Lay.DETAIL] is fine grit laid over every surface close to the camera, at four times the
+ * density, so floors and walls stay sharp even right under the hero's feet.
  */
 object MatTex {
-    const val SIZE = 256
+    const val SIZE = 512
 
     class Layers(val size: Int, val albedo: ByteArray, val surface: ByteArray)
 
     @Volatile private var cached: Layers? = null
 
     fun get(): Layers = cached ?: synchronized(this) { cached ?: build(SIZE).also { cached = it } }
+
+    /** Fine grain added to each layer (height; half as much to the shade), indexed by [Lay]. */
+    private val MICRO = floatArrayOf(0.09f, 0.08f, 0.012f, 0.035f, 0.02f, 0.01f, 0.03f, 0.07f, 0.1f, 0.025f, 0.02f, 0.06f, 0.08f, 0f, 0f)
 
     // ---------------------------------------------------------------- tileable noise
     private fun h2(x: Int, y: Int, s: Int): Float {
@@ -62,9 +67,28 @@ object MatTex {
     private fun build(n: Int): Layers {
         val alb = ByteArray(n * n * 4 * Lay.COUNT)
         val sur = ByteArray(n * n * 4 * Lay.COUNT)
+        // the layers are independent: hand them out to every core
+        val next = java.util.concurrent.atomic.AtomicInteger(0)
+        val err = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+        val work = Runnable {
+            try {
+                while (err.get() == null) { val l = next.getAndIncrement(); if (l >= Lay.COUNT) break; layer(l, n, alb, sur) }
+            } catch (t: Throwable) { err.compareAndSet(null, t) }
+        }
+        val helpers = (1 until min(Lay.COUNT, max(1, Runtime.getRuntime().availableProcessors()))).map {
+            Thread(work, "kt3-tex-$it").apply { isDaemon = true; start() }
+        }
+        work.run()
+        for (t in helpers) t.join()
+        err.get()?.let { throw it }
+        return Layers(n, alb, sur)
+    }
+
+    private fun layer(layer: Int, n: Int, alb: ByteArray, sur: ByteArray) {
         val hgt = FloatArray(n * n); val lum = FloatArray(n * n); val rgh = FloatArray(n * n); val cav = FloatArray(n * n)
         val vo = FloatArray(3)
-        for (layer in 0 until Lay.COUNT) {
+        val micro = MICRO[layer]
+        run {
             var bump = 1f
             for (y in 0 until n) for (x in 0 until n) {
                 val u = x / n.toFloat(); val v = y / n.toFloat()
@@ -226,10 +250,38 @@ object MatTex {
                         c = 0.42f + 0.58f * edge
                         bump = 2.4f
                     }
+                    Lay.DETAIL -> {
+                        // grit for close-ups: fine relief at several scales, little pits, faint scratches
+                        val a = fbm(u, v, 8, 4, 171)
+                        val b = fbm(u, v, 48, 2, 173)
+                        voronoi(u, v, 22, 175, vo)
+                        val pit = 1f - ss(0f, 0.22f, vo[0])
+                        val scr = ss(0.9f, 1f, 1f - abs(vn(u * 6f + v * 2f, v * 1.5f, 6, 177) * 2f - 1f)) * ss(0.55f, 0.8f, fbm(u, v, 3, 2, 179))
+                        h = 0.5f + (a - 0.5f) * 0.55f + (b - 0.5f) * 0.4f - pit * 0.22f * (0.4f + vo[2]) - scr * 0.12f
+                        l = 0.5f + (a - 0.5f) * 0.28f + (b - 0.5f) * 0.22f - pit * 0.1f - scr * 0.06f
+                        r = 0.85f + b * 0.1f
+                        c = 1f - pit * 0.35f
+                        bump = 1.3f
+                    }
+                    Lay.WAVES -> {
+                        // a liquid's skin: a soft swell, sharper crests, fine capillary ripples (steep
+                        // normals: the shader scales them down per liquid); thin winding veins in the
+                        // shade, a net of cells in the cavity (scum, bubbles)
+                        val big = fbm(u, v, 3, 4, 181, 0.55f)
+                        val ridge = 1f - abs(fbm(u, v, 6, 3, 183) * 2f - 1f)
+                        val cap = fbm(u, v, 24, 2, 185)
+                        h = big * 0.5f + ridge * ridge * 0.32f + cap * 0.1f
+                        val wu = u + (fbm(u, v, 4, 3, 187) - 0.5f) * 0.4f; val wv = v + (fbm(u, v, 4, 3, 189) - 0.5f) * 0.4f
+                        l = 1f - ss(0f, 0.045f, abs(fbm(wu, wv, 5, 3, 191) - 0.5f))
+                        voronoi(u, v, 9, 193, vo)
+                        r = 0.1f
+                        c = ss(0f, 0.16f, vo[1] - vo[0])
+                        bump = 7f
+                    }
                     else -> { // BRICK
-                        val bv = v * 8f
+                        val bv = v * 12f
                         val row = floor(bv).toInt()
-                        val bu = u * 4f + if (row % 2 == 0) 0f else 0.5f
+                        val bu = u * 6f + if (row % 2 == 0) 0f else 0.5f
                         val fu = bu - floor(bu); val fv = bv - row
                         val e = min(min(fu, 1f - fu) * 0.5f, min(fv, 1f - fv))
                         val mortar = ss(0.03f, 0.07f, e)
@@ -241,6 +293,10 @@ object MatTex {
                         c = 0.55f + 0.45f * mortar
                         bump = 1.6f
                     }
+                }
+                if (micro > 0f) {
+                    val m = fbm(u, v, 96, 2, 900 + layer) - 0.5f
+                    h += m * micro; l += m * micro * 0.5f
                 }
                 hgt[i] = h; lum[i] = l.coerceIn(0f, 1f); rgh[i] = r.coerceIn(0.02f, 1f); cav[i] = c.coerceIn(0f, 1f)
             }
@@ -262,6 +318,5 @@ object MatTex {
                 sur[k + 3] = (cav[i] * 255f).toInt().coerceIn(0, 255).toByte()
             }
         }
-        return Layers(n, alb, sur)
     }
 }

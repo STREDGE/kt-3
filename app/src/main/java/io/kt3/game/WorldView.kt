@@ -22,7 +22,7 @@ import kotlin.math.max
  * scales it up for free, while the interface on top stays at full sharpness.
  */
 class WorldView(ctx: Context) : SurfaceView(ctx), SurfaceHolder.Callback {
-    companion object { const val MAX_SIDE = 1920 }
+    companion object { const val MAX_SIDE = 2560 }
 
     /** Guards [surface], [gen] and [seen] between the UI thread and the render thread. */
     val lock = Object()

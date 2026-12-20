@@ -9,8 +9,10 @@ class TexDumpTest {
     @Test
     fun dump() {
         if (System.getenv("TEXDUMP") == null) return
+        val t0 = System.nanoTime()
         val l = MatTex.get(); val n = l.size
-        val img = BufferedImage(n * 6, n * 4, BufferedImage.TYPE_INT_RGB)
+        println("textures: ${Lay.COUNT} layers of ${n}px in ${(System.nanoTime() - t0) / 1000000} ms")
+        val img = BufferedImage(n * 6, n * 2 * ((Lay.COUNT + 5) / 6), BufferedImage.TYPE_INT_RGB)
         for (layer in 0 until Lay.COUNT) {
             val ox = (layer % 6) * n; val oy = (layer / 6) * n * 2
             for (y in 0 until n) for (x in 0 until n) {

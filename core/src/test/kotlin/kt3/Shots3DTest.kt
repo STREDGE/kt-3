@@ -48,7 +48,7 @@ class Shots3DTest {
             val img = gl.grab()
             val ms = (System.nanoTime() - t0) / 1e6
             ImageIO.write(img, "png", File(dir, "l%02d.png".format(i)))
-            println("3D level $i ${Levels.all[i].name}: ${r.drawCalls} draws, ${r.triangles} tris, %.0f ms (llvmpipe)".format(ms))
+            println("3D level $i ${Levels.all[i].name}: ${r.drawCalls} draws, ${r.triangles} tris, MSAA ${r.samples}x, aniso ${r.anisotropy}, %.0f ms (llvmpipe)".format(ms))
             assertEquals(0, err, "GL error 0x${Integer.toHexString(err)} on level $i")
         }
         r.free()

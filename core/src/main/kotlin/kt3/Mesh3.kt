@@ -45,7 +45,11 @@ object Lay {
     const val BRICK = 11
     /** Bedded rock broken into blocks: the cut face of the cliff. */
     const val CLIFF = 12
-    const val COUNT = 13
+    /** Fine grit the shader lays over everything close to the camera (not a material of its own). */
+    const val DETAIL = 13
+    /** A liquid's skin (pools only): swell, crests and ripples in the normal, winding veins in the shade, cells in the cavity. */
+    const val WAVES = 14
+    const val COUNT = 15
 }
 
 /** A mesh on the GPU: interleaved vertices + 32-bit indices in a vertex array object. */

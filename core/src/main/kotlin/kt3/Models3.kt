@@ -364,16 +364,16 @@ class Models3(gl: Gl) {
             }
             lock = done(gl)
         }
-        // ---- the turning emitters of a sweeping laser: three heads on the axle
+        // ---- the turning emitter of a sweeping laser: a blade across the band with one lens slit
+        //      along its whole length (the beam is a wall of light from edge to edge)
         run {
-            for (z in Z3.ROW3) {
-                b.push().translate(0f, 0f, z)
-                b.color(0x5A606A).mat(Lay.METAL, 0.3f, 0f, 1f)
-                b.push().rotZ(-PIf / 2); b.cylinder(0.12f, 0.08f, 0f, 0.42f, 10); b.pop()
-                b.color(0xFF3B5C).mat(Lay.SMOOTH, 0.2f, 1f, 0f, Mode.UNLIT)
-                b.push().translate(0.43f, 0f, 0f).rotZ(-PIf / 2); b.cylinder(0.06f, 0.06f, 0f, 0.02f, 8); b.pop()
-                b.pop()
-            }
+            val zw = Z3.ZW - 0.08f
+            b.color(0x5A606A).mat(Lay.METAL, 0.3f, 0f, 1f)
+            b.bevelBox(0.21f, 0f, 0f, 0.21f, 0.1f, zw, 0.03f)
+            b.color(0x2A2D33).mat(Lay.METAL, 0.35f, 0f, 1f)
+            for (k in -5..5) b.box(0.02f, -0.13f, k * 0.7f - 0.04f, 0.44f, 0.13f, k * 0.7f + 0.04f)
+            b.color(0xFF3B5C).mat(Lay.SMOOTH, 0.2f, 1f, 0f, Mode.UNLIT)
+            b.box(0.42f, -0.04f, -zw + 0.06f, 0.435f, 0.04f, zw - 0.06f)
             emitterHead = done(gl)
         }
         // ---- one link of the chain (long axis x, ring in the XY plane)

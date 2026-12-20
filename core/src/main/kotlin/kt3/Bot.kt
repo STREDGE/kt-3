@@ -36,6 +36,12 @@ class Bot(val level: Level) {
         private const val PH_HOLD = 4
         /** Run at full tilt and leap on passing [Step.jumpAt] (dashes over crumbling rock). */
         private const val PH_RUN = 5
+        /** Walk back to [Step.backX] for a run-up, then [PH_RUN] for the leap. */
+        private const val PH_BACK = 6
+        /** Run-ups tried for a long leap: how far back (tiles), how far short of the edge to leap, how long to hold the button. */
+        private val RUNUP_D = floatArrayOf(1.3f, 2.6f, 3.8f)
+        private val RUNUP_O = floatArrayOf(0.08f, 0.4f)
+        private val RUNUP_H = intArrayOf(30, 14)
         private val DASH_O = floatArrayOf(0.3f, 0.05f, 0.6f, 0.9f, 1.25f)
         private val DASH_HOLD = intArrayOf(30, 14)
 
@@ -48,6 +54,7 @@ class Bot(val level: Level) {
         private const val JOB_EXIT = 6
         private const val JOB_GEM = 7
         private const val JOB_SPOT = 8
+        private const val JOB_RIDE = 9
 
         private const val MAXP = 1024
         private const val INF = Int.MAX_VALUE / 2
@@ -85,6 +92,8 @@ class Bot(val level: Level) {
     private val wp = IntArray(2); private var wpN = 0; private var wpI = 0
     private var holdX = Float.NaN
     private var holdZ = Float.NaN
+    /** Staying on this moving platform (riding it), -1: none. */
+    private var rideI = -1
     private var jobZ = Float.NaN
     private var resting = false
     private var restX = 0f
@@ -95,6 +104,8 @@ class Bot(val level: Level) {
 
     // the path
     private val path = IntArray(MAXP); private val pKind = IntArray(MAXP); private val pUp = IntArray(MAXP); private val pAim = IntArray(MAXP)
+    /** The path cell stood on a moving platform when planned. */
+    private val pPlat = BooleanArray(MAXP)
     private var pathN = 0; private var pathI = 0; private var planGoal = -2; private var planT = -999; private var planFound = false
     private var pathIndex = IntArray(0)
     private var progressT = 0; private var lastCell = -1; private var wasMoving = false
@@ -116,8 +127,15 @@ class Bot(val level: Level) {
     private var dashEnd = -1; private var dashO = 0.3f; private var dashHold = 30; private var dashK = -1
     private var dashTryT = -999; private var dashFails = 0; private var dashCombo = 0
     private var chainReach = -1
-    /** Ticks the last trial run lived through. */
+    /** A run-up for a long leap that a trial run landed: started at this tick (-1: none); played out as tried, untouched. */
+    private var runUpT = -1
+    /** The tick [move] last ran. */
+    private var moveT = -9
+    /** Trial leaps for this move from the takeoff spot that failed, and how many of them because of a trap. */
+    private var leapFails = 0; private var leapDeaths = 0
+    /** Ticks the last trial run lived through, and whether it died on something that never moves (spikes, pools, the void). */
     private var lived = 0
+    private var staticDeath = false
     // a decision about moving traps, kept for a few ticks: 0 go on, 1 wait here, 2 step to [evadeX]
     private var evade = 0; private var evadeX = 0f; private var evadeT = -99; private var evadeHold = 0f
     private var dodgeX = 0f; private var dodgeUntil = 0; private var dodgeT = -99
@@ -132,10 +150,13 @@ class Bot(val level: Level) {
         var holdX = 0f
         var zt = 0f
         var jumpAt = 0f; var runDir = 0
+        var backX = 0f
+        /** In the air: fly at full speed till the body is past this x (what stands between takeoff and landing); NaN: nothing. */
+        var clearX = Float.NaN
         fun copyFrom(o: Step) {
             phase = o.phase; kind = o.kind; to = o.to; aim = o.aim; up = o.up; runEnd = o.runEnd; brake = o.brake
             hold = o.hold; holdMax = o.holdMax; steerDelay = o.steerDelay; holdX = o.holdX; zt = o.zt
-            jumpAt = o.jumpAt; runDir = o.runDir
+            jumpAt = o.jumpAt; runDir = o.runDir; backX = o.backX; clearX = o.clearX
         }
     }
 
@@ -143,13 +164,14 @@ class Bot(val level: Level) {
 
     /** Follow the player. */
     fun follow() {
-        mode = FOLLOW; job = JOB_NONE; goal = -1; exitCall = false; wpN = 0; dropPlan()
+        mode = FOLLOW; job = JOB_NONE; goal = -1; exitCall = false; wpN = 0; rideI = -1; dropPlan()
         talk("Иду за тобой")
     }
 
     /** Stay where it stands. */
     fun stay(s: Sim) {
         mode = STAY; job = JOB_NONE; goal = -1; wpN = 0; dropPlan()
+        rideI = level.platforms.indices.firstOrNull { s.pground[hero] == 1000 + it } ?: -1
         holdX = s.px[hero] + Phys.PW / 2; holdZ = s.pz[hero]
         talk("Жду здесь")
     }
@@ -158,13 +180,14 @@ class Bot(val level: Level) {
     fun takeOver(s: Sim, newHero: Int) {
         hero = newHero
         mode = STAY; job = JOB_NONE; goal = -1; wpN = 0; dropPlan()
+        rideI = level.platforms.indices.firstOrNull { s.pground[hero] == 1000 + it } ?: -1
         holdX = s.px[hero] + Phys.PW / 2; holdZ = s.pz[hero]
         say = ""; sayT = 0f
     }
 
     /** A fresh start of the level. */
     fun reset() {
-        mode = FOLLOW; job = JOB_NONE; goal = -1; wpN = 0; exitCall = false; dropPlan(); say = ""; sayT = 0f
+        mode = FOLLOW; job = JOB_NONE; goal = -1; wpN = 0; exitCall = false; rideI = -1; dropPlan(); say = ""; sayT = 0f
         java.util.Arrays.fill(bans, 0)
     }
 
@@ -179,7 +202,7 @@ class Bot(val level: Level) {
         me = 1 - hero
         val l = level
         fun near(o: ObjDef, r: Float): Boolean { val cx = o.x + o.w / 2; val cy = o.y + o.h / 2; return abs(cx - wx) < o.w / 2 + r && abs(cy - wy) < o.h / 2 + r }
-        job = JOB_SPOT; jobIdx = -1; wpN = 0; wpI = 0; jobZ = Float.NaN
+        job = JOB_SPOT; jobIdx = -1; wpN = 0; wpI = 0; jobZ = Float.NaN; rideI = -1
         var cell = -1
         val e = l.exits[hero]
         val levers = l.levers; val buttons = l.buttons; val plates = l.plates
@@ -189,13 +212,17 @@ class Bot(val level: Level) {
         val buttonI = buttons.indices.firstOrNull { near(buttons[it], 0.9f) }
         val plateI = plates.indices.firstOrNull { near(plates[it], 0.8f) }
         val lockCell = if (s.pkey[hero] >= 0) lockNear(s, n, wx, wy) else -1
+        val platI = l.platforms.indices.firstOrNull {
+            val px = s.platX(it); val py = s.platY(it)
+            wx > px - 0.6f && wx < px + l.platforms[it].w + 0.6f && wy > py - 1.8f && wy < py + l.platforms[it].h + 0.3f
+        }
         when {
             abs(e.x + 0.5f - wx) < 1.3f && wy > e.y - 0.8f && wy < e.y + 2.8f -> {
                 job = JOB_EXIT; cell = n.idx(e.x.toInt(), e.y.toInt() + 1); jobZ = 0f; talk("Иду к выходу")
             }
-            keyI != null -> { job = JOB_KEY; jobIdx = keyI; val k = l.keys[keyI]; cell = n.standNear(k.x.toInt(), k.y.toInt()); jobZ = Band.keyZ(k.x, k.y); talk("Беру ключ") }
+            keyI != null -> { job = JOB_KEY; jobIdx = keyI; val k = l.keys[keyI]; cell = n.standNear(k.x.toInt(), k.y.toInt(), true); jobZ = Band.keyZ(k.x, k.y); talk("Беру ключ") }
             lockCell >= 0 -> { job = JOB_LOCK; cell = lockCell; jobZ = 0f; talk("Открою замок") }
-            gemI != null -> { job = JOB_GEM; jobIdx = gemI; val g = l.gems[gemI]; cell = n.standNear(g.x.toInt(), g.y.toInt()); jobZ = Band.gemZ(g.x, g.y); talk("Беру кристалл") }
+            gemI != null -> { job = JOB_GEM; jobIdx = gemI; val g = l.gems[gemI]; cell = n.standNear(g.x.toInt(), g.y.toInt(), true); jobZ = Band.gemZ(g.x, g.y); talk("Беру кристалл") }
             leverI != null -> {
                 job = JOB_LEVER; jobIdx = leverI
                 val o = levers[leverI]; val cx = o.x.toInt(); val cy = o.y.toInt()
@@ -209,10 +236,15 @@ class Bot(val level: Level) {
             }
             buttonI != null -> { job = JOB_BUTTON; jobIdx = buttonI; val o = buttons[buttonI]; cell = n.standNear(o.x.toInt(), o.y.toInt()); jobZ = 0f; talk("Держу кнопку") }
             plateI != null -> { job = JOB_PLATE; jobIdx = plateI; val o = plates[plateI]; cell = n.standNear((o.x + o.w / 2).toInt(), o.y.toInt()); talk("Встану на плиту") }
+            // a moving platform: hop on and ride it, wherever it has got to by then
+            platI != null -> { job = JOB_RIDE; jobIdx = platI; cell = platCell(s, n, platI); jobZ = 0f; talk("Запрыгну на платформу") }
             else -> {
-                cell = n.standNear(floor(wx).toInt(), floor(wy).toInt())
+                val tx = floor(wx).toInt(); val ty = floor(wy).toInt()
+                // a teleport pad: nobody stays on one — go through it to where it leads
+                val pad = intArrayOf(n.idx(tx, ty), n.idx(tx, ty + 1)).firstOrNull { it >= 0 && n.tele[it] >= 0 && !n.blocked[it] }
+                cell = if (pad != null) n.tele[pad] else n.standNear(tx, ty)
                 jobZ = if (s.depth) wz.coerceIn(-Band.WALK + 0.2f, Band.WALK - 0.2f) else 0f
-                talk(if (cell >= 0) "Иду!" else "Туда не встать")
+                talk(when { cell < 0 -> "Туда не встать"; pad != null -> "Иду в портал"; else -> "Иду!" })
             }
         }
         if (cell < 0) { if (job != JOB_SPOT) talk("Туда не дойти"); job = JOB_NONE; wpN = 0; return -1 }
@@ -280,7 +312,15 @@ class Bot(val level: Level) {
             return still(s, n, c, x)
         }
         if (!wasMoving) { wasMoving = true; progressT = t }
-        if (!grounded) return air(s, n)
+        // a run-up that a trial run landed: carry it out exactly as tried
+        if (!grounded) {
+            if (runUpT >= 0 && (st.phase == PH_BACK || st.phase == PH_RUN) && t - runUpT < 200) { progressT = t; return policy(s, st) }
+            runUpT = -1; return air(s, n)
+        }
+        if (runUpT >= 0) {
+            if ((st.phase == PH_BACK || st.phase == PH_RUN) && t - runUpT < 200) { progressT = t; return policy(s, st) }
+            runUpT = -1
+        }
 
         // landed: where are we on the path?
         if (st.phase == PH_AIR || st.phase == PH_DROP) st.phase = PH_WALK
@@ -296,8 +336,10 @@ class Bot(val level: Level) {
             val x = if (mode == STAY && !holdX.isNaN()) holdX else n.cx(c) + 0.5f
             return still(s, n, c, x)
         }
-        // stuck on one move for too long: ban it for a while and look for another way
-        if (t - progressT > 170) {
+        // stuck on one move for too long: ban it for a while and look for another way (waiting at
+        // the edge of a jump for a gap in the traps is not being stuck: [jump] keeps its own count;
+        // waiting for a trap to pass on the way gets longer)
+        if (!(st.kind == E_JUMP && tryT > 0) && t - progressT > (if (evade != 0) 360 else 170)) {
             ban(path[pathI], path[pathI + 1], 420)
             progressT = t; planT = -999
             if (t - stuckSaid > 360) { stuckSaid = t; talk("Застрял — ищу другой путь") }
@@ -305,7 +347,7 @@ class Bot(val level: Level) {
         return move(s, n, c)
     }
 
-    private fun nearTakeoff() = st.kind == E_JUMP && tryT > 0
+    private fun nearTakeoff() = st.kind == E_JUMP && tryT > 0 && pathI < pathN - 1
 
     /** Standing still at [x0] — out of the way of anything that sweeps through. */
     private fun still(s: Sim, n: BotNav, c: Int, x0: Float): Int {
@@ -362,6 +404,8 @@ class Bot(val level: Level) {
     // ------------------------------------------------------------------ goals
 
     private fun goalCell(s: Sim, n: BotNav, c: Int): Int {
+        // (the platform we are to hop on moves: aim for the part of it nearest to us now)
+        if (mode == GOTO && job == JOB_RIDE) { val pc = platCell(s, n, jobIdx); if (pc >= 0) goal = pc }
         when (mode) {
             GOTO -> return if (wpN > 0) wp[wpI] else goal
             STAY -> return -1
@@ -388,7 +432,16 @@ class Bot(val level: Level) {
     /** Reached the end of the path: on to the next waypoint, or settle there (or say we cannot get closer). */
     private fun arrived(s: Sim, n: BotNav, c: Int, g: Int) {
         if (c != g) {
-            if (!planFound && planGoal == g && mode != FOLLOW && t - stuckSaid > 300) { stuckSaid = t; talk("Не могу туда дойти") }
+            if (!planFound && planGoal == g && mode != FOLLOW && t - stuckSaid > 300) {
+                stuckSaid = t
+                // the bond to the player is what holds us back: say so, they can come closer
+                talk(when {
+                    job == JOB_RIDE && platInReach(s, jobIdx) -> "Жду платформу"
+                    job != JOB_RIDE && !beyondLeash(s, n, g) -> "Не могу туда дойти"
+                    level.rope -> "Цепь не пускает — подойди ближе"
+                    else -> "Связь не дотянется — подойди ближе"
+                })
+            }
             if (!planFound && planGoal == g && mode == FOLLOW && t - stuckSaid > 600) { stuckSaid = t; talk("Мне не пройти — помоги") }
             return
         }
@@ -399,7 +452,7 @@ class Bot(val level: Level) {
             wpI++; dropPlan(); return
         }
         when (job) {
-            JOB_KEY, JOB_GEM -> {} // done once picked up (checkJob)
+            JOB_KEY, JOB_GEM, JOB_RIDE -> {} // done once picked up / aboard (checkJob)
             JOB_LEVER -> { mode = STAY; holdX = n.cx(c) + 0.5f; holdZ = 0f; job = JOB_NONE; talk("Готово") }
             else -> { mode = STAY; holdX = n.cx(c) + 0.5f; holdZ = if (jobZ.isNaN()) s.pz[hero] else jobZ }
         }
@@ -413,7 +466,31 @@ class Bot(val level: Level) {
             }
             JOB_GEM -> if (jobIdx >= 0 && (s.gems shr jobIdx) and 1L != 0L) { job = JOB_NONE; mode = FOLLOW; dropPlan() }
             JOB_LOCK -> if (s.pkey[hero] < 0) { job = JOB_NONE; talk("Открыто!"); mode = FOLLOW; dropPlan() }
+            JOB_RIDE -> if (s.pground[hero] == 1000 + jobIdx) {
+                job = JOB_NONE; mode = STAY; rideI = jobIdx; goal = -1; dropPlan()
+                holdX = s.platX(rideI) + level.platforms[rideI].w / 2; holdZ = s.pz[hero]
+                talk("Еду!")
+            }
         }
+        // riding a platform: keep to its middle as it goes; off it (a jump, a fall), stay where we land
+        if (mode == STAY && rideI >= 0 && s.pground[hero] != 0) {
+            if (s.pground[hero] == 1000 + rideI) holdX = s.platX(rideI) + level.platforms[rideI].w / 2
+            else { rideI = -1; holdX = s.px[hero] + Phys.PW / 2 }
+        }
+    }
+
+    /** The cell over moving platform [i] nearest to us (standing on it there), -1 if none is free. */
+    private fun platCell(s: Sim, n: BotNav, i: Int): Int {
+        val hx = s.px[hero] + Phys.PW / 2
+        var best = -1; var bd = Float.MAX_VALUE
+        val r = floor(s.platY(i) - 0.45f).toInt()
+        for (c in floor(s.platX(i) + 0.2f).toInt()..floor(s.platX(i) + level.platforms[i].w - 0.2f).toInt()) {
+            val q = n.idx(c, r)
+            if (q < 0 || n.blocked[q] || n.deadly[q]) continue
+            val d = abs(c + 0.5f - hx)
+            if (d < bd) { bd = d; best = q }
+        }
+        return best
     }
 
     /** Where across the band (3D) to walk. */
@@ -481,7 +558,14 @@ class Bot(val level: Level) {
             return still(s, n, c, if (dir != 0) edgeX(n, n.cx(c), n.cy(c), dir) else n.cx(c) + 0.5f)
         }
         val kind = pKind[k]; val to = path[k]; val aim = pAim[k]
-        if (st.kind != kind || st.to != to || st.phase == PH_HOLD) { st.kind = kind; st.to = to; st.up = pUp[k]; st.phase = PH_WALK; backoffs = 0; tryT = 0; evade = 0 }
+        // (a new move, or back to one after a pause, starts its tries afresh; standing still to let
+        // a trap pass while waiting for a jump keeps them — or it would never back off for a run-up)
+        if (st.kind != kind || st.to != to || t - moveT > 2) {
+            st.kind = kind; st.to = to; st.up = pUp[k]; st.phase = PH_WALK; st.clearX = Float.NaN; backoffs = 0; tryT = 0; evade = 0
+            leapFails = 0; leapDeaths = 0
+        }
+        else if (st.phase == PH_HOLD || st.phase == PH_BACK || st.phase == PH_RUN) st.phase = PH_WALK
+        moveT = t
         st.aim = aim
         when (kind) {
             E_DROP -> { st.phase = PH_DROP; return policy(s, st) }
@@ -524,38 +608,88 @@ class Bot(val level: Level) {
             else -> limX
         }
         tryT++
-        // trial runs: jump now — holding the button long or short, steering at once or a little later
+        // how far back along this floor a run-up for a long leap may start (in a danger zone one
+        // already stands in, its other cells are no worse: the trial runs see the traps)
+        var ru = lim; var rq = 0
+        while (dir != 0 && rq < 4 && n.stand(ru - dir, row) && (n.danger[c] || !n.danger[n.idx(ru - dir, row)]) &&
+            (shaky || !n.unrest[n.idx(ru - dir, row)])) { ru -= dir; rq++ }
+        val farX = if (dir != 0) edgeX(n, ru, row, -dir) else limX
+        val reachX = reachOf(n, lim, row, dir, limX)
+        // trial runs: jump now — holding the button long or short, steering at once or a little
+        // later — or back off for a run-up first and leap at full speed
         val close = dir == 0 || abs(ax - cxCell) <= 1 || abs(limX - cx) < 2.6f
         // (running past the good takeoff spots there is little time: try a few ways each tick)
         val tries = if (abs(s.pvx[p]) > 1f) 3 else 1
-        if (close && t >= backUntil && s.pground[p] != 0 && !s.pprevJump[p]) for (attempt in 0 until tries) {
+        if (close && t >= backUntil && s.pground[p] != 0 && !s.pprevJump[p]) {
             // (onto a spring one may also just walk: it throws you up the moment you touch it)
             val springTo = n.spring[path[k]]
-            val v = varT++ % (if (springTo) 8 else 7)
-            tr0.copyFrom(st); tr0.phase = PH_TAKEOFF; tr0.kind = E_JUMP; tr0.aim = aim
-            tr0.holdMax = when (v) { 1 -> 7; 2 -> 14; 4 -> 3; else -> 30 }
-            tr0.steerDelay = when (v) { 3 -> 9; 5 -> 5; 6 -> 14; else -> 0 }
-            if (v == 7) { tr0.phase = PH_WALK; tr0.brake = true; tr0.runEnd = n.cx(aim) + 0.5f }
-            tr.copyFrom(tr0)
-            val ok = trial(s, n, tr, 110, k)
-            dbg { "jump try v=$v at x=$cx vx=${s.pvx[p]} lim=$limX -> $ok (to ${n.cx(path[k])},${n.cy(path[k])}) end x=${scratch!!.px[p]} y=${scratch!!.py[p]} ph=${scratch!!.phase}" }
-            if (ok) {
-                st.copyFrom(tr0)
-                if (chainReach >= 0) { dashEnd = chainReach; dashO = DASH_O[0]; dashHold = DASH_HOLD[0]; dashK = k }
-                return policy(s, st)
+            val base = if (springTo) 8 else 7
+            val ruN = if (dir != 0 && abs(limX - farX) > 0.6f) RUNUP_D.size * RUNUP_O.size * RUNUP_H.size else 0
+            var done = 0; var guard = 0
+            val clr = clearOf(n, c, aim)
+            while (done < tries && guard++ < 24) {
+                val v = varT++ % (base + ruN)
+                tr0.copyFrom(st); tr0.kind = E_JUMP; tr0.aim = aim; tr0.hold = 0; tr0.clearX = clr
+                var ticks = 110
+                if (v < base) {
+                    tr0.phase = PH_TAKEOFF
+                    tr0.holdMax = when (v) { 1 -> 7; 2 -> 14; 4 -> 3; else -> 30 }
+                    tr0.steerDelay = when (v) { 3 -> 9; 5 -> 5; 6 -> 14; else -> 0 }
+                    if (v == 7) { tr0.phase = PH_WALK; tr0.brake = true; tr0.runEnd = n.cx(aim) + 0.5f }
+                } else {
+                    val r = v - base; val nd = RUNUP_D.size
+                    val d = RUNUP_D[r % nd]
+                    var bx = limX - dir * d
+                    if ((bx - farX) * dir < 0f) {
+                        // (a shorter run-up already reached as far back as the floor goes)
+                        if (r % nd > 0 && (limX - dir * RUNUP_D[r % nd - 1] - farX) * dir <= 0f) continue
+                        bx = farX
+                    }
+                    if (abs(limX - bx) < 0.6f) continue
+                    tr0.phase = PH_BACK; tr0.backX = bx; tr0.runDir = dir
+                    tr0.jumpAt = reachX - dir * RUNUP_O[(r / nd) % RUNUP_O.size]
+                    tr0.holdMax = RUNUP_H[r / (nd * RUNUP_O.size)]; tr0.steerDelay = 0
+                    ticks = 210
+                }
+                done++
+                tr.copyFrom(tr0)
+                val ok = trial(s, n, tr, ticks, k)
+                dbg { "jump try v=$v at x=$cx vx=${s.pvx[p]} lim=$limX far=$farX -> $ok (to ${n.cx(path[k])},${n.cy(path[k])}) end x=${scratch!!.px[p]} y=${scratch!!.py[p]} ph=${scratch!!.phase}" }
+                if (ok) {
+                    st.copyFrom(tr0)
+                    if (tr0.phase == PH_BACK) runUpT = t
+                    if (chainReach >= 0) { dashEnd = chainReach; dashO = DASH_O[0]; dashHold = DASH_HOLD[0]; dashK = k }
+                    leapFails = 0; leapDeaths = 0
+                    return policy(s, st)
+                }
+                // from the takeoff spot, every way of leaping tried once — each landed safe but
+                // somewhere else (no trap in it): this leap cannot be made; go round another way
+                // (onto a moving platform it is all timing: no leap is ruled out for good)
+                if (abs(cx - reachX) < 0.4f && abs(s.pvx[p]) < 1.5f && !pPlat[k] && n.plat[path[k]] < 0) {
+                    // (falling short onto spikes or into a pool is the leap's fault, not a trap's timing)
+                    leapFails++; if (lived < ticks && !staticDeath) leapDeaths++
+                    if (leapFails >= base + ruN && leapDeaths == 0) {
+                        dbg { "leap ${n.cx(c)},${n.cy(c)} -> ${n.cx(path[k])},${n.cy(path[k])} cannot be made: banned" }
+                        ban(path[pathI], path[k], 900); planT = -999; leapFails = 0; tryT = 0; backoffs = 0
+                        return hold(s, n, cx)
+                    }
+                    if (leapFails >= 3 * (base + ruN)) { leapFails = 0; leapDeaths = 0 }
+                }
             }
         }
-        // no good jump yet: walk to the edge and wait there (backing off now and then for a run-up)
-        // (where traps sweep, waiting at the edge for a gap is worth a while; elsewhere every
-        // way of jumping from here has failed after a few tries)
-        val atEdge = abs(cx - limX) < 0.15f && abs(s.pvx[p]) < 0.6f
-        if (atEdge && tryT > (if (shaky) 1 else if (hazardNear(n, c, aim)) 40 else 8) && t >= backUntil) {
-            backoffs++; tryT = 0
-            if (backoffs > 4) { ban(path[pathI], path[k], 600); planT = -999; backoffs = 0 }
-            else if (dir != 0 && abs(backX - limX) > 0.2f) { st.runEnd = backX; backUntil = t + 26 }
+        // no good jump yet: walk to the edge and wait there for a gap in the traps (the run-ups are
+        // among the trial runs; off crumbling rock, though, step back onto firm ground to wait)
+        val atEdge = abs(cx - reachX) < 0.15f && abs(s.pvx[p]) < 0.6f
+        if (atEdge && shaky && tryT > 1 && t >= backUntil && dir != 0 && abs(backX - limX) > 0.2f) { st.runEnd = backX; backUntil = t + 26; tryT = 0 }
+        // (say why it stands there)
+        if (tryT == 100 && hazardNear(n, c, aim) && t - stuckSaid > 360) { stuckSaid = t; talk("Жду удобный момент") }
+        // waited long with no way across at all: look for another way for a while
+        if (tryT > 600) {
+            ban(path[pathI], path[k], 900); planT = -999; tryT = 0; leapFails = 0; leapDeaths = 0
+            if (t - stuckSaid > 360) { stuckSaid = t; talk("Тут не перепрыгнуть — ищу обход") }
         }
         st.phase = PH_WALK; st.brake = true
-        if (t >= backUntil) st.runEnd = limX
+        if (t >= backUntil) st.runEnd = reachX
         // waiting where something sweeps by: step back while it passes
         if (n.danger[c]) return still(s, n, c, st.runEnd).let { if (t < dodgeUntil) it else policy(s, st) }
         return policy(s, st)
@@ -590,7 +724,7 @@ class Bot(val level: Level) {
     /** In the air: steer for the landing (and catch springs and fan winds on the way). */
     private fun air(s: Sim, n: BotNav): Int {
         val p = hero
-        if (st.phase == PH_HOLD) { st.aim = n.idx(n.col(st.holdX), n.row(s.py[p] + Phys.PH - 0.45f)); st.hold = 0 }
+        if (st.phase == PH_HOLD) { st.aim = n.idx(n.col(st.holdX), n.row(s.py[p] + Phys.PH - 0.45f)); st.hold = 0; st.clearX = Float.NaN }
         if (st.phase != PH_AIR) { st.phase = PH_AIR; st.steerDelay = 0; if (st.phase != PH_TAKEOFF) st.hold = 0 }
         // bounced off a spring or lifted by a fan onto the next node: steer for the move after it
         if (pathI + 2 < pathN && s.pvy[p] < 0f) {
@@ -599,7 +733,7 @@ class Bot(val level: Level) {
             val lift = n.spring[nx] || n.fanCell(nx)
             if (lift && bodyC == n.cx(nx) && bodyR <= n.cy(nx)) {
                 pathI++
-                st.kind = pKind[pathI + 1]; st.to = path[pathI + 1]; st.aim = pAim[pathI + 1]; st.hold = 0; st.steerDelay = 0
+                st.kind = pKind[pathI + 1]; st.to = path[pathI + 1]; st.aim = pAim[pathI + 1]; st.hold = 0; st.steerDelay = 0; st.clearX = Float.NaN
             }
         }
         return policy(s, st)
@@ -608,7 +742,7 @@ class Bot(val level: Level) {
     /** Stand at [x] (and keep standing there on conveyors and ice). */
     private fun hold(s: Sim, n: BotNav, x: Float): Int {
         if (s.pground[hero] == 0 && st.phase == PH_AIR) return policy(s, st)
-        st.phase = PH_HOLD; st.holdX = x; st.aim = -1
+        st.phase = PH_HOLD; st.holdX = x; st.aim = -1; st.clearX = Float.NaN
         return policy(s, st)
     }
 
@@ -633,7 +767,11 @@ class Bot(val level: Level) {
                 st.phase = PH_AIR; st.hold = st.holdMax
             }
             PH_AIR -> {
-                if (st.steerDelay > 0) st.steerDelay-- else if (!aimX.isNaN()) mx = airSteer(s, cx, vx, aimX, aimY)
+                if (st.steerDelay > 0) st.steerDelay-- else if (!aimX.isNaN()) {
+                    mx = airSteer(s, cx, vx, aimX, aimY)
+                    // over a block, a beam's emitter or a pool on the way: clear it at full speed first
+                    if (!st.clearX.isNaN()) { val dd = if (aimX > cx) 1f else -1f; if ((st.clearX - cx) * dd > 0f) mx = dd }
+                }
                 if (st.hold > 0 && s.pvy[p] < 0f) { jump = true; st.hold-- } else st.hold = 0
             }
             PH_HOLD -> mx = if (gr) groundSteer(s, cx, st.holdX, true) else airSteer(s, cx, vx, st.holdX, Float.NaN)
@@ -643,6 +781,12 @@ class Bot(val level: Level) {
                     if (!s.pprevJump[p]) { jump = true; st.phase = PH_AIR; st.hold = st.holdMax }
                     mx = st.runDir.toFloat()
                 } else mx = st.runDir.toFloat()
+            }
+            PH_BACK -> {
+                // far enough back (or past it): turn and run for the leap (a step down into a pool
+                // on the way back is no leap: keep going)
+                if (gr && (abs(cx - st.backX) < 0.12f || (st.backX - cx) * st.runDir > 0f)) { st.phase = PH_RUN; mx = st.runDir.toFloat() }
+                else mx = groundSteer(s, cx, st.backX, true)
             }
         }
         var mz = 0f
@@ -738,7 +882,11 @@ class Bot(val level: Level) {
             if (p == 0) sc.step(b, humanIn) else sc.step(humanIn, b)
             thinkSteps++
             // (dead, or a mine set off — its blast would come after this run ends — or the bond snapping)
-            if (badTick(sc, p)) { lived = i; return false }
+            if (badTick(sc, p)) {
+                lived = i
+                staticDeath = sc.phase == Sim.DEAD && (sc.cause == Cause.SPIKE || sc.cause == Cause.POOL || sc.cause == Cause.VOID)
+                return false
+            }
             if (sc.phase == Sim.WIN) return true
             if (k < 0) continue
             // onto a spring: thrown up from it is what we wanted — steer for the move after it a
@@ -749,7 +897,8 @@ class Bot(val level: Level) {
                 if (k + 1 < pathN) step.aim = pAim[k + 1]
             }
             if (thrown >= 0) { if (++thrown > 24) return true; continue }
-            if (sc.pground[p] == 0) { airborne = true; continue }
+            // (off the ground during a run-up — a step down into a pool — is not the leap yet)
+            if (sc.pground[p] == 0) { if (step.phase != PH_BACK && step.phase != PH_RUN) airborne = true; continue }
             if (!airborne || i < 3) continue
             if (settle < 0) {
                 // landed: where?
@@ -790,7 +939,9 @@ class Bot(val level: Level) {
         var lim = cxCell
         val upJump = n.cy(aim) < row
         val shaky = n.unrest[c]
-        if (dir != 0) while (lim + dir != ax && abs(lim + dir - cxCell) < 6 && n.stand(lim + dir, row) && !n.danger[n.idx(lim + dir, row)] &&
+        // (inside a danger zone already, the cells ahead in it are no worse: the trial runs see the traps)
+        val inDanger = n.danger[c]
+        if (dir != 0) while (lim + dir != ax && abs(lim + dir - cxCell) < 6 && n.stand(lim + dir, row) && (inDanger || !n.danger[n.idx(lim + dir, row)]) &&
             (shaky || !n.unrest[n.idx(lim + dir, row)]) &&
             (!upJump || n.air(lim + dir, row - 1)) && pathIndex[n.idx(lim + dir, row)].let { it < 0 || it >= at }) lim += dir
         return lim
@@ -801,6 +952,7 @@ class Bot(val level: Level) {
         val from = path[k - 1]; val aim = pAim[k]; val kind = pKind[k]
         val dir = if (n.cx(aim) > n.cx(from)) 1 else if (n.cx(aim) < n.cx(from)) -1 else 0
         step.kind = kind; step.to = path[k]; step.aim = aim; step.up = pUp[k]; step.steerDelay = 0; step.holdMax = hold; step.hold = 0
+        step.clearX = Float.NaN
         when (kind) {
             E_WALK -> {
                 step.phase = PH_WALK
@@ -811,9 +963,36 @@ class Bot(val level: Level) {
             else -> {
                 val lim = jumpLim(n, from, aim, k - 1)
                 step.phase = PH_RUN; step.runDir = dir
-                step.jumpAt = edgeX(n, lim, n.cy(from), dir) - dir * o
+                step.jumpAt = reachOf(n, lim, n.cy(from), dir, edgeX(n, lim, n.cy(from), dir)) - dir * o
+                step.clearX = clearOf(n, from, aim)
             }
         }
+    }
+
+    /**
+     * The furthest the body's middle really gets in cell [lim] towards [dir]: pressed against a block
+     * ahead (a platform, a crate, a beam's emitter) it stops short of the edge [edge] assumes.
+     */
+    private fun reachOf(n: BotNav, lim: Int, row: Int, dir: Int, edge: Float): Float = when {
+        dir > 0 && n.inside(lim + 1, row) && n.blocked[n.idx(lim + 1, row)] -> min(edge, lim + 1f - Phys.PW / 2 - 0.02f)
+        dir < 0 && n.inside(lim - 1, row) && n.blocked[n.idx(lim - 1, row)] -> max(edge, lim + Phys.PW / 2 + 0.02f)
+        else -> edge
+    }
+
+    /**
+     * For a leap from [from] to [aim]: the x the body must be past before steering for the landing —
+     * beyond the last thing standing (or burning) at the takeoff floor's height on the way; NaN if
+     * the way is clear.
+     */
+    private fun clearOf(n: BotNav, from: Int, aim: Int): Float {
+        val x0 = n.cx(from); val x1 = n.cx(aim); val row = n.cy(from)
+        if (x0 == x1) return Float.NaN
+        val dir = if (x1 > x0) 1 else -1
+        var far = Int.MIN_VALUE
+        var x = x0 + dir
+        while (x != x1) { if (!n.air(x, row)) far = x; x += dir }
+        if (far == Int.MIN_VALUE) return Float.NaN
+        return if (dir > 0) far + 1f + Phys.PW / 2 + 0.04f else far - Phys.PW / 2 - 0.04f
     }
 
     /**
@@ -914,6 +1093,26 @@ class Bot(val level: Level) {
         else -> level.tether - 1f
     }
 
+    /** Moving platform [i] passes, somewhere along its way, where the bond to the player lets us go. */
+    private fun platInReach(s: Sim, i: Int): Boolean {
+        val lr = leash(s)
+        if (lr <= 0f) return true
+        val o = level.platforms[i]
+        val hx = s.px[me] + Phys.PW / 2; val hy = s.py[me] + Phys.PH / 2
+        val x0 = min(o.x, o.x + o.dx); val x1 = max(o.x, o.x + o.dx) + o.w
+        val y0 = min(o.y, o.y + o.dy) - Phys.PH / 2; val y1 = max(o.y, o.y + o.dy) - Phys.PH / 2
+        val dx = hx.coerceIn(x0, x1) - hx; val dy = hy.coerceIn(y0, y1) - hy
+        return dx * dx + dy * dy <= lr * lr
+    }
+
+    /** Cell [g] lies farther from the player than the bond lets us go. */
+    private fun beyondLeash(s: Sim, n: BotNav, g: Int): Boolean {
+        val lr = leash(s)
+        if (lr <= 0f || g !in 0 until n.N) return false
+        val dx = n.cx(g) + 0.5f - (s.px[me] + Phys.PW / 2); val dy = n.cy(g) + 1f - Phys.PH / 2 - (s.py[me] + Phys.PH / 2)
+        return dx * dx + dy * dy > lr * lr
+    }
+
     /** [a] and [b] lie on one stretch of safe floor, a few steps apart. */
     private fun sameFloor(n: BotNav, a: Int, b: Int): Boolean {
         if (a !in 0 until n.N || b !in 0 until n.N || n.cy(a) != n.cy(b)) return false
@@ -928,6 +1127,7 @@ class Bot(val level: Level) {
     private fun dropPlan() {
         for (q in 0 until pathN) if (path[q] in pathIndex.indices) pathIndex[path[q]] = -1
         pathN = 0; pathI = 0; planGoal = -2; planT = -999; st.phase = PH_HOLD; backoffs = 0; tryT = 0; evade = 0; dashEnd = -1; dashK = -1
+        runUpT = -1
     }
 
     private fun ban(from: Int, to: Int, ticks: Int) {
@@ -965,9 +1165,10 @@ class Bot(val level: Level) {
             val top = pop(); val d = top ushr shift; val i = top and mask
             if (d > dist[i]) continue
             if (i == goal) { found = true; break }
-            // (never somewhere traps sweep or rock crumbles: one waits there a long while)
+            // (never somewhere traps sweep or rock crumbles: one waits there a long while; nor on a
+            // spring or in a fan's wind, which never let one stand still)
             val sc = score(n, i, goal) + (if (i != goal && (n.unrest[i] || n.danger[i])) 1_000_000 else 0)
-            if (sc < bestScore || (sc == bestScore && d < dist[best])) { bestScore = sc; best = i }
+            if ((sc < bestScore || (sc == bestScore && d < dist[best])) && (i == start || n.restable(n.cx(i), n.cy(i)))) { bestScore = sc; best = i }
             if (++expanded > 3000) break
             n.next(i, edges)
             for (e in 0 until edges.n) {
@@ -992,11 +1193,11 @@ class Bot(val level: Level) {
         pathN = len
         q = end
         for (idx in len - 1 downTo 0) {
-            path[idx] = q; pKind[idx] = parK[q]; pUp[idx] = parU[q]; pAim[idx] = parA[q]
+            path[idx] = q; pKind[idx] = parK[q]; pUp[idx] = parU[q]; pAim[idx] = parA[q]; pPlat[idx] = n.plat[q] >= 0
             if (idx > 0) q = par[q]
         }
         for (idx in 0 until pathN) pathIndex[path[idx]] = idx
-        dbg { "plan $start->$goal found=$found: " + (0 until pathN).joinToString(" ") { "(${n.cx(path[it])},${n.cy(path[it])})k${pKind[it]}" } }
+        dbg { "plan $start->$goal found=$found: " + (0 until pathN).joinToString(" ") { "(${n.cx(path[it])},${n.cy(path[it])})k${pKind[it]}" + (if (pPlat[it]) "P" else "") } }
     }
 
     private fun score(n: BotNav, i: Int, goal: Int): Int {
@@ -1046,6 +1247,12 @@ class Bot(val level: Level) {
         val l = n.col(s.px[p] + 0.12f); val r = n.col(s.px[p] + Phys.PW - 0.12f)
         if (n.stand(l, row)) return n.idx(l, row)
         if (n.stand(r, row)) return n.idx(r, row)
+        // (landed on the very lip of a ledge, the body almost all over the drop: that ledge)
+        if (s.pground[p] != 0) {
+            val l2 = n.col(s.px[p] + 0.01f); val r2 = n.col(s.px[p] + Phys.PW - 0.01f)
+            if (n.stand(l2, row)) return n.idx(l2, row)
+            if (n.stand(r2, row)) return n.idx(r2, row)
+        }
         return n.idx(c, row)
     }
 
@@ -1123,10 +1330,17 @@ internal class BotNav(val l: Level, val el: Int, s: Sim) {
     fun stand(cx: Int, cy: Int): Boolean { if (!inside(cx, cy)) return false; val i = cy * W + cx; return !blocked[i] && !deadly[i] && support[i] }
     fun fanCell(i: Int): Boolean { val x = cx(i); val y = cy(i); for ((fi, f) in l.fans.withIndex()) if (fanOn[fi] && f.x.toInt() == x && y <= f.y.toInt()) return true; return false }
 
-    /** A standable cell at or below ([x], [y]), else the nearest one around it; -1 if none. */
-    fun standNear(x: Int, y: Int): Int {
-        for (dy in -1..8) if (stand(x, y + dy)) return idx(x, y + dy)
-        for (r in 1..3) for (dy in -r..r + 4) for (dx in intArrayOf(-r, r)) if (stand(x + dx, y + dy)) return idx(x + dx, y + dy)
+    /** A cell one can stay in: standable, and not on a spring, in a fan's wind or on a teleport pad (all carry you off). */
+    fun restable(x: Int, y: Int): Boolean = stand(x, y) && !spring[y * W + x] && !fanCell(y * W + x) && tele[y * W + x] == -1
+
+    /**
+     * A cell to stay in at or below ([x], [y]), else the nearest one around it; -1 if none. With
+     * [ride] a spring or a fan's wind counts too (a key hung above one is fetched by riding it).
+     */
+    fun standNear(x: Int, y: Int, ride: Boolean = false): Int {
+        fun ok(cx: Int, cy: Int) = if (ride) stand(cx, cy) else restable(cx, cy)
+        for (dy in -1..8) if (ok(x, y + dy)) return idx(x, y + dy)
+        for (r in 1..3) for (dy in -r..r + 4) for (dx in intArrayOf(-r, r)) if (ok(x + dx, y + dy)) return idx(x + dx, y + dy)
         return -1
     }
 
@@ -1174,7 +1388,8 @@ internal class BotNav(val l: Level, val el: Int, s: Sim) {
         for (i in l.platforms.indices) {
             val x0 = s.platX(i); val y0 = s.platY(i); val w = l.platforms[i].w
             val r = floor(y0 - 0.45f).toInt()
-            for (c in floor(x0 + 0.2f).toInt()..floor(x0 + w - 0.2f).toInt()) {
+            // (the same columns [mark] made solid, so every cell it holds up counts as on it)
+            for (c in floor(x0 + 0.15f).toInt()..floor(x0 + w - 0.15f).toInt()) {
                 val q = idx(c, r)
                 if (q >= 0 && !blocked[q]) { support[q] = true; plat[q] = i }
             }
@@ -1240,6 +1455,11 @@ internal class BotNav(val l: Level, val el: Int, s: Sim) {
         e.to[e.n] = j; e.kind[e.n] = kind; e.up[e.n] = up; e.aim[e.n] = j0; e.cost[e.n] = cost; e.n++
     }
 
+    /** Free cells straight above ([x], [y]), up to three. */
+    fun head(x: Int, y: Int): Int { var h = 0; while (h < 3 && air(x, y - 1 - h)) h++; return h }
+    /** Columns a leap along a floor carries with [h] free cells overhead. */
+    private fun reachFor(h: Int) = when (h) { 0 -> 0; 1 -> 2; 2 -> 3; else -> 4 }
+
     /** Every place reachable from cell [i] in one move. */
     fun next(i: Int, e: Edges) {
         e.n = 0
@@ -1249,21 +1469,36 @@ internal class BotNav(val l: Level, val el: Int, s: Sim) {
         var rise = 2
         if (spring[i]) rise = 5
         for ((fi, f) in l.fans.withIndex()) if (fanOn[fi] && f.x.toInt() == x && y <= f.y.toInt()) rise = max(rise, y - (f.y + 0.6f - l.fanReach[fi]).toInt() + 1)
+        // (how far a leap carries depends on the headroom: under a low ceiling the head bumps and
+        // the leap is short — a two-high corridor allows two columns, not four)
+        val lift = rise > 2
         for (up in 1..rise) {
             val peak = y - up
             if (!air(x, peak)) break
             val reach = if (up <= 1) 4 else 3
             add(e, i, land(x, peak), Bot.E_JUMP, up, 20 + 5 * up)
-            for (d in intArrayOf(-1, 1)) for (k in 1..reach) {
-                val tx = x + d * k
-                if (!air(tx, peak)) break
-                add(e, i, land(tx, peak), Bot.E_JUMP, up, 22 + 10 * k + 5 * up)
+            for (d in intArrayOf(-1, 1)) {
+                var hmin = head(x, y)
+                for (k in 1..reach) {
+                    val tx = x + d * k
+                    if (!air(tx, peak)) break
+                    if (!lift) {
+                        hmin = min(hmin, head(tx, y))
+                        if (k > (if (up >= 2) (if (hmin >= 3) 3 else 1) else reachFor(hmin))) break
+                    }
+                    add(e, i, land(tx, peak), Bot.E_JUMP, up, 22 + 10 * k + 5 * up)
+                }
             }
         }
-        for (d in intArrayOf(-1, 1)) for (k in 1..4) {
-            val tx = x + d * k
-            if (!air(tx, y) && !air(tx, y - 1)) break
-            add(e, i, land(tx, y), Bot.E_JUMP, 1, 22 + 10 * k)
+        for (d in intArrayOf(-1, 1)) {
+            var hmin = head(x, y)
+            for (k in 1..4) {
+                val tx = x + d * k
+                if (!air(tx, y) && !air(tx, y - 1)) break
+                hmin = min(hmin, head(tx, y))
+                if (k > reachFor(hmin)) break
+                add(e, i, land(tx, y), Bot.E_JUMP, 1, 22 + 10 * k)
+            }
         }
         for (d in intArrayOf(-1, 1)) {
             if (air(x + d, y)) for (k in 1..4) add(e, i, drift(x + d, y, d, k), Bot.E_WALK, 0, 10 + 7 * k)

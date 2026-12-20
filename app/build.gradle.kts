@@ -14,6 +14,7 @@ val keyProps = Properties().apply {
 android {
     namespace = "io.kt3.game"
     compileSdk = 35
+    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "io.kt3.svyaz"
@@ -52,6 +53,9 @@ android {
         // keep native libs compressed: the embedded Tailscale library is large
         jniLibs { useLegacyPackaging = true }
     }
+
+    // a tiny C helper for OpenGL ES extension calls (on-chip MSAA in 3D)
+    externalNativeBuild { ndkBuild { path = file("src/main/jni/Android.mk") } }
 }
 
 kotlin { jvmToolchain(21) }

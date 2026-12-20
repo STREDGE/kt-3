@@ -32,6 +32,7 @@ class AndroidGl : Gl {
     override fun uniform2f(loc: Int, x: Float, y: Float) = GLES30.glUniform2f(loc, x, y)
     override fun uniform3f(loc: Int, x: Float, y: Float, z: Float) = GLES30.glUniform3f(loc, x, y, z)
     override fun uniform4f(loc: Int, x: Float, y: Float, z: Float, w: Float) = GLES30.glUniform4f(loc, x, y, z, w)
+    override fun uniform1fv(loc: Int, count: Int, v: FloatArray) = GLES30.glUniform1fv(loc, count, v, 0)
     override fun uniform4fv(loc: Int, count: Int, v: FloatArray) = GLES30.glUniform4fv(loc, count, v, 0)
     override fun uniformMatrix4fv(loc: Int, v: FloatArray) = GLES30.glUniformMatrix4fv(loc, 1, false, v, 0)
     override fun uniformMatrix3fv(loc: Int, v: FloatArray) = GLES30.glUniformMatrix3fv(loc, 1, false, v, 0)
@@ -88,4 +89,18 @@ class AndroidGl : Gl {
     override fun colorMask(r: Boolean, g: Boolean, b: Boolean, a: Boolean) = GLES30.glColorMask(r, g, b, a)
     override fun polygonOffset(factor: Float, units: Float) = GLES30.glPolygonOffset(factor, units)
     override fun readPixels(x: Int, y: Int, w: Int, h: Int, format: Int, type: Int, out: ByteBuffer) = GLES30.glReadPixels(x, y, w, h, format, type, out)
+    override fun getInteger(pname: Int): Int { one[0] = 0; GLES30.glGetIntegerv(pname, one, 0); return one[0] }
+    override fun renderbufferStorageMultisample(target: Int, samples: Int, format: Int, w: Int, h: Int) =
+        GLES30.glRenderbufferStorageMultisample(target, samples, format, w, h)
+    override fun blitFramebuffer(sx0: Int, sy0: Int, sx1: Int, sy1: Int, dx0: Int, dy0: Int, dx1: Int, dy1: Int, mask: Int, filter: Int) =
+        GLES30.glBlitFramebuffer(sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1, mask, filter)
+
+    private val msaaToTexture: Boolean by lazy {
+        (GLES30.glGetString(GLES30.GL_EXTENSIONS) ?: "").contains("GL_EXT_multisampled_render_to_texture") && GlExt.initMsaaToTexture()
+    }
+    override fun hasMsaaToTexture(): Boolean = msaaToTexture
+    override fun framebufferTexture2DMultisample(target: Int, attachment: Int, texTarget: Int, tex: Int, level: Int, samples: Int) =
+        GlExt.nFbTexMs(target, attachment, texTarget, tex, level, samples)
+    override fun renderbufferStorageMultisampleExt(target: Int, samples: Int, format: Int, w: Int, h: Int) =
+        GlExt.nRbMs(target, samples, format, w, h)
 }

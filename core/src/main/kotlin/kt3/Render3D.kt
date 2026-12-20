@@ -36,13 +36,18 @@ class Prog(private val gl: Gl, vs: String, fs: String, name: String) {
     fun u(name: String): Int = locs.getOrPut(name) { gl.getUniformLocation(id, name) }
 }
 
-/** Graphics presets of the 3D mode. */
-class Quality3(val maxScale: Float, val minScale: Float, val shadow: Int, val pcf: Int, val lights: Int, val bump: Float, val glowHalos: Boolean) {
+/**
+ * Graphics presets of the 3D mode. The render scale never drops low enough to smear the image:
+ * when a phone cannot keep up, the frame rate halves (120 -> 60) before the picture goes soft.
+ * [msaa]: samples of multisample anti-aliasing; [detail]: close-up surface detail.
+ */
+class Quality3(val maxScale: Float, val minScale: Float, val shadow: Int, val pcf: Int, val lights: Int, val bump: Float, val glowHalos: Boolean,
+               val msaa: Int, val detail: Float) {
     companion object {
-        /** For weak phones: no shadow map (soft blob shadows instead), fewer lights, lower resolution. */
-        val LOW = Quality3(0.62f, 0.45f, 0, 1, 4, 0.7f, false)
-        val MEDIUM = Quality3(0.8f, 0.5f, 1024, 1, 6, 1f, true)
-        val HIGH = Quality3(1f, 0.6f, 2048, 4, 8, 1f, true)
+        /** For weak phones: no shadow map (soft blob shadows instead), fewer lights, lighter anti-aliasing. */
+        val LOW = Quality3(0.85f, 0.72f, 0, 1, 4, 0.8f, false, 2, 0f)
+        val MEDIUM = Quality3(1f, 0.8f, 1024, 1, 6, 1f, true, 4, 1f)
+        val HIGH = Quality3(1f, 0.9f, 2048, 4, 8, 1f, true, 4, 1f)
         /** Settings index: 0 auto, 1 low, 2 medium, 3 high. */
         val NAMES = arrayOf("Авто", "Низкая", "Средняя", "Высокая")
     }
@@ -87,6 +92,17 @@ class Render3D(private val gl: Gl) {
     // ---- render targets
     private var sceneFbo = 0; private var sceneTex = 0; private var sceneDepth = 0
     private var sw = 0; private var sh = 0
+    /** Multisampling: 0 none, 1 resolved on chip (EXT_multisampled_render_to_texture), 2 own buffers resolved by a blit. */
+    private var msMode = 0
+    private var msFbo = 0; private var msColor = 0; private var msDepth = 0
+    private var wantSamples = -1
+    /** MSAA samples of the scene target right now (tests, overlay). */
+    var samples = 0
+        private set
+    private var maxSamples = -1
+    /** Anisotropic filtering of the surface textures (1: none). */
+    var anisotropy = 1
+        private set
     private val bloomFbo = IntArray(4); private val bloomTex = IntArray(4)
     private var bw = 0; private var bh = 0
     private var shadowFbo = 0; private var shadowTex = 0; private var shadowSize = 0
@@ -94,15 +110,27 @@ class Render3D(private val gl: Gl) {
     // ---- quality
     /** 0 auto, 1 low, 2 medium, 3 high. */
     var quality = 0
-    private var autoLevel = 2
-    var scale = 0.8f
+    /** Auto starts at the top and steps down only if the phone cannot keep up. */
+    private var autoLevel = 3
+    var scale = 1f
     private var slowT = 0f; private var fastT = 0f
+    /**
+     * The phone cannot hold the screen's 120/144 Hz even at the sharpness floor: draw on every
+     * other refresh instead (a steady 60/72) and keep the picture crisp. Kept for the session.
+     */
+    var halfRate = false
+        private set
     /** Stats of the last frame (tests, debug overlay). */
     var drawCalls = 0; var triangles = 0
     /** Floor stretches of the rhythm hints (x0, x1, floor y, danger 0/1, alpha), filled by the HUD each frame. */
     var hintStrips: List<FloatArray> = emptyList()
 
     init {
+        val ext = gl.getString(GL.EXTENSIONS) ?: ""
+        if (ext.contains("GL_EXT_texture_filter_anisotropic")) {
+            anisotropy = gl.getInteger(GL.MAX_TEXTURE_MAX_ANISOTROPY).coerceIn(1, 8)
+            while (gl.getError() != 0) { /* a driver that lists it but refuses the query */ }
+        }
         val layers = MatTex.get()
         val n = layers.size
         albTex = arrayTex(layers.albedo, n)
@@ -122,6 +150,8 @@ class Render3D(private val gl: Gl) {
         gl.texParameteri(GL.TEXTURE_2D_ARRAY, GL.TEXTURE_MAG_FILTER, GL.LINEAR)
         gl.texParameteri(GL.TEXTURE_2D_ARRAY, GL.TEXTURE_WRAP_S, GL.REPEAT)
         gl.texParameteri(GL.TEXTURE_2D_ARRAY, GL.TEXTURE_WRAP_T, GL.REPEAT)
+        // floors seen at a glance from behind the shoulder stay sharp instead of melting into mush
+        if (anisotropy > 1) { gl.texParameteri(GL.TEXTURE_2D_ARRAY, GL.TEXTURE_MAX_ANISOTROPY, anisotropy); while (gl.getError() != 0) { } }
         return t
     }
 
@@ -180,9 +210,28 @@ class Render3D(private val gl: Gl) {
 
     // ================================================================ targets
     private fun freeTargets() {
-        if (sceneFbo != 0) { gl.deleteFramebuffer(sceneFbo); gl.deleteTexture(sceneTex); gl.deleteRenderbuffer(sceneDepth); sceneFbo = 0 }
+        if (sceneFbo != 0) { gl.deleteFramebuffer(sceneFbo); gl.deleteTexture(sceneTex); sceneFbo = 0 }
+        if (sceneDepth != 0) { gl.deleteRenderbuffer(sceneDepth); sceneDepth = 0 }
+        freeMs()
         for (i in 0 until 4) if (bloomFbo[i] != 0) { gl.deleteFramebuffer(bloomFbo[i]); gl.deleteTexture(bloomTex[i]); bloomFbo[i] = 0 }
-        sw = 0; sh = 0
+        sw = 0; sh = 0; msMode = 0; samples = 0
+    }
+
+    private fun freeMs() {
+        if (msFbo != 0) { gl.deleteFramebuffer(msFbo); msFbo = 0 }
+        if (msColor != 0) { gl.deleteRenderbuffer(msColor); msColor = 0 }
+        if (msDepth != 0) { gl.deleteRenderbuffer(msDepth); msDepth = 0 }
+    }
+
+    private fun depthBuffer(w: Int, h: Int, samples: Int, ext: Boolean): Int {
+        val rb = gl.genRenderbuffer()
+        gl.bindRenderbuffer(GL.RENDERBUFFER, rb)
+        when {
+            samples <= 0 -> gl.renderbufferStorage(GL.RENDERBUFFER, GL.DEPTH_COMPONENT24, w, h)
+            ext -> gl.renderbufferStorageMultisampleExt(GL.RENDERBUFFER, samples, GL.DEPTH_COMPONENT24, w, h)
+            else -> gl.renderbufferStorageMultisample(GL.RENDERBUFFER, samples, GL.DEPTH_COMPONENT24, w, h)
+        }
+        return rb
     }
 
     private fun colorTex(w: Int, h: Int): Int {
@@ -196,18 +245,54 @@ class Render3D(private val gl: Gl) {
         return t
     }
 
-    private fun ensureTargets(w: Int, h: Int) {
-        if (w == sw && h == sh && sceneFbo != 0) return
+    /**
+     * The scene target at [w] x [h] with [want] MSAA samples (0: none). Smooth edges are what makes
+     * a full-resolution image look clean rather than jagged: on tiled GPUs the samples stay on
+     * chip; elsewhere they go to their own buffers and a blit resolves them; failing both, no MSAA.
+     */
+    private fun ensureTargets(w: Int, h: Int, want: Int) {
+        if (w == sw && h == sh && want == wantSamples && sceneFbo != 0) return
         freeTargets()
-        sw = w; sh = h
+        sw = w; sh = h; wantSamples = want
+        if (maxSamples < 0) { maxSamples = max(0, gl.getInteger(GL.MAX_SAMPLES)); while (gl.getError() != 0) { } }
+        val ns = if (want >= 2 && maxSamples >= 2) min(want, maxSamples) else 0
         sceneTex = colorTex(w, h)
-        sceneDepth = gl.genRenderbuffer()
-        gl.bindRenderbuffer(GL.RENDERBUFFER, sceneDepth)
-        gl.renderbufferStorage(GL.RENDERBUFFER, GL.DEPTH_COMPONENT24, w, h)
         sceneFbo = gl.genFramebuffer()
         gl.bindFramebuffer(GL.FRAMEBUFFER, sceneFbo)
-        gl.framebufferTexture2D(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, sceneTex, 0)
-        gl.framebufferRenderbuffer(GL.FRAMEBUFFER, GL.DEPTH_ATTACHMENT, GL.RENDERBUFFER, sceneDepth)
+        // 1: resolved on chip
+        if (ns > 0 && gl.hasMsaaToTexture()) {
+            gl.framebufferTexture2DMultisample(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, sceneTex, 0, ns)
+            sceneDepth = depthBuffer(w, h, ns, true)
+            gl.framebufferRenderbuffer(GL.FRAMEBUFFER, GL.DEPTH_ATTACHMENT, GL.RENDERBUFFER, sceneDepth)
+            if (gl.getError() == 0 && gl.checkFramebufferStatus(GL.FRAMEBUFFER) == GL.FRAMEBUFFER_COMPLETE) { msMode = 1; samples = ns }
+            else {
+                while (gl.getError() != 0) { }
+                gl.framebufferRenderbuffer(GL.FRAMEBUFFER, GL.DEPTH_ATTACHMENT, GL.RENDERBUFFER, 0)
+                gl.deleteRenderbuffer(sceneDepth); sceneDepth = 0
+            }
+        }
+        if (msMode == 0) {
+            gl.framebufferTexture2D(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, sceneTex, 0)
+            // 2: multisampled buffers of our own, resolved into the scene texture by a blit
+            if (ns > 0) {
+                msColor = gl.genRenderbuffer()
+                gl.bindRenderbuffer(GL.RENDERBUFFER, msColor)
+                gl.renderbufferStorageMultisample(GL.RENDERBUFFER, ns, GL.RGBA8, w, h)
+                msDepth = depthBuffer(w, h, ns, false)
+                msFbo = gl.genFramebuffer()
+                gl.bindFramebuffer(GL.FRAMEBUFFER, msFbo)
+                gl.framebufferRenderbuffer(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.RENDERBUFFER, msColor)
+                gl.framebufferRenderbuffer(GL.FRAMEBUFFER, GL.DEPTH_ATTACHMENT, GL.RENDERBUFFER, msDepth)
+                if (gl.getError() == 0 && gl.checkFramebufferStatus(GL.FRAMEBUFFER) == GL.FRAMEBUFFER_COMPLETE) { msMode = 2; samples = ns }
+                else { while (gl.getError() != 0) { }; freeMs() }
+                gl.bindFramebuffer(GL.FRAMEBUFFER, sceneFbo)
+            }
+            // 0: plain
+            if (msMode == 0) {
+                sceneDepth = depthBuffer(w, h, 0, false)
+                gl.framebufferRenderbuffer(GL.FRAMEBUFFER, GL.DEPTH_ATTACHMENT, GL.RENDERBUFFER, sceneDepth)
+            }
+        }
         check(gl.checkFramebufferStatus(GL.FRAMEBUFFER) == GL.FRAMEBUFFER_COMPLETE) { "3D: scene target incomplete" }
         bw = max(1, w / 4); bh = max(1, h / 4)
         for (i in 0 until 4) {
@@ -245,21 +330,31 @@ class Render3D(private val gl: Gl) {
     /** The frame rate to hold (the screen's refresh rate, or 60 when capped): the resolution follows it. */
     var targetHz = 60f
 
-    /** Dynamic resolution: drops the render scale when frames take too long, raises it when there is room. */
+    /**
+     * Keeps the frame rate without smearing the picture. When frames take too long: first a
+     * slightly lower render scale (never below the preset's floor), then (auto) high -> medium,
+     * then every other refresh on a 120/144 Hz screen, and only then (auto) the low preset.
+     * When there is room the scale climbs back.
+     */
     private fun adapt(dt: Float, q: Quality3) {
         if (dt <= 0f || dt > 0.25f) return
         val period = 1f / targetHz.coerceIn(30f, 165f)
         if (dt > period * 1.4f) { slowT += dt; fastT = 0f } else if (dt < period * 1.06f) { fastT += dt; slowT = 0f } else { slowT = max(0f, slowT - dt); fastT = max(0f, fastT - dt) }
         if (slowT > 0.6f) {
-            slowT = 0f
-            if (scale > q.minScale + 0.01f) scale = max(q.minScale, scale - 0.08f)
-            else if (quality == 0 && autoLevel > 1) { autoLevel--; scale = preset().maxScale }
+            slowT = 0f; fastT = 0f
+            when {
+                scale > q.minScale + 0.01f -> scale = max(q.minScale, scale - 0.05f)
+                quality == 0 && autoLevel > 2 -> { autoLevel--; scale = preset().maxScale }
+                !halfRate && targetHz > 100f -> { halfRate = true; scale = q.maxScale }
+                quality == 0 && autoLevel > 1 -> { autoLevel--; scale = preset().maxScale }
+            }
         }
         if (fastT > 2.5f) {
             fastT = 0f
             if (scale < q.maxScale - 0.01f) scale = min(q.maxScale, scale + 0.05f)
         }
-        scale = scale.coerceIn(q.minScale, q.maxScale)
+        val p = preset()
+        scale = scale.coerceIn(p.minScale, p.maxScale)
     }
 
     // ================================================================ frame
@@ -279,6 +374,9 @@ class Render3D(private val gl: Gl) {
     private val candR = FloatArray(96); private val candC = IntArray(96); private val candK = FloatArray(96); private val candS = FloatArray(96)
     private var candN = 0
 
+    /** How much close-up grit ([Lay.DETAIL]) each material takes, indexed by [Lay]: rough stone most, skin and glass hardly any. */
+    private val DETAIL_K = floatArrayOf(1f, 0.9f, 0.3f, 0.55f, 0.2f, 0.15f, 0.5f, 0.9f, 1f, 0.1f, 0.3f, 0.8f, 1f, 0f, 0f, 0f)
+
     /** Towards the sun: low over the valley (the open side, +z), so the walkway and the cliffs catch it. */
     private val sun = floatArrayOf(0.34f, 0.6f, 0.72f).also { val l = sqrt(it[0] * it[0] + it[1] * it[1] + it[2] * it[2]); for (i in 0..2) it[i] /= l }
 
@@ -290,8 +388,8 @@ class Render3D(private val gl: Gl) {
         if (w <= 0 || h <= 0) return
         ensureLevel(sim)
         val wd = world ?: return
+        adapt(dt, preset())
         val q = preset()
-        adapt(dt, q)
         drawCalls = 0; triangles = 0
         val cam = view.cam
         cam.aspect = w / h.toFloat()
@@ -309,8 +407,8 @@ class Render3D(private val gl: Gl) {
 
         // ---- the scene
         val tw = max(16, (w * scale).toInt()); val th = max(16, (h * scale).toInt())
-        ensureTargets(tw, th)
-        gl.bindFramebuffer(GL.FRAMEBUFFER, sceneFbo)
+        ensureTargets(tw, th, q.msaa)
+        gl.bindFramebuffer(GL.FRAMEBUFFER, if (msMode == 2) msFbo else sceneFbo)
         gl.viewport(0, 0, tw, th)
         val fogC = if (dark) 0x030208 else st.fog
         gl.clearColor(r(fogC), g(fogC), b(fogC), 0f)
@@ -338,17 +436,21 @@ class Render3D(private val gl: Gl) {
         gl.uniform4fv(lit.u("uLPos"), 8, lPos)
         gl.uniform4fv(lit.u("uLCol"), 8, lCol)
         gl.uniform1i(lit.u("uLN"), lN)
+        gl.uniform1i(lit.u("uSkipL"), -1)
         val fogD = if (dark) 0.06f else st.fogD
         gl.uniform4f(lit.u("uFog"), r(fogC), g(fogC), b(fogC), fogD)
         // what stands between the camera and the hero dissolves
         val fx: Float; val fy: Float; val fz: Float; val fr: Float
         if (local >= 0) { val a = view.anim[local]; fx = (if (a.rx.isNaN()) sim.px[local] else a.rx) + Phys.PW / 2; fy = -((if (a.ry.isNaN()) sim.py[local] else a.ry) + Phys.PH * 0.5f); fz = heroZ(view, sim, local); fr = 1.25f }
         else { fx = cam.tx; fy = cam.ty; fz = cam.tz; fr = 2.2f }
+        fadeX = fx; fadeY = fy; fadeZ = fz; fadeR = fr
         gl.uniform4f(lit.u("uFade"), fx, fy, fz, fr)
         gl.uniform4f(lit.u("uTint"), 1f, 1f, 1f, 0f)
         gl.uniform4f(lit.u("uShadowP"), if (shadowsOn) 1f else 0f, if (shadowSize > 0) 1f / shadowSize else 0f, 0.0009f, q.pcf.toFloat())
         gl.uniform1f(lit.u("uExposure"), if (dark) 1.25f else 1.05f)
         gl.uniform1f(lit.u("uBump"), q.bump)
+        gl.uniform1f(lit.u("uDetail"), q.detail)
+        gl.uniform1fv(lit.u("uDetK"), DETAIL_K.size, DETAIL_K)
         depthPass = false
 
         // static level
@@ -359,7 +461,10 @@ class Render3D(private val gl: Gl) {
             m.draw(gl); drawCalls++; triangles += m.count / 3
         }
         drawObjects(view, sim, time, t)
+        // the heroes themselves never dissolve (only if the camera ends up inside one)
+        gl.uniform4f(lit.u("uFade"), 0f, 0f, 0f, -1f)
         drawHeroes(view, sim, time, skins)
+        gl.uniform4f(lit.u("uFade"), fx, fy, fz, fr)
         // the view: valley, ridge, mountains — far away, lit by the sun and the sky only
         farMesh?.let {
             gl.uniform1i(lit.u("uLN"), 0)
@@ -378,6 +483,10 @@ class Render3D(private val gl: Gl) {
             gl.uniform1f(liqP.u("uTime"), time % 1000f)
             gl.uniform3f(liqP.u("uCam"), cam.ex, cam.ey, cam.ez)
             gl.uniform3f(liqP.u("uSunDir"), sun[0], sun[1], sun[2])
+            gl.uniform3f(liqP.u("uSunCol"), r(st.sun) * sunK, g(st.sun) * sunK, b(st.sun) * sunK)
+            gl.activeTexture(GL.TEXTURE0); gl.bindTexture(GL.TEXTURE_2D_ARRAY, albTex); gl.uniform1i(liqP.u("uAlb"), 0)
+            gl.activeTexture(GL.TEXTURE0 + 1); gl.bindTexture(GL.TEXTURE_2D_ARRAY, surfTex); gl.uniform1i(liqP.u("uSurf"), 1)
+            gl.activeTexture(GL.TEXTURE0)
             gl.uniform3f(liqP.u("uSky"), r(st.sky) * amb, g(st.sky) * amb, b(st.sky) * amb)
             gl.uniform3f(liqP.u("uGround"), r(st.ground) * amb, g(st.ground) * amb, b(st.ground) * amb)
             gl.uniform4f(liqP.u("uFog"), r(fogC), g(fogC), b(fogC), fogD)
@@ -433,6 +542,14 @@ class Render3D(private val gl: Gl) {
         drawCalls += 2
         gl.depthMask(true); gl.disable(GL.BLEND)
         gl.invalidateFramebuffer(GL.FRAMEBUFFER, GL.DEPTH_ATTACHMENT)
+        if (msMode == 2) {
+            // resolve the samples into the scene texture
+            gl.bindFramebuffer(GL.READ_FRAMEBUFFER, msFbo)
+            gl.bindFramebuffer(GL.DRAW_FRAMEBUFFER, sceneFbo)
+            gl.blitFramebuffer(0, 0, tw, th, 0, 0, tw, th, GL.COLOR_BUFFER_BIT, GL.NEAREST)
+            gl.invalidateFramebuffer(GL.READ_FRAMEBUFFER, GL.COLOR_ATTACHMENT0)
+            drawCalls++
+        }
 
         // ---- bloom and the final image
         gl.disable(GL.DEPTH_TEST)
@@ -457,8 +574,11 @@ class Render3D(private val gl: Gl) {
         val gs = max(r(st.sky), max(g(st.sky), b(st.sky))).coerceAtLeast(0.01f)
         gl.uniform3f(compP.u("uGrade"), r(st.sky) / gs, g(st.sky) / gs, b(st.sky) / gs)
         gl.uniform1f(compP.u("uTime"), time % 100f)
-        gl.uniform1f(compP.u("uVignette"), if (dark) 1.5f else 0.95f)
+        gl.uniform1f(compP.u("uVignette"), if (dark) 1.3f else 0.6f)
         gl.uniform4f(compP.u("uFlash"), 1f, 1f, 1f, 0f)
+        // contrast-adaptive sharpening: crisp texture detail, stronger when the scene was rendered smaller
+        gl.uniform2f(compP.u("uSrc"), 1f / tw, 1f / th)
+        gl.uniform1f(compP.u("uSharp"), (0.45f + (1f - tw / w.toFloat()) * 2.5f).coerceIn(0.45f, 1f))
         gl.drawArrays(GL.TRIANGLES, 0, 3)
         drawCalls += 7
         gl.bindVertexArray(0)
@@ -524,6 +644,8 @@ class Render3D(private val gl: Gl) {
         candX[candN] = x; candY[candN] = y; candZ[candN] = z; candC[candN] = col; candK[candN] = k; candR[candN] = r; candS[candN] = prio; candN++
     }
     private val usedL = BooleanArray(96)
+    /** Which candidate / which of this frame's lights is each hero's own glow (-1: none). */
+    private val heroCand = IntArray(2); private val heroLight = intArrayOf(-1, -1)
 
     private fun gatherLights(view: View3D, sim: Sim, time: Float, max: Int, dark: Boolean, local: Int) {
         candN = 0
@@ -534,14 +656,17 @@ class Render3D(private val gl: Gl) {
         val fx = cam.tx + cam.fwdX * 3.5f; val fy = cam.ty; val fz = cam.tz + cam.fwdZ * 3.5f
         // the heroes glow
         for (p in 0..1) {
+            heroCand[p] = -1
             if (sim.phase == Sim.DEAD && sim.deadWho == p) continue
             val a = view.anim[p]
             val x = (if (a.rx.isNaN()) sim.px[p] else a.rx) + Phys.PW / 2; val y = -((if (a.ry.isNaN()) sim.py[p] else a.ry) + Phys.PH * 0.55f)
             val z = if (a.rx.isNaN()) sim.pz[p] else a.rz
             val ch = models.chars[p][0]
             val own = local < 0 || p == local
+            val before = candN
             if (dark) cand(x, y + 0.4f, z + 0.3f, if (p == ION) 0xBFEFFF else 0xE8FFC0, if (own) 2.6f else 1.6f, if (own) 7f else 4.5f, 4f)
             else cand(x, y + 0.3f, z + 0.3f, ch.glow, 0.8f * ch.glowK, 3.2f, 3f)
+            if (candN > before) heroCand[p] = before
         }
         // exits
         for (e in lv.exits) cand(e.x + 0.5f, -(e.y + 1.1f), 0f, if (e.element == ION) 0x3FD8FF else 0x9BEA4C, 1.8f, 5f, 2f)
@@ -572,12 +697,14 @@ class Render3D(private val gl: Gl) {
             candS[i] = s0
         }
         lN = 0
+        heroLight[0] = -1; heroLight[1] = -1
         java.util.Arrays.fill(usedL, false)
         while (lN < max && lN < 8) {
             var best = -1; var bs = 0f
             for (i in 0 until candN) if (!usedL[i] && candS[i] > bs) { bs = candS[i]; best = i }
             if (best < 0) break
             usedL[best] = true
+            for (p in 0..1) if (best == heroCand[p]) heroLight[p] = lN
             lPos[lN * 4] = candX[best]; lPos[lN * 4 + 1] = candY[best]; lPos[lN * 4 + 2] = candZ[best]; lPos[lN * 4 + 3] = candR[best]
             val c = candC[best]; val k = candK[best]
             lCol[lN * 4] = r(c) * k; lCol[lN * 4 + 1] = g(c) * k; lCol[lN * 4 + 2] = b(c) * k; lCol[lN * 4 + 3] = 1f
@@ -591,6 +718,16 @@ class Render3D(private val gl: Gl) {
         gl.uniformMatrix4fv(lit.u("uModel"), m)
         M4.normal(mNorm, m)
         gl.uniformMatrix3fv(lit.u("uNormal"), mNorm)
+    }
+
+    private var fadeX = 0f; private var fadeY = 0f; private var fadeZ = 0f; private var fadeR = 0f
+    /**
+     * [on]: what is drawn next never dissolves in front of the hero (hazards, pickups: you must see
+     * them), only right at the camera; off: back to dissolving what stands in the way.
+     */
+    private fun solid(on: Boolean) {
+        if (depthPass) return
+        if (on) gl.uniform4f(lit.u("uFade"), 0f, 0f, 0f, -1f) else gl.uniform4f(lit.u("uFade"), fadeX, fadeY, fadeZ, fadeR)
     }
 
     private fun tint(rr: Float, gg: Float, bb: Float, add: Float = 0f) { if (!depthPass) gl.uniform4f(lit.u("uTint"), rr, gg, bb, add) }
@@ -685,7 +822,8 @@ class Render3D(private val gl: Gl) {
             if (!vis(cx + 0.5f, -(cy + 0.5f), 0.8f)) continue
             at(md.lock, cx + 0.5f, -(cy + 0.5f), 0f)
         }
-        // hazards that move: all of them span the band
+        // hazards that move: all of them span the band (and they never fade out of sight)
+        solid(true)
         lv.saws.forEachIndexed { i, _ ->
             val sx = sim.sawX(i, t); val sy = sim.sawY(i, t)
             if (vis(sx, -sy, 0.6f)) at(md.saw, sx, -sy, 0f, rz = -time * 22f)
@@ -741,7 +879,7 @@ class Render3D(private val gl: Gl) {
             val lean = ((sim.dnZ[i] - sim.prevDnZ[i]) * 60f / 3.4f).coerceIn(-1f, 1f) * 0.35f
             at(md.drone, cx, -cy + bob, z, ry = yaw, rx = lean * cos(yaw), rz = lean * sin(yaw) + sin(time * 0.9f + i * 2f) * 0.08f)
         }
-        if (shadowOnly) return
+        if (shadowOnly) { solid(false); return }
         // mechanisms on the floor
         lv.plates.forEachIndexed { i, o ->
             if (!vis(o.x + o.w / 2, -(o.y + 1f), o.w)) return@forEachIndexed
@@ -828,6 +966,7 @@ class Render3D(private val gl: Gl) {
         }
         // the chain of chained levels
         if (lv.rope && lv.tether > 0f) drawChain(view, sim, time)
+        solid(false)
     }
 
     var ghostGems = 0L
@@ -893,6 +1032,7 @@ class Render3D(private val gl: Gl) {
             val cm = models.chars[p][skins[p].coerceIn(0, Skins.COUNT - 1)]
             val fx = a.rx + Phys.PW / 2; val fy = -(a.ry + Phys.PH); val fz = a.rz
             if (!visAt(fx, fy + 0.5f, fz, 1f)) continue
+            if (!depthPass) gl.uniform1i(lit.u("uSkipL"), heroLight[p])
             val moving = abs(a.vx) > 0.5f || abs(a.vz) > 0.5f
             val yaw = if (a.yaw.isNaN()) (if (a.face < 0f) -PI.toFloat() / 2 else PI.toFloat() / 2) else a.yaw
             val sp = (a.spawnT / 0.45f).coerceIn(0f, 1f)
@@ -934,6 +1074,7 @@ class Render3D(private val gl: Gl) {
                 mesh(cm.parts[part], partM)
             }
         }
+        if (!depthPass) gl.uniform1i(lit.u("uSkipL"), -1)
     }
 
     // ================================================================ glows
@@ -956,11 +1097,11 @@ class Render3D(private val gl: Gl) {
         }
     }
 
-    private fun floorBelow(lv: Level, x: Float, y: Float): Float {
+    private fun floorBelow(lv: Level, x: Float, y: Float, maxN: Int = 8): Float {
         val cx = floor(x).toInt()
         var cy = floor(y - 0.01f).toInt().coerceAtLeast(-1)
         var n = 0
-        while (n < 8) {
+        while (n < maxN) {
             val t = lv.tile(cx, cy)
             if (t == T.SOLID || t == T.ICE || t == T.CONV_L || t == T.CONV_R || t == T.CRUMBLE || t == T.LOCK || t == T.ONEWAY || t == T.FAKE)
                 return if (t == T.ONEWAY) cy.toFloat() + 0.0f else cy.toFloat()
@@ -1041,7 +1182,14 @@ class Render3D(private val gl: Gl) {
         lv.lasers.forEachIndexed { i, o ->
             if (o.blinkOn > 0f && sim.diff != Diff.NORMAL) {
                 val w = sim.blinkWarn(o)
-                if (w > 0f) for (z in Z3.ROW3) gb.blob(o.x + 0.5f, -(o.y + 0.5f), z, 0.5f, 0xFFD23A, 0.6f * w * (0.5f + 0.5f * sin(time * 40f)), Gl3Fx.RING)
+                if (w > 0f) {
+                    // about to switch on: the lens flickers yellow along the whole band
+                    val ddx = when (o.dir) { 0 -> 1f; 2 -> -1f; else -> 0f }; val ddy = when (o.dir) { 1 -> 1f; 3 -> -1f; else -> 0f }
+                    val lx = o.x + 0.5f + ddx * 0.42f; val ly = o.y + 0.5f + ddy * 0.42f
+                    val k = w * (0.5f + 0.5f * sin(time * 40f))
+                    gb.beam(lx, -ly, -Z3.ZW, lx, -ly, Z3.ZW, 0.35f, 0xFFD23A, 0.7f * k, Gl3Fx.BEAM)
+                    gb.beam(lx, -ly, -Z3.ZW, lx, -ly, Z3.ZW, 0.08f, 0xFFF2B0, k, Gl3Fx.HARD_BEAM)
+                }
             }
             val len = sim.laserLen[i]
             if (len <= 0f) return@forEachIndexed
@@ -1049,14 +1197,14 @@ class Render3D(private val gl: Gl) {
             val sx = o.x + 0.5f + ddx * 0.5f; val sy = o.y + 0.5f + ddy * 0.5f
             val ex = sx + ddx * len; val ey = sy + ddy * len
             if (!vis((sx + ex) / 2, -(sy + ey) / 2, len / 2 + 0.5f)) return@forEachIndexed
-            laserFence(view.particles, sx, sy, ex, ey, time, i, Z3.ROW7)
+            laserFence(view.particles, sx, sy, ex, ey, time, i)
         }
         lv.spinLasers.forEach { o ->
             val a0 = sim.spinAngle(o, t)
             for (bm in 0 until o.need) {
                 val a = a0 + bm * 6.2831855f / o.need; val ax = cos(a); val ay = sin(a)
                 val len = sim.beamLen(o, a)
-                laserFence(view.particles, o.x + ax * 0.46f, o.y + ay * 0.46f, o.x + ax * len, o.y + ay * len, time, bm, Z3.ROW3)
+                laserFence(view.particles, o.x + ax * 0.46f, o.y + ay * 0.46f, o.x + ax * len, o.y + ay * len, time, bm)
             }
         }
         // receivers that see their beam
@@ -1259,10 +1407,22 @@ class Render3D(private val gl: Gl) {
                 gb.flat(cx, by + 0.03f, 0f, r0, H - 0.1f, 0xFF3C28, 0.15f + 0.3f * k, Gl3Fx.SHEET, 0.6f)
             } else gb.flat(cx, by + 0.012f, sim.mineGapZ(i), 0.42f, Sim.MINE_GAP - Sim.MINE_TRIG, 0x9AF8C0, 0.1f + 0.04f * sin(time * 2f + i), Gl3Fx.SHEET, 0.5f)
         }
-        // drones: a red halo and a burning thruster under each
+        // drones: a red halo and a burning thruster under each; in the air it is hard to tell how
+        // far away something is, so each one also marks the floor right below it (shadow, red ring,
+        // a faint scan line down to it): that is where it is
         if (sim.dronesActive) lv.drones.forEachIndexed { i, _ ->
-            val cx = sim.droneX(i, t); val cy = -sim.droneY(i, t) + sin(time * 3.1f + i) * 0.05f
+            val my = sim.droneY(i, t)
+            val cx = sim.droneX(i, t); val cy = -my + sin(time * 3.1f + i) * 0.05f
             val z = view.lerpSnap(sim.prevDnZ[i], sim.dnZ[i])
+            val fy = floorBelow(lv, cx, my + Sim.DRONE_R, 14)
+            val hgt = fy - my
+            if (hgt > 0.2f && hgt < 13f && visAt(cx, -fy, z, 1f)) {
+                val k = 1f - hgt / 13f
+                gb.flat(cx, -fy + 0.03f, z, 0.55f, 0.55f, 0x000000, 0.6f * k, Gl3Fx.BLOB, 0f)
+                gb.flat(cx, -fy + 0.033f, z, Sim.DRONE_R + 0.1f, Sim.DRONE_R + 0.1f, 0xFF2020, 0.18f + 0.12f * k, Gl3Fx.SHEET, 0.2f)
+                gb.flat(cx, -fy + 0.035f, z, Sim.DRONE_R + 0.14f, Sim.DRONE_R + 0.14f, 0xFF3030, 0.55f + 0.4f * k, Gl3Fx.RING, 0.5f)
+                gb.beam(cx, cy - 0.32f, z, cx, -fy + 0.05f, z, 0.06f, 0xFF4040, 0.16f + 0.12f * k, Gl3Fx.BEAM, 0.2f)
+            }
             if (!visAt(cx, cy, z, 1f)) return@forEachIndexed
             gb.blob(cx, cy, z, 0.75f, 0xFF3C3C, 0.25f, Gl3Fx.BLOB)
             gb.beam(cx, cy - 0.24f, z, cx, cy - 0.55f - 0.06f * sin(time * 40f + i), z, 0.14f, 0xFFAA5A, 0.7f, Gl3Fx.BEAM)
@@ -1330,16 +1490,24 @@ class Render3D(private val gl: Gl) {
         }
     }
 
-    /** A laser fence: beams at each depth in [zs] (glow, white-hot core), a faint sheet between them, sparks where it hits. */
-    private fun laserFence(pt: Particles3, sx: Float, sy: Float, ex: Float, ey: Float, time: Float, i: Int, zs: FloatArray) {
-        val w = 0.2f + 0.05f * sin(time * 30f + i)
-        glows.sheet(sx, -sy, ex, -ey, zs[0] - 0.3f, zs[zs.size - 1] + 0.3f, 0xFF3B5C, 0.14f, Gl3Fx.SHEET, 0.5f)
-        for (z in zs) {
-            glows.beam(sx, -sy, z, ex, -ey, z, w * 1.5f, 0xFF3B5C, 0.4f, Gl3Fx.BEAM)
-            glows.beam(sx, -sy, z, ex, -ey, z, w * 0.45f, 0xFFB0C0, 1f, Gl3Fx.HARD_BEAM)
-            glows.blob(ex, -ey, z, 0.28f, 0xFFFFFF, 0.8f, Gl3Fx.BLOB)
+    /**
+     * A laser: one wall of light across the whole band (it kills wherever you cross it, so it must
+     * look that way): a dense curtain of beams, hot edges marking where the wall ends, a burning
+     * line and sparks where it hits.
+     */
+    private fun laserFence(pt: Particles3, sx: Float, sy: Float, ex: Float, ey: Float, time: Float, i: Int) {
+        val z0 = -Z3.ZW; val z1 = Z3.ZW
+        val fl = 0.9f + 0.1f * sin(time * 30f + i)
+        glows.sheet(sx, -sy, ex, -ey, z0, z1, 0xFF3B5C, 0.5f * fl, Gl3Fx.CURTAIN, 0.6f, (time * 0.9f + i * 0.37f) % 1f)
+        glows.sheet(sx, -sy, ex, -ey, z0 - 0.15f, z1 + 0.15f, 0xFF3B5C, 0.12f, Gl3Fx.SHEET, 0.4f)
+        for (z in floatArrayOf(z0 + 0.04f, z1 - 0.04f)) {
+            glows.beam(sx, -sy, z, ex, -ey, z, 0.3f, 0xFF3B5C, 0.45f, Gl3Fx.BEAM)
+            glows.beam(sx, -sy, z, ex, -ey, z, 0.09f, 0xFFB0C0, 1f, Gl3Fx.HARD_BEAM)
         }
-        if (pt.rnd() < 0.5f) pt.add(ex, ey, zs[(pt.rnd() * zs.size).toInt().coerceIn(0, zs.size - 1)], (pt.rnd() - 0.5f) * 3f, (pt.rnd() - 0.5f) * 3f, (pt.rnd() - 0.5f) * 2f, 0.3f, 0.05f, 0xFF3B5C)
+        // where it hits: a burning seam across the band
+        glows.beam(ex, -ey, z0, ex, -ey, z1, 0.22f * fl, 0xFFD0DA, 0.85f, Gl3Fx.HARD_BEAM)
+        glows.beam(ex, -ey, z0, ex, -ey, z1, 0.6f, 0xFF3B5C, 0.35f, Gl3Fx.BEAM)
+        if (pt.rnd() < 0.6f) pt.add(ex, ey, (pt.rnd() * 2f - 1f) * (Z3.ZW - 0.2f), (pt.rnd() - 0.5f) * 3f, (pt.rnd() - 0.5f) * 3f, (pt.rnd() - 0.5f) * 2f, 0.3f, 0.05f, 0xFF3B5C)
     }
 
     // ================================================================ colour helpers

@@ -17,6 +17,11 @@ object Gl3Fx {
     const val DOT = 7
     /** Even light with soft edges: curtains, fences, strips across the band. */
     const val SHEET = 8
+    /**
+     * A wall of laser light across the band (on a [GlowBatch.sheet]): a dense row of beams over an
+     * even glow, energy running along them. Reads as what it is: no gap anywhere to slip through.
+     */
+    const val CURTAIN = 9
 }
 
 /**

@@ -720,12 +720,12 @@ class World3(val level: Level, val diff: Int) {
         mb.color(0x3A3E46).mat(Lay.METAL, 0.35f, 0f, 0.9f)
         mb.push().translate(cx + 0.5f, -(cy + 0.5f), 0f).rotZ(-dir * PI.toFloat() / 2)
         mb.bevelBox(-0.12f, 0f, 0f, 0.3f, 0.3f, Z3.ZW, 0.05f)
-        for (z in Z3.ROW7) {
-            mb.color(0x22242A).mat(Lay.METAL, 0.35f, 0f, 0.9f)
-            mb.push().translate(0.2f, 0f, z).rotZ(-PI.toFloat() / 2); mb.cylinder(0.13f, 0.09f, 0f, 0.18f, 10); mb.pop()
-            mb.color(col).mat(Lay.SMOOTH, 0.3f, 0.8f, 0f, Mode.UNLIT)
-            mb.push().translate(0.39f, 0f, z).rotZ(-PI.toFloat() / 2); mb.cylinder(0.065f, 0.065f, 0f, 0.015f, 8); mb.pop()
-        }
+        // one lens slit across the whole band: the beam is a single wall of light
+        mb.color(0x22242A).mat(Lay.METAL, 0.35f, 0f, 0.9f)
+        mb.bevelBox(0.27f, 0f, 0f, 0.1f, 0.15f, Z3.ZW - 0.06f, 0.03f)
+        for (k in -5..5) mb.box(0.17f, -0.19f, k * 0.7f - 0.035f, 0.385f, 0.19f, k * 0.7f + 0.035f)
+        mb.color(col).mat(Lay.SMOOTH, 0.3f, 0.8f, 0f, Mode.UNLIT)
+        mb.box(0.37f, -0.055f, -Z3.ZW + 0.1f, 0.38f, 0.055f, Z3.ZW - 0.1f)
         mb.pop()
     }
 
@@ -1040,6 +1040,47 @@ class World3(val level: Level, val diff: Int) {
         quads(mb, base, nu, nv, flip)
     }
 
+    /**
+     * A smooth mountain, volcano or stalagmite: a polar grid whose flanks are cut by gullies running
+     * down from the top (no facets, no pyramids). [crater] (a fraction of [r]) hollows out the top.
+     */
+    private fun mound(mb: MeshBuilder, x: Float, y: Float, z: Float, r: Float, h: Float, crater: Float, col: Int, sd: Int, seg: Int = 64) {
+        val outer = 10
+        val rings = outer + if (crater > 0f) 2 else 0
+        val nu = seg + 1
+        val p = FloatArray(nu * rings * 3); val cl = IntArray(nu * rings)
+        val rim = crater * r
+        // gullies as fine as the grid can carry round the cone
+        val gf = seg / 10f
+        for (j in 0 until rings) {
+            val d0: Float; val y0: Float; val flank: Float
+            if (j < outer) {
+                val t = j / (outer - 1f)
+                d0 = lerp(r, rim, t)
+                // concave flanks that flare out at the foot
+                y0 = h * Math.pow(t.toDouble(), 1.7).toFloat()
+                flank = sin(PI.toFloat() * t.coerceIn(0.08f, 0.92f))
+            } else {
+                // the crater: a short inner wall down to a flat floor
+                val k = j - outer + 1
+                d0 = rim * (if (k == 1) 0.67f else 0.53f); y0 = h * (if (k == 1) 0.9f else 0.88f); flank = 0.3f
+            }
+            for (i in 0 until nu) {
+                val a = (i % seg) * 2f * PI.toFloat() / seg
+                val ca = cos(a); val sa = sin(a)
+                // a round silhouette (only gentle lobes) cut by many fine gullies
+                val lobe = vnoise(ca * 1.3f + sd * 0.37f, sa * 1.3f, 300 + sd)
+                val gully = vnoise(ca * gf + sd * 0.71f, sa * gf + j * 0.1f, 310 + sd) * 0.65f + vnoise(ca * gf * 1.9f, sa * gf * 1.9f + j * 0.2f, 320 + sd) * 0.35f
+                val rr = d0 * (1f + (lobe - 0.5f) * 0.18f + (gully - 0.5f) * 0.24f * flank)
+                val yy = y0 + (gully - 0.5f) * h * 0.035f * flank
+                val k = (j * nu + i) * 3
+                p[k] = x + rr * sa; p[k + 1] = y + yy; p[k + 2] = z + rr * ca
+                cl[j * nu + i] = mulC(col, 0.72f + 0.34f * gully + 0.1f * (y0 / h.coerceAtLeast(0.1f)))
+            }
+        }
+        sheet(mb, nu, rings, p, cl, false, false, 0.2f)
+    }
+
     private var seed = level.index * 7919 + 17
     private fun rnd(): Float { seed = seed * 1103515245 + 12345; return ((seed ushr 8) and 0xFFFF) / 65536f }
 
@@ -1047,12 +1088,17 @@ class World3(val level: Level, val diff: Int) {
     private fun landH(x: Float, z: Float): Float {
         val q = z - H
         val amp = when (world) { 2 -> 0.25f; 1 -> 1.5f; else -> 1.1f }
-        val hills = ((vnoise(x * 0.045f, q * 0.045f, 81) - 0.5f) * 6f + (vnoise(x * 0.13f, q * 0.13f, 83) - 0.5f) * 1.8f) * amp
+        val hills = ((vnoise(x * 0.045f, q * 0.045f, 81) - 0.5f) * 6f + (vnoise(x * 0.13f, q * 0.13f, 83) - 0.5f) * 1.8f +
+            (vnoise(x * 0.33f, q * 0.33f, 84) - 0.5f) * 0.6f) * amp
         val river = -5f * ss(40f, 62f, q) * (1f - ss(88f, 110f, q))
         val tall = when (world) { 0 -> 110f; 2 -> 18f; 1 -> 45f; else -> 52f }
         val rn = vnoise(x * 0.018f, q * 0.012f, 87)
+        // ridges on ridges: crags and gullies instead of smooth pyramids
         val ridged = 1f - abs(vnoise(x * 0.05f, q * 0.03f, 89) * 2f - 1f)
-        val rise = ss(125f, 320f, q) * tall * (0.55f + 0.45f * rn) + ss(150f, 300f, q) * ridged * tall * 0.25f
+        val ridged2 = 1f - abs(vnoise(x * 0.11f, q * 0.07f, 85) * 2f - 1f)
+        val ridged3 = 1f - abs(vnoise(x * 0.23f, q * 0.15f, 86) * 2f - 1f)
+        val crag = ridged * 0.25f + ridged * ridged2 * 0.14f + ridged2 * ridged3 * 0.05f
+        val rise = ss(125f, 320f, q) * tall * (0.55f + 0.45f * rn) + ss(150f, 300f, q) * crag * tall
         return valleyY + hills * ss(4f, 25f, q).coerceAtLeast(0.3f) + river + rise
     }
 
@@ -1064,11 +1110,11 @@ class World3(val level: Level, val diff: Int) {
         val xs = ArrayList<Float>()
         run {
             val left = ArrayList<Float>(); var p = -M.toFloat(); var s = 0.25f
-            while (p > xa) { p -= s; left += max(p, xa); s = if (s < 1f) 1.5f else min(s * 1.35f, 14f) }
+            while (p > xa) { p -= s; left += max(p, xa); s = if (s < 1f) 1.5f else min(s * 1.2f, 6f) }
             left.reverse(); xs += left
         }
         for (i in -M..cols + M) xs += i.toFloat()
-        run { var p = (cols + M).toFloat(); var s = 0.25f; while (p < xb) { p += s; xs += min(p, xb); s = if (s < 1f) 1.5f else min(s * 1.35f, 14f) } }
+        run { var p = (cols + M).toFloat(); var s = 0.25f; while (p < xb) { p += s; xs += min(p, xb); s = if (s < 1f) 1.5f else min(s * 1.2f, 6f) } }
         val nx = xs.size
         val gridBot = -(rows + D).toFloat()
         val edgeL = spurH[0].toFloat(); val edgeR = spurH[2 * M - 1].toFloat()
@@ -1129,7 +1175,8 @@ class World3(val level: Level, val diff: Int) {
         // ---- the valley and the far mountains
         val lakeY = valleyY - 1.6f
         if (world != 4) {
-            val zs = floatArrayOf(11f, 14f, 18f, 24f, 32f, 43f, 57f, 75f, 98f, 128f, 165f, 210f, 265f, 330f)
+            // rows out to the horizon, closer together than before: the mountains get real shapes
+            val zs = FloatArray(32) { 11f * Math.pow(30.0, it / 31.0).toFloat() }
             val nz = zs.size
             val p = FloatArray(nx * nz * 3); val cl = IntArray(nx * nz)
             for (j in 0 until nz) for (i in 0 until nx) {
@@ -1177,16 +1224,17 @@ class World3(val level: Level, val diff: Int) {
                         if (h > 10f) farGlows += Glow3(x, y + h * 0.6f, z, h * 0.45f, st.accent)
                     } else {
                         val r = 1f + rnd() * 2.5f; val h = 4f + rnd() * 10f
-                        mb.color(mulC(st.landCol, 1.1f)).mat(st.landLayer, 0.95f)
-                        mb.push().translate(x, y - 0.4f, z); mb.cone(r, 0f, h, 7); mb.pop()
+                        mb.mat(st.landLayer, 0.95f)
+                        mound(mb, x, y - 0.4f, z, r, h, 0f, mulC(st.landCol, 1.1f), made, 20)
                     }
                 }
                 1 -> { // smoking cones with lava in the crater, basalt stacks
                     if (rnd() < 0.35f) {
                         val r = 8f + rnd() * 12f; val h = 7f + rnd() * 12f
-                        mb.color(st.peakCol).mat(st.landLayer, 0.95f)
-                        mb.push().translate(x, y - 1f, z); mb.lathe(floatArrayOf(r, 0f, r * 0.55f, h * 0.55f, r * 0.17f, h, r * 0.12f, h * 0.94f), 12)
-                        mb.color(0xFF7A2A).mat(Lay.SMOOTH, 0.5f, 1f, 0f, Mode.UNLIT); mb.disc(r * 0.125f, h * 0.95f, 10, true); mb.pop()
+                        mb.mat(st.landLayer, 0.95f)
+                        mound(mb, x, y - 1f, z, r, h, 0.15f, st.peakCol, made)
+                        mb.color(0xFF7A2A).mat(Lay.SMOOTH, 0.5f, 1f, 0f, Mode.UNLIT)
+                        mb.push().translate(x, y - 1f, z); mb.disc(r * 0.09f, h * 0.885f, 16, true); mb.pop()
                         farGlows += Glow3(x, y + h + 0.5f, z, r * 0.7f, 0xFF6A20)
                     } else {
                         val r = 0.8f + rnd() * 1.6f; val h = 2f + rnd() * 7f

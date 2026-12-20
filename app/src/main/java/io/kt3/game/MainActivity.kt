@@ -217,7 +217,7 @@ class GameView(ctx: Context) : SurfaceView(ctx), SurfaceHolder.Callback {
         if (egl.failed) { a.fail3d("no EGL / OpenGL ES 3 context"); return }
         if (!egl.makeCurrent()) return
         // full refresh rate (90/120/144 Hz) unless the player capped it at 60
-        egl.interval(if (a.cap60 && refreshHz > 100f) 2 else 1)
+        egl.interval(if ((a.cap60 || a.halfRate3d) && refreshHz > 100f) 2 else 1)
         egl.size(size3)
         if (size3[0] <= 0 || size3[1] <= 0) return
         val gl = gl3 ?: AndroidGl().also {

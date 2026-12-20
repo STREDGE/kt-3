@@ -61,12 +61,15 @@ uniform vec3 uGround;
 uniform highp vec4 uLPos[8];
 uniform vec4 uLCol[8];
 uniform int uLN;
+uniform int uSkipL;
 uniform vec4 uFog;
 uniform highp vec4 uFade;
 uniform vec4 uTint;
 uniform vec4 uShadowP;
 uniform float uExposure;
 uniform float uBump;
+uniform float uDetail;
+uniform float uDetK[16];
 uniform highp float uTime;
 in highp vec3 vPos;
 in vec3 vNor;
@@ -111,23 +114,40 @@ void main() {
             float keep = max(smoothstep(uFade.w * 0.45, uFade.w, d), smoothstep(0.72, 0.9, t));
             if (bayer(mod(floor(gl_FragCoord.xy), 4.0)) > keep + 0.02) discard;
         }
+    } else if (uFade.w < 0.0) {
+        // a hero stays solid; it only thins out when the camera is right inside it
+        float keep = smoothstep(0.3, 0.75, length(vPos - uCam));
+        if (keep < 1.0 && bayer(mod(floor(gl_FragCoord.xy), 4.0)) > keep) discard;
     }
     float fl = floor(vMat.a * 255.0 + 0.5);
     float mode = floor(fl / 16.0);
     float metal = (fl - mode * 16.0) / 15.0;
-    highp vec3 tc = vec3(vUv, floor(vMat.r * 255.0 + 0.5));
+    float lay = floor(vMat.r * 255.0 + 0.5);
+    highp vec3 tc = vec3(vUv, lay);
     vec4 al = texture(uAlb, tc);
     vec4 sf = texture(uSurf, tc);
+    highp vec3 Vh = uCam - vPos;
+    highp float dist = length(Vh);
+    vec2 nxy = (sf.xy * 2.0 - 1.0) * uBump;
+    if (uDetail > 0.0) {
+        // close up, a second layer of grit at four times the density keeps every surface sharp
+        // where the material texture alone would be magnified into mush
+        highp vec3 dc = vec3(vUv * 4.31 + vec2(0.37, 0.71), 13.0);
+        vec4 da = texture(uAlb, dc);
+        vec4 ds = texture(uSurf, dc);
+        float dk = uDetail * uDetK[int(lay)] * (1.0 - smoothstep(2.5, 11.0, dist));
+        nxy += (ds.xy * 2.0 - 1.0) * dk;
+        al.rgb *= 1.0 + (da.r * 2.0 - 1.0) * dk * 0.7;
+        sf.w *= 1.0 - (1.0 - ds.w) * dk * 0.6;
+    }
     vec3 N = normalize(vNor);
     if (!gl_FrontFacing) N = -N;
     vec3 T = abs(N.y) > 0.9 ? vec3(1.0, 0.0, 0.0) : normalize(cross(vec3(0.0, 1.0, 0.0), N));
     vec3 B = cross(N, T);
-    vec2 nxy = (sf.xy * 2.0 - 1.0) * uBump;
     vec3 n = normalize(N + T * nxy.x + B * nxy.y);
     float rough = clamp(vMat.g * (0.55 + 0.6 * sf.z), 0.04, 1.0);
     vec3 base = al.rgb * vCol.rgb * uTint.rgb;
     float ao = vCol.a * mix(1.0, sf.w, 0.85);
-    highp vec3 Vh = uCam - vPos;
     vec3 V = normalize(Vh);
     float NdV = max(dot(n, V), 0.0);
     vec3 F0 = mix(vec3(0.04), base, metal);
@@ -150,6 +170,7 @@ void main() {
     // point lights
     for (int i = 0; i < 8; i++) {
         if (i >= uLN) break;
+        if (i == uSkipL) continue; // a hero's own glow lights the world around it, not itself
         highp vec3 d = uLPos[i].xyz - vPos;
         highp float d2 = dot(d, d);
         float r = uLPos[i].w;
@@ -162,11 +183,11 @@ void main() {
         col += (dif * nl + Fr * sp * nl) * uLCol[i].rgb * f;
     }
     float em = vMat.b * 4.0;
-    highp float dist = length(Vh);
     if (mode == 1.0) {
-        // light from inside: a bright heart, a coloured rim
+        // light from inside: a bright heart, a deeper rim — kept short of white, so the colour
+        // and the shape (eyes, face) stay readable instead of burning out into a blob
         float k = NdV * NdV;
-        col += base * (0.16 + 0.8 * k) * (0.5 + em) + base * pow(1.0 - NdV, 2.0) * 0.5;
+        col += base * (0.12 + 0.55 * k) * (0.45 + em) + base * pow(1.0 - NdV, 2.0) * 0.35;
     } else if (mode == 3.0) {
         col = base * (0.5 + em);
     } else if (mode == 5.0) {
@@ -185,14 +206,26 @@ void main() {
         float sd = max(dot(wr, uSunDir), 0.0);
         col = base * (0.3 + em) + mirror * wf * 0.85 + uSunCol * (pow(sd, 400.0) * 3.0 + pow(sd, 24.0) * 0.18 * wf);
     } else if (mode == 8.0) {
-        // lava: hot cracks between drifting plates of dark crust
-        highp vec2 q = vPos.xz * 0.11;
-        highp float t = uTime * 0.03;
-        float c1 = sin(q.x + sin(q.y * 0.9 + t) * 1.7) * sin(q.y * 1.1 + sin(q.x * 0.8 - t) * 1.7);
-        float c2 = sin(q.x * 2.7 - q.y * 1.9 + t * 3.0) * 0.3 + sin(q.y * 4.1 + q.x * 1.3 - t * 2.0) * 0.12;
-        float crust = smoothstep(0.08, 0.5, abs(c1 + c2));
-        float pulse = 0.85 + 0.15 * sin(uTime * 0.7 + q.x * 3.0);
-        col = base * mix((1.1 + em * 0.5) * pulse, 0.16, crust) + vec3(0.05, 0.018, 0.01) * crust;
+        // lava: plates of dark crust drifting on the melt at two scales; the cracks between
+        // them glow, wider and hotter (towards yellow) where the crust has thinned, and the
+        // lake breathes slowly
+        highp vec2 q = vPos.xz;
+        highp vec2 l1 = q * 0.045 + fract(vec2(0.0021, 0.0013) * uTime);
+        highp vec2 l2 = mat2(0.8, 0.6, -0.6, 0.8) * q * 0.115 + fract(vec2(-0.0017, 0.0029) * uTime);
+        float eA = 1.0 - texture(uSurf, vec3(l1, 14.0)).w;
+        float eB = 1.0 - texture(uSurf, vec3(l2, 14.0)).w;
+        float hA = texture(uAlb, vec3(l1 * 0.37 + 0.21, 14.0)).a;
+        float hB = texture(uAlb, vec3(l2, 14.0)).a;
+        // where the crust has thinned the cracks open wide, and in the hottest spots it is gone
+        float thin = smoothstep(0.3, 0.62, hA);
+        float open = smoothstep(0.52, 0.7, hA);
+        float melt = max(open, max(smoothstep(0.72 - 0.5 * thin, 1.0, eA), smoothstep(0.9 - 0.45 * thin, 1.0, eB) * 0.85));
+        float pulse = 0.82 + 0.18 * sin(uTime * 0.6 + q.x * 0.21 + q.y * 0.13);
+        vec3 hot = base * (1.15 + em * 0.5) * pulse + vec3(0.6, 0.32, 0.05) * (melt * thin) * pulse;
+        // the crust: dark slag, plate by plate a little different, glowing red near the cracks
+        vec3 crust = vec3(0.07, 0.052, 0.046) * (0.7 + 0.6 * hB) * (mix(uGround, uSky, 0.6) + uSunCol * max(ndl, 0.0) * sh) * ao;
+        crust += base * (0.05 + 0.3 * max(eA, eB) * (0.3 + thin)) * pulse;
+        col = mix(crust, hot, smoothstep(0.2, 0.7, melt));
     }
     if (mode >= 7.0) {
         // (water and lava are finished above)
@@ -203,7 +236,7 @@ void main() {
         // a soft rim of sky light keeps shapes readable against the dark
         col += (uSky * 1.4 + uSunCol * 0.15) * pow(1.0 - NdV, 4.0) * ao * 0.4 * (1.0 - rough * 0.5);
     }
-    if (mode != 3.0 && mode < 7.0) col += base * em;
+    if (mode != 3.0 && mode != 1.0 && mode < 7.0) col += base * em;
     col += base * uTint.a;
     float fog = 1.0 - exp(-dist * uFog.a);
     col = mix(col, uFog.rgb, fog * fog * 0.35 + fog * 0.65);
@@ -266,7 +299,18 @@ void main() {
     else if (shape < 5.5) { float d = dot(p, p); a = smoothstep(1.0, 0.1, d); a *= 0.75 + 0.25 * sin(p.x * 7.0 + p.y * 5.0 + vExt.b * 40.0); }
     else if (shape < 6.5) { float d = length(p); a = smoothstep(1.0, 0.6, d) * (0.35 + 0.65 * smoothstep(0.45, 0.95, d)); }
     else if (shape < 7.5) { float d = dot(p, p); a = max(1.0 - d, 0.0); a = a * a * a; }
-    else { a = smoothstep(1.0, 0.8, abs(p.x)) * smoothstep(1.0, 0.7, abs(p.y)); }
+    else if (shape < 8.5) { a = smoothstep(1.0, 0.8, abs(p.x)) * smoothstep(1.0, 0.7, abs(p.y)); }
+    else {
+        // laser wall: 18 beams across the band over an even glow, pulses running along them;
+        // where the beams get finer than the pixels they blend into the glow instead of shimmering
+        float q = vUv.y * 18.0;
+        float c = fract(q) - 0.5;
+        float line = exp(-c * c * 70.0);
+        line = mix(line, 0.3, smoothstep(0.3, 0.7, fwidth(q)));
+        float run = 0.5 + 0.5 * sin(vUv.x * 14.0 - vExt.b * 6.2831853);
+        float edge = smoothstep(0.0, 0.025, vUv.y) * smoothstep(1.0, 0.975, vUv.y) * smoothstep(0.0, 0.02, vUv.x) * smoothstep(1.0, 0.98, vUv.x);
+        a = (0.3 + 0.75 * line + 0.25 * run * (0.4 + line)) * edge;
+    }
     a *= vCol.a * vFog;
     o = vec4(vCol.rgb * a, a * vExt.g);
 }
@@ -305,9 +349,12 @@ void main() {
 
     const val LIQ_FS = """#version 300 es
 precision mediump float;
+uniform mediump sampler2DArray uAlb;
+uniform mediump sampler2DArray uSurf;
 uniform highp vec3 uCam;
 uniform highp float uTime;
 uniform vec3 uSunDir;
+uniform vec3 uSunCol;
 uniform vec3 uSky;
 uniform vec3 uGround;
 uniform vec4 uFog;
@@ -323,6 +370,18 @@ in vec4 vMat;
 layout(location=0) out vec4 o;
 vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
 highp float hsh(highp vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+const float WL = 14.0; // Lay.WAVES
+
+/** Stars seen [depth] under the surface (they shift with the view: the pool looks bottomless). */
+float stars(highp vec2 q, vec3 V, float depth, float dens, highp float t) {
+    highp vec2 sp = (q + V.xz / max(V.y, 0.2) * depth) * dens;
+    highp vec2 g = floor(sp);
+    float h = hsh(g);
+    vec2 c = vec2(hsh(g + 7.13), hsh(g + 3.71)) * 0.6 + 0.2;
+    float d = length(vec2(fract(sp)) - c);
+    return step(0.8, h) * smoothstep(0.09, 0.0, d) * (0.55 + 0.45 * sin(t * 3.0 + h * 60.0));
+}
+
 void main() {
     float kind = floor(vMat.r * 255.0 + 0.5);
     float spd = kind == 1.0 ? 0.45 : (kind == 2.0 ? 0.35 : 1.0);
@@ -335,23 +394,57 @@ void main() {
     if (kind == 2.0) mid = top * vec3(0.35, 0.12, 0.5);
     vec3 deep = mid * 0.18;
     highp vec3 Vh = uCam - vPos;
-    vec3 V = normalize(Vh);
+    highp float dist = length(Vh);
+    vec3 V = vec3(Vh / dist);
     vec3 col;
     float glow = vMat.b * 4.0;
     if (vNor.y > 0.5) {
         highp vec2 q = vPos.xz;
-        // analytic normal of the travelling waves
+        // the swell: the same travelling waves that lift the vertices
         float c1 = cos(q.x * 2.3 + q.y * 1.1 - t * 1.7), c2 = cos(q.x * 3.7 - q.y * 2.3 + t * 1.3);
-        float c3 = cos((q.x + q.y) * 6.1 - t * 2.9), c4 = cos(q.x * 13.0 + q.y * 9.0 - t * 4.7);
-        float gx = (0.0805 * c1 + 0.0925 * c2 + 0.0732 * c3 + 0.03 * c4) * amp;
-        float gz = (0.0385 * c1 - 0.0575 * c2 + 0.0732 * c3 + 0.022 * c4) * amp;
-        vec3 n = normalize(vec3(-gx, 1.0, -gz));
+        float c3 = cos((q.x + q.y) * 6.1 - t * 2.9);
+        float gx = (0.0805 * c1 + 0.0925 * c2 + 0.0732 * c3) * amp;
+        float gz = (0.0385 * c1 - 0.0575 * c2 + 0.0732 * c3) * amp;
+        // ripples: two layers of the wave map drifting across each other at two scales and
+        // angles (no tiling, no lattice), calmer far away so they never shimmer
+        float calm = 1.0 - smoothstep(12.0, 45.0, dist) * 0.75;
+        highp vec2 u1 = q * 0.21 + fract(vec2(0.031, 0.017) * t);
+        highp vec2 u2 = mat2(0.8, 0.6, -0.6, 0.8) * q * 0.43 + fract(vec2(-0.022, 0.035) * t);
+        vec4 s1 = texture(uSurf, vec3(u1, WL));
+        vec4 s2 = texture(uSurf, vec3(u2, WL));
+        vec2 rg = (s1.xy * 2.0 - 1.0) * 0.55 + (mat2(0.8, -0.6, 0.6, 0.8) * (s2.xy * 2.0 - 1.0)) * 0.45;
+        rg *= (kind == 1.0 ? 0.2 : (kind == 2.0 ? 0.28 : 0.38)) * calm;
+        vec3 n = normalize(vec3(-gx + rg.x, 1.0, -gz + rg.y));
+        // goo: bubbles swell into glossy domes and pop into spreading rings
+        float ring = 0.0;
+        if (kind == 1.0) {
+            highp vec2 bq = q * 1.25;
+            highp vec2 bc = floor(bq);
+            float bh = hsh(bc);
+            if (bh > 0.62) {
+                float ph = fract(float(t) * 0.3 + bh * 7.0);
+                vec2 bo = vec2(hsh(bc + 1.7), hsh(bc + 4.1)) * 0.5 + 0.25;
+                vec2 dv = vec2(fract(bq)) - bo;
+                float d = length(dv);
+                if (ph < 0.75) {
+                    float rad = 0.05 + ph * 0.2;
+                    float dome = 1.0 - smoothstep(rad * 0.6, rad, d);
+                    n = normalize(n + vec3(dv.x, 0.0, dv.y) / rad * dome * 1.6);
+                } else {
+                    float k = (ph - 0.75) / 0.25;
+                    float rr = 0.2 + k * 0.25;
+                    ring = exp(-(d - rr) * (d - rr) * 900.0) * (1.0 - k);
+                }
+            }
+        }
         float ndv = max(dot(n, V), 0.0);
-        float fres = 0.03 + 0.97 * pow(1.0 - ndv, 5.0);
+        float fres = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
         vec3 r = reflect(-V, n);
-        vec3 env = mix(uGround, uSky * 1.8, clamp(r.y, 0.0, 1.0));
-        float sun = pow(max(dot(r, uSunDir), 0.0), 180.0) * 3.0;
-        vec3 spec = vec3(sun);
+        // what it mirrors: the open sky beyond, the dark of the rock and the cave above
+        vec3 env = mix(uGround * 0.7, uSky * 1.7, smoothstep(-0.15, 0.55, r.y));
+        // sun glints: a tight core where ripples face the sun (sparkles), a softer sheen round it
+        float sd = max(dot(r, uSunDir), 0.0);
+        vec3 spec = uSunCol * (pow(sd, 700.0) * 7.0 + pow(sd, 50.0) * 0.22);
         for (int i = 0; i < 8; i++) {
             if (i >= uLN) break;
             highp vec3 d = uLPos[i].xyz - vPos;
@@ -359,20 +452,35 @@ void main() {
             float f = 1.0 - d2 / (rr * rr);
             if (f <= 0.0) continue;
             vec3 l = vec3(d * inversesqrt(d2));
-            spec += uLCol[i].rgb * pow(max(dot(r, l), 0.0), 90.0) * f * f * 2.0;
+            float rl = max(dot(r, l), 0.0);
+            spec += uLCol[i].rgb * (pow(rl, 160.0) * 3.5 + pow(rl, 14.0) * 0.12) * f * f;
         }
+        // the body: looking down you see into it, at a glance you see the mirror
         float far = clamp(-vPos.z * 0.12 + 0.5, 0.0, 1.0);
-        vec3 body = mix(mid * 0.75, deep * 2.0, far * 0.7);
-        // slow currents: darker eddies and thin bright veins drifting across
-        highp vec2 w = q * vec2(1.3, 2.2);
-        float sw = sin(w.x * 2.0 + sin(w.y * 3.0 + t * 0.8) * 1.6 + t * 0.5) * sin(w.y * 2.5 - t * 0.4 + sin(w.x * 1.7) * 1.2);
-        body = mix(body, deep * 1.3, smoothstep(-0.2, 0.6, sw) * 0.55);
-        col = body * (1.0 - fres) + env * fres * 1.1 + spec;
-        col += top * smoothstep(0.8, 0.97, abs(sw)) * (0.22 + glow * 0.7);
-        // little sparks of light dancing on the surface
-        float sp = c4 * c2;
-        col += top * max(sp - 0.7, 0.0) * 1.6;
-        col += top * glow * (0.3 + 0.3 * c1);
+        vec3 body = mix(mid * 0.8, deep * 1.8, far * 0.6);
+        // slow currents warped by the ripples: darker eddies, thin veins of the bright colour
+        highp vec2 wq = q * 0.16 + rg * 0.5 + fract(vec2(0.011, -0.019) * t);
+        vec4 a1 = texture(uAlb, vec3(wq, WL));
+        float vein = a1.r * a1.r;
+        body = mix(body, deep * 1.2, smoothstep(0.35, 0.8, a1.a) * 0.5);
+        if (kind == 0.0) {
+            // plasma: charge runs along the veins and flickers
+            float fl = 0.55 + 0.45 * sin(float(t) * 6.0 + q.x * 1.7 - q.y * 1.3);
+            body = mix(body, top * 0.5, 0.25);
+            body += top * vein * (0.5 + glow * 0.8) * fl;
+        } else if (kind == 1.0) {
+            // goo: a scum of cells, greasy veins, the rings of popped bubbles
+            body = mix(body, mid * 1.15, (1.0 - s1.w) * 0.55);
+            body += top * (vein * 0.18 + ring * 0.5);
+        } else {
+            // the void: dark and glassy, stars far down inside it at two depths
+            body *= 0.55;
+            float st = stars(q, V, 2.5, 2.2, t) + stars(q + 17.3, V, 6.0, 1.4, t * 0.7) * 0.7;
+            body += vec3(0.85, 0.72, 1.0) * st * 1.4;
+            body += top * vein * 0.12;
+        }
+        col = body * (1.0 - fres) + env * fres * 1.1 + spec * (0.6 + 0.4 * fres);
+        col += top * glow * (0.25 + 0.2 * c1);
         // the bright line where the surface meets the glass front and the rock
         col += top * (smoothstep(3.7, 3.97, vPos.z) * 0.55 + smoothstep(-3.7, -4.15, vPos.z) * 0.3);
     } else {
@@ -409,7 +517,6 @@ void main() {
         }
         col += top * glow * 0.35 * exp(-d * 2.0);
     }
-    highp float dist = length(Vh);
     float fog = 1.0 - exp(-dist * uFog.a);
     col = mix(col, uFog.rgb, fog);
     float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
@@ -583,7 +690,10 @@ void main() {
 }
 """
 
-    /** Final image: scene + bloom, colour grade, vignette and a touch of film grain against banding. */
+    /**
+     * Final image: contrast-adaptive sharpening of the scene, + bloom, colour grade, vignette and a
+     * touch of film grain against banding.
+     */
     const val COMP_FS = """#version 300 es
 precision mediump float;
 uniform sampler2D uScene;
@@ -594,10 +704,24 @@ uniform vec3 uGrade;
 uniform highp float uTime;
 uniform float uVignette;
 uniform vec4 uFlash;
+uniform highp vec2 uSrc;
+uniform float uSharp;
 in highp vec2 vUv;
 layout(location=0) out vec4 o;
 void main() {
     vec3 c = texture(uScene, vUv).rgb;
+    if (uSharp > 0.0) {
+        // AMD-style CAS: a cross of neighbours, sharpened less where there is already contrast
+        vec3 n = texture(uScene, vUv + vec2(0.0, uSrc.y)).rgb;
+        vec3 s = texture(uScene, vUv - vec2(0.0, uSrc.y)).rgb;
+        vec3 e = texture(uScene, vUv + vec2(uSrc.x, 0.0)).rgb;
+        vec3 w = texture(uScene, vUv - vec2(uSrc.x, 0.0)).rgb;
+        vec3 mn = min(c, min(min(n, s), min(e, w)));
+        vec3 mx = max(c, max(max(n, s), max(e, w)));
+        vec3 amp = sqrt(clamp(min(mn, 1.0 - mx) / max(mx, vec3(0.004)), 0.0, 1.0));
+        vec3 wt = -amp * mix(0.125, 0.2, uSharp);
+        c = clamp((c + (n + s + e + w) * wt) / (1.0 + 4.0 * wt), 0.0, 1.0);
+    }
     vec3 b = texture(uBloom, vUv).rgb * 0.7 + texture(uBloom2, vUv).rgb * 0.8;
     c += b * uBloomK;
     // grade: lift the shadows a little towards the world's tint, keep highlights clean
