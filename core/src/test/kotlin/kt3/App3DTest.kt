@@ -4,6 +4,8 @@ import java.awt.AlphaComposite
 import java.awt.image.BufferedImage
 import java.io.File
 import javax.imageio.ImageIO
+import kotlin.math.abs
+import kotlin.math.sqrt
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -92,6 +94,68 @@ class App3DTest {
         app.screen = App.Screen.SETTINGS; frames(2); save("settings")
         if (gl != null) assertTrue(drawn3d || app.screen != App.Screen.GAME)
         call(app, "free3d")
+    }
+
+    /** «Ходьба в 3D: стрелки»: the cross in the corner walks the way its arrows point; the rest of the screen still looks around. */
+    @Test
+    fun arrowCrossIn3d() {
+        val w = 1600; val h = 720
+        val p = Fake3D(); p.base.prefs["unlocked"] = "29"; p.base.prefs["mode3d"] = "1"; p.base.prefs["ctl3d"] = "1"
+        p.base.prefs["hintBot"] = "1"; p.base.prefs["hint3dF"] = "1"
+        val app = App(p)
+        val gl = try { LwjglGl.get() } catch (e: Throwable) { null }
+        gl?.screen(w, h)
+        val hud = BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB)
+        var drawn3d = false
+        fun frames(n: Int) = repeat(n) {
+            val g2 = hud.createGraphics()
+            g2.composite = AlphaComposite.Clear; g2.fillRect(0, 0, w, h); g2.composite = AlphaComposite.SrcOver
+            app.frame(AwtGfx(g2, w.toFloat(), h.toFloat()), 1f / 60f)
+            g2.dispose()
+            drawn3d = gl != null && app.active3d && app.frame3d(gl, w, h, 1f / 60f)
+        }
+        call(app, "startLocal"); frames(2)
+        call(app, "beginLevel", 0); frames(40)
+        assertTrue(app.active3d)
+        val s = session(app)!!; val sim = s.sim!!; val me = s.localIdx
+        // the cross as the app lays it out: the bottom-left corner
+        val r = h * 0.18f; val m = h * 0.03f; val cx = m + r; val cy = h - m - r
+        fun press(x: Float, y: Float, n: Int): Pair<Float, Float> {
+            val x0 = sim.px[me]; val z0 = sim.pz[me]
+            app.touchDown(3, x, y); frames(n)
+            val shot = if (drawn3d && gl != null) gl.grab() else BufferedImage(w, h, BufferedImage.TYPE_INT_RGB)
+            shot.createGraphics().apply { drawImage(hud, 0, 0, null); dispose() }
+            ImageIO.write(shot, "png", File(out(), "app_dpad.png"))
+            app.touchUp(3, x, y); frames(25)
+            return (sim.px[me] - x0) to (sim.pz[me] - z0)
+        }
+        // the way an arrow should walk: as seen by the camera (up = its forward along the ground)
+        fun expect(sx: Float, sy: Float): Pair<Float, Float> {
+            val fx = app.view3.cam.fwdX; val fz = app.view3.cam.fwdZ
+            var wx = -fz * sx + fx * sy; var wz = fx * sx + fz * sy
+            if (abs(wz) < abs(wx) * 0.21f) { wx = if (wx > 0f) 1f else -1f; wz = 0f }
+            val l = sqrt(wx * wx + wz * wz); return (wx / l) to (wz / l)
+        }
+        fun along(mv: Pair<Float, Float>, e: Pair<Float, Float>): Float {
+            val l = sqrt(mv.first * mv.first + mv.second * mv.second)
+            return if (l < 0.6f) 0f else (mv.first * e.first + mv.second * e.second) / l
+        }
+        val d = 0.7071f
+        val eUp = expect(0f, 1f); val up = press(cx, cy - r * 0.65f, 24)
+        val eRight = expect(1f, 0f); val right = press(cx + r * 0.65f, cy, 24)
+        // between left and down: the diagonal
+        val eDiag = expect(-d, -d); val diag = press(cx - r * 0.45f, cy + r * 0.45f, 24)
+        println("arrows: up moved $up (want $eUp), right $right (want $eRight), down-left $diag (want $eDiag)")
+        assertTrue(along(up, eUp) > 0.95f, "up walks along the camera's forward: $up")
+        assertTrue(along(right, eRight) > 0.95f, "right walks to the camera's right: $right")
+        assertTrue(along(diag, eDiag) > 0.95f, "between two arrows walks the diagonal: $diag")
+        // a drag elsewhere on the left half turns the camera and does not walk
+        val x0 = sim.px[me]; val z0 = sim.pz[me]
+        app.touchDown(4, w * 0.3f, h * 0.35f)
+        for (k in 1..10) { app.touchMove(4, w * 0.3f + k * 20f, h * 0.35f); frames(1) }
+        app.touchUp(4, w * 0.3f + 200f, h * 0.35f); frames(10)
+        assertTrue(abs(sim.px[me] - x0) < 0.05f && abs(sim.pz[me] - z0) < 0.05f, "a drag off the cross does not walk")
+        if (gl != null) call(app, "free3d")
     }
 
     @Test

@@ -303,6 +303,8 @@ class LmBakeTest {
             }
         }
         for (c in w3.chunks.indices) { val cp = comps[c]; addMesh(w3.chunks[c], { vi -> isChart[c][cp.of[vi]] }, c, false) }
+        // the dressing is not baked (the probe grid lights it), but it shades and lights what is
+        for (d in w3.deco) addMesh(d, { false }, 0, false)
         addMesh(w3.far, { false }, 0, false)
         addMesh(w3.liquids(), { false }, 0, true)
         val st = w3.style

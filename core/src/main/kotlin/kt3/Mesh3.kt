@@ -172,6 +172,51 @@ class MeshBuilder {
         bMaxX = max(bMaxX, o.bMaxX); bMaxY = max(bMaxY, o.bMaxY); bMaxZ = max(bMaxZ, o.bMaxZ)
     }
 
+    /**
+     * Appends a model made in Blender through the current transform. [tint] (0xRRGGBB) multiplies
+     * its colours; [emis] >= 0 replaces the glow of every vertex (0..1).
+     */
+    fun kit(k: KitMesh, tint: Int = 0xFFFFFF, emis: Float = -1f, layer: Int = -1) {
+        val base = verts
+        val n = k.verts
+        growV(n * STRIDE)
+        val tr = (tint shr 16) and 255; val tg = (tint shr 8) and 255; val tb = tint and 255
+        val white = (tint and 0xFFFFFF) == 0xFFFFFF
+        val eb = if (emis >= 0f) (emis * 255f + 0.5f).toInt().coerceIn(0, 255) else -1
+        val src = k.v
+        for (i in 0 until n) {
+            val o = i * STRIDE
+            val x = Float.fromBits(src[o]); val y = Float.fromBits(src[o + 1]); val z = Float.fromBits(src[o + 2])
+            val nx = Float.fromBits(src[o + 3]); val ny = Float.fromBits(src[o + 4]); val nz = Float.fromBits(src[o + 5])
+            val wx = m[0] * x + m[4] * y + m[8] * z + m[12]
+            val wy = m[1] * x + m[5] * y + m[9] * z + m[13]
+            val wz = m[2] * x + m[6] * y + m[10] * z + m[14]
+            var tx = nm[0] * nx + nm[3] * ny + nm[6] * nz
+            var ty = nm[1] * nx + nm[4] * ny + nm[7] * nz
+            var tz = nm[2] * nx + nm[5] * ny + nm[8] * nz
+            val l = sqrt(tx * tx + ty * ty + tz * tz)
+            if (l > 1e-6f) { tx /= l; ty /= l; tz /= l }
+            val d = vn
+            v[d] = wx.toRawBits(); v[d + 1] = wy.toRawBits(); v[d + 2] = wz.toRawBits()
+            v[d + 3] = tx.toRawBits(); v[d + 4] = ty.toRawBits(); v[d + 5] = tz.toRawBits()
+            v[d + 6] = src[o + 6]; v[d + 7] = src[o + 7]
+            val c = src[o + 8]
+            v[d + 8] = if (white) c else
+                (((c and 255) * tr / 255) or ((((c shr 8) and 255) * tg / 255) shl 8) or ((((c shr 16) and 255) * tb / 255) shl 16) or (c and -0x1000000))
+            var mb = src[o + 9]
+            if (eb >= 0) mb = (mb and 0xFF00FFFF.toInt()) or (eb shl 16)
+            // (a rock piece takes the texture of the world it stands in)
+            if (layer >= 0) mb = (mb and 0xFF.inv()) or (layer and 0xFF)
+            v[d + 9] = mb
+            vn += STRIDE
+            if (wx < bMinX) bMinX = wx; if (wy < bMinY) bMinY = wy; if (wz < bMinZ) bMinZ = wz
+            if (wx > bMaxX) bMaxX = wx; if (wy > bMaxY) bMaxY = wy; if (wz > bMaxZ) bMaxZ = wz
+        }
+        growI(k.ix.size)
+        for (j in k.ix.indices) ix[inn + j] = k.ix[j] + base
+        inn += k.ix.size
+    }
+
     fun upload(gl: Gl, usage: Int = GL.STATIC_DRAW): Mesh3 {
         val vao = gl.genVertexArray(); gl.bindVertexArray(vao)
         val vbo = gl.genBuffer(); gl.bindBuffer(GL.ARRAY_BUFFER, vbo)

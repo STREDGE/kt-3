@@ -40,6 +40,9 @@ class Shots3DTest {
         for (i in picks) {
             val sim = Sim(Levels.all[i]).apply { depth = true }
             val view = View3D()
+            // SHOTCAM=1: the side camera (it looks at the outer face of the cliff)
+            val camStyle = System.getenv("SHOTCAM")?.toIntOrNull()
+            if (camStyle != null) view.cam.style = camStyle
             // walk right and drift towards the open side of the band, like a player looking around
             val time = play(view, sim, 130, 0, 0f, { if (it in 20..60) In.stick(0, 0.8f, if (it < 44) 0.5f else -0.2f) else 0 })
             val t0 = System.nanoTime()
@@ -47,7 +50,7 @@ class Shots3DTest {
             val err = gl.getError()
             val img = gl.grab()
             val ms = (System.nanoTime() - t0) / 1e6
-            ImageIO.write(img, "png", File(dir, "l%02d.png".format(i)))
+            ImageIO.write(img, "png", File(dir, if (camStyle != null) "l%02d_cam%d.png".format(i, camStyle) else "l%02d.png".format(i)))
             println("3D level $i ${Levels.all[i].name}: ${r.drawCalls} draws, ${r.triangles} tris, MSAA ${r.samples}x, aniso ${r.anisotropy}, %.0f ms (llvmpipe)".format(ms))
             assertEquals(0, err, "GL error 0x${Integer.toHexString(err)} on level $i")
         }

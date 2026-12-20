@@ -21,6 +21,14 @@ class CharModel(
 class Models3(gl: Gl) {
     private val b = MeshBuilder()
     private fun done(gl: Gl): Mesh3 { val m = b.upload(gl); b.clear(); b.resetBounds(); return m }
+    /** The traps and objects modelled in Blender (tools/blender/objects.py, same frames and sizes). */
+    private val kit = Kit3.pack("objects")
+    /** A model from the Blender pack when it has one, else the simpler one [f] builds here. */
+    private inline fun model(name: String, gl: Gl, f: () -> Unit): Mesh3 {
+        val k = kit?.get(name)
+        if (k != null) b.kit(k) else f()
+        return done(gl)
+    }
     private val PIf = PI.toFloat()
 
     lateinit var saw: Mesh3
@@ -83,7 +91,7 @@ class Models3(gl: Gl) {
 
     init {
         // ---- a saw roller: five toothed blades on one axle across the band (spins about z)
-        run {
+        saw = model("saw", gl) {
             val n = 26
             val xs = FloatArray(n * 2); val ys = FloatArray(n * 2)
             for (k in 0 until n) {
@@ -106,10 +114,9 @@ class Models3(gl: Gl) {
                 for (k in 0 until 6) { val a = 2 * PIf * k / 6; b.push().translate(cos(a) * 0.24f, sin(a) * 0.24f, 0f).rotX(PIf / 2); b.cylinder(0.04f, 0.04f, -0.035f, 0.035f, 6); b.pop() }
                 b.pop()
             }
-            saw = done(gl)
         }
         // ---- the bob of a pendulum: a spiked iron log across the band
-        run {
+        mace = model("mace", gl) {
             val len = Z3.H - 0.3f
             b.color(0x3A3C44).mat(Lay.METAL, 0.35f, 0f, 1f)
             b.push().rotX(PIf / 2); b.cylinder(0.22f, 0.22f, -len, len, 14); b.pop()
@@ -126,16 +133,14 @@ class Models3(gl: Gl) {
                     b.pop()
                 }
             }
-            mace = done(gl)
         }
         // ---- the two rods a pendulum hangs on, from 0 down to -1 (scaled per pendulum)
-        run {
+        rod = model("rod", gl) {
             b.color(0x4A4C54).mat(Lay.METAL, 0.3f, 0f, 1f)
             for (z in floatArrayOf(-Z3.H + 0.5f, Z3.H - 0.5f)) { b.push().translate(0f, 0f, z); b.cylinder(0.045f, 0.045f, -1f, 0f, 6); b.pop() }
-            rod = done(gl)
         }
         // ---- a row of crates strapped together across the band, and a long steel weight
-        run {
+        crate = model("crate", gl) {
             for (k in 0 until 8) {
                 val z = -3.5f + k
                 b.push().translate(0f, 0f, z).rotY((((k * 7) % 5) - 2) * 0.012f)
@@ -149,7 +154,8 @@ class Models3(gl: Gl) {
             }
             b.color(0x26282C).mat(Lay.METAL, 0.5f, 0f, 0.8f)
             for (y in floatArrayOf(-0.25f, 0.25f)) for (s in floatArrayOf(-1f, 1f)) b.box(s * 0.5f - 0.012f, y - 0.035f, -3.99f, s * 0.5f + 0.012f, y + 0.035f, 3.99f)
-            crate = done(gl)
+        }
+        heavy = model("heavy", gl) {
             val hz = Z3.H - 0.12f
             b.color(0x5C6470).mat(Lay.METAL, 0.4f, 0f, 0.95f)
             b.bevelBox(0f, 0f, 0f, 0.48f, 0.48f, hz, 0.06f)
@@ -164,56 +170,52 @@ class Models3(gl: Gl) {
                 b.color(0xE0B020).mat(Lay.SMOOTH, 0.5f)
                 b.box(s * 0.49f - 0.006f, 0.05f, -0.7f, s * 0.49f + 0.006f, 0.22f, 0.7f)
             }
-            heavy = done(gl)
         }
         // ---- lever
-        run {
+        leverBase = model("leverBase", gl) {
             b.color(0x3A3E46).mat(Lay.METAL, 0.4f, 0f, 0.9f)
             b.bevelBox(0f, 0.11f, 0f, 0.24f, 0.11f, 0.28f, 0.06f)
             b.box(-0.3f, 0f, -0.32f, 0.3f, 0.04f, 0.32f)
             // the slot the handle swings in
             b.color(0x111216).mat(Lay.SMOOTH, 0.6f)
             b.box(-0.19f, 0.215f, -0.045f, 0.19f, 0.222f, 0.045f)
-            leverBase = done(gl)
+        }
+        leverHandle = model("leverHandle", gl) {
             b.color(0x8A8E98).mat(Lay.METAL, 0.25f, 0f, 1f)
             b.cylinder(0.035f, 0.03f, 0f, 0.55f, 8)
             b.color(0xE03A3A).mat(Lay.SMOOTH, 0.3f, 0.05f)
             b.push().translate(0f, 0.58f, 0f); b.sphere(0.08f, 12, 8); b.pop()
-            leverHandle = done(gl)
         }
         // ---- button
-        run {
+        buttonBase = model("buttonBase", gl) {
             b.color(0x3A3E46).mat(Lay.METAL, 0.4f, 0f, 0.9f)
             b.cylinder(0.36f, 0.34f, 0f, 0.08f, 18)
-            buttonBase = done(gl)
+        }
+        buttonCap = model("buttonCap", gl) {
             b.color(0xFFFFFF).mat(Lay.SMOOTH, 0.25f, 0.15f)
             b.cylinder(0.24f, 0.22f, 0f, 0.12f, 18)
-            buttonCap = done(gl)
         }
         // ---- fan blades (horizontal, spinning about Y)
-        run {
+        fanBlades = model("fanBlades", gl) {
             b.color(0x9AA0AA).mat(Lay.METAL, 0.3f, 0f, 1f)
             for (k in 0 until 5) { b.push().rotY(2 * PIf * k / 5).rotX(0.35f); b.box(0.05f, -0.015f, -0.07f, 0.42f, 0.015f, 0.07f); b.pop() }
             b.color(0x2A2C32); b.cylinder(0.08f, 0.08f, -0.04f, 0.05f, 10)
-            fanBlades = done(gl)
         }
         // ---- a golden key
-        run {
+        key = model("key", gl) {
             b.color(0xFFC43D).mat(Lay.METAL, 0.22f, 0.08f, 1f)
             b.push().translate(-0.16f, 0f, 0f).rotX(PIf / 2); b.torus(0.12f, 0.035f, 16, 8); b.pop()
             b.box(-0.04f, -0.03f, -0.025f, 0.3f, 0.03f, 0.025f)
             b.box(0.18f, -0.12f, -0.025f, 0.22f, -0.03f, 0.025f)
             b.box(0.25f, -0.09f, -0.025f, 0.29f, -0.03f, 0.025f)
-            key = done(gl)
         }
         // ---- a gem: a cut crystal that lights from inside (tinted per element)
-        run {
+        gem = model("gem", gl) {
             b.color(0xFFFFFF).mat(Lay.ICE, 0.1f, 0.3f, 0f, Mode.CORE)
             b.lathe(floatArrayOf(0f, -0.26f, 0.2f, 0.02f, 0.14f, 0.12f, 0f, 0.16f), 8)
-            gem = done(gl)
         }
         // ---- a hunter drone: an armoured ball under four guarded rotors, one red eye forward (+x)
-        run {
+        drone = model("drone", gl) {
             b.color(0x4A4E58).mat(Lay.METAL, 0.3f, 0f, 1f)
             b.sphere(0.24f, 16, 10)
             // a dark belt round the middle and a sensor dome underneath
@@ -235,10 +237,9 @@ class Models3(gl: Gl) {
             // claws hanging under it
             b.color(0x9AA0AA).mat(Lay.METAL, 0.2f, 0f, 1f)
             for (k in 0 until 3) { val a = 2 * PIf * k / 3; b.push().translate(cos(a) * 0.13f, -0.15f, sin(a) * 0.13f).rotZ(PIf); b.cone(0.035f, 0f, 0.17f, 6); b.pop() }
-            drone = done(gl)
         }
         // ---- one floor mine (in 3D a row of them lies across the band, with one gap)
-        run {
+        mine = model("mine", gl) {
             b.color(0x3A3C42).mat(Lay.METAL, 0.4f, 0f, 0.9f)
             b.cylinder(0.3f, 0.28f, 0f, 0.07f, 16)
             b.color(0x55585E); b.push().translate(0f, 0.07f, 0f); b.lathe(floatArrayOf(0.2f, 0f, 0.17f, 0.08f, 0.08f, 0.14f, 0f, 0.15f), 12); b.pop()
@@ -246,14 +247,14 @@ class Models3(gl: Gl) {
             b.push().translate(0f, 0.035f, 0f); b.torus(0.29f, 0.02f, 18, 4); b.pop()
             b.color(0x2A1414).mat(Lay.SMOOTH, 0.3f)
             b.push().translate(0f, 0.215f, 0f); b.sphere(0.045f, 8, 5); b.pop()
-            mine = done(gl)
+        }
+        mineWire = model("mineWire", gl) {
             // the wire that links neighbouring mines (unit length along +z, scaled per span)
             b.color(0x2E3036).mat(Lay.METAL, 0.45f, 0f, 0.9f)
             b.box(-0.014f, 0f, 0f, 0.014f, 0.025f, 1f)
-            mineWire = done(gl)
         }
         // ---- the banner of a checkpoint: cloth that ripples (uv.y = distance from the mast)
-        run {
+        banner = model("banner", gl) {
             b.color(0xFFFFFF).mat(Lay.SKIN, 0.85f, 0f, 0f, Mode.SWAY)
             val nx = 8; val ny = 3
             val base = b.verts
@@ -262,10 +263,9 @@ class Models3(gl: Gl) {
                 b.vert(u * 0.62f, -v * (0.36f - u * 0.06f), 0f, 0f, 0f, 1f, u * 0.5f, u)
             }
             for (j in 0 until ny) for (i in 0 until nx) { val a = base + j * (nx + 1) + i; b.quad(a + nx + 1, a + nx + 2, a + 1, a); b.quad(a, a + 1, a + nx + 2, a + nx + 1) }
-            banner = done(gl)
         }
         // ---- a rock shelf with stalactites under it that falls (top-left at the origin)
-        run {
+        faller = model("faller", gl) {
             b.color(0x7C7468).mat(Lay.ROCK, 0.9f)
             b.push().translate(0.5f, -0.1f, 0f); b.bevelBox(0f, 0f, 0f, 0.46f, 0.1f, Z3.H - 0.15f, 0.05f, 0.5f); b.pop()
             b.color(0x8C8478).mat(Lay.ROCK, 0.9f)
@@ -274,10 +274,9 @@ class Models3(gl: Gl) {
                 b.push().translate(0.5f + (if (big) 0f else 0.14f), -0.18f, z).rotX(PIf); b.cone(if (big) 0.26f else 0.17f, 0f, if (big) 0.78f else 0.5f, 7); b.pop()
                 b.push().translate(0.28f, -0.18f, z + 0.3f).rotX(PIf); b.cone(0.09f, 0f, 0.32f, 6); b.pop()
             }
-            faller = done(gl)
         }
         // ---- an aimed gun's head: it rides a rail across the band (along z) and turns about it; barrel along +x
-        run {
+        sentryHead = model("sentryHead", gl) {
             // the sleeve round the rail
             b.color(0x3A3E46).mat(Lay.METAL, 0.35f, 0f, 0.95f)
             b.push().rotX(PIf / 2); b.cylinder(0.19f, 0.19f, -0.32f, 0.32f, 16); b.pop()
@@ -295,10 +294,9 @@ class Models3(gl: Gl) {
             b.box(0.02f, 0.16f, -0.08f, 0.24f, 0.26f, 0.08f)
             b.color(0xFF3040).mat(Lay.SMOOTH, 0.2f, 1f, 0f, Mode.UNLIT)
             b.push().translate(0.245f, 0.21f, 0f); b.sphere(0.04f, 8, 5); b.pop()
-            sentryHead = done(gl)
         }
         // ---- a homing rocket (nose along +x)
-        run {
+        rocket = model("rocket", gl) {
             b.color(0xE8E8EC).mat(Lay.METAL, 0.3f, 0f, 0.6f)
             b.push().rotZ(-PIf / 2); b.cylinder(0.1f, 0.1f, -0.3f, 0.18f, 12)
             b.color(0xD03030).mat(Lay.SMOOTH, 0.35f); b.translate(0f, 0.18f, 0f); b.cone(0.1f, 0f, 0.2f, 12)
@@ -309,37 +307,34 @@ class Models3(gl: Gl) {
             for (k in 0 until 4) { b.push().rotX(PIf / 2 * k + PIf / 4); b.box(-0.32f, 0.07f, -0.012f, -0.16f, 0.2f, 0.012f); b.pop() }
             b.color(0x2A2A2E).mat(Lay.METAL, 0.45f, 0f, 1f)
             b.push().rotZ(-PIf / 2); b.cylinder(0.088f, 0.07f, -0.38f, -0.3f, 10, false, false); b.pop()
-            rocket = done(gl)
         }
         // ---- three unit arms along +x across the band (scaled per hazard)
-        run {
+        arm = model("arm", gl) {
             b.color(0x3E4048).mat(Lay.METAL, 0.35f, 0f, 1f)
             for (z in Z3.ROW3) b.box(0f, -0.06f, z - 0.07f, 1f, 0.06f, z + 0.07f)
-            arm = done(gl)
         }
         // ---- a spring across the band: coils under one long pad
-        run {
+        coil = model("coil", gl) {
             val pts = FloatArray(41 * 3)
             for (k in 0..40) { val a = k / 40f * 5f * 2 * PIf; pts[k * 3] = cos(a) * 0.22f; pts[k * 3 + 1] = 0.04f + k / 40f * 0.34f; pts[k * 3 + 2] = sin(a) * 0.22f }
             b.color(0xC8CCD4).mat(Lay.METAL, 0.25f, 0f, 1f)
             for (z in Z3.ROW5) { b.push().translate(0f, 0f, z); b.tube(pts, 0.03f, 5); b.pop() }
             b.color(0x3A3E46); b.box(-0.36f, 0f, -Z3.H + 0.2f, 0.36f, 0.05f, Z3.H - 0.2f)
-            coil = done(gl)
+        }
+        springPad = model("springPad", gl) {
             b.color(0xFF8A5D).mat(Lay.SMOOTH, 0.35f, 0.1f)
             b.bevelBox(0f, 0.035f, 0f, 0.42f, 0.035f, Z3.H - 0.15f, 0.02f)
             b.color(0xFFFFFF).mat(Lay.SMOOTH, 0.3f, 0.3f)
             for (z in Z3.ROW5) { b.push().translate(0f, 0.071f, z); b.disc(0.16f, 0f, 12, true); b.pop() }
-            springPad = done(gl)
         }
         // ---- pop-up spikes of a trap, across the band
-        run {
+        trapSpikes = model("trapSpikes", gl) {
             b.color(0x8A8E98).mat(Lay.METAL, 0.25f, 0f, 1f)
             for (iz in 0 until 9) for (ix in 0 until 3) { b.push().translate(-0.3f + ix * 0.3f, 0f, -3.6f + iz * 0.9f + (if (ix == 1) 0.45f else 0f) * (if (iz == 8) 0f else 1f)); b.cone(0.1f, 0f, 0.72f, 6); b.pop() }
             b.color(0x3A3C42); b.box(-0.45f, -0.05f, -Z3.H + 0.1f, 0.45f, 0f, Z3.H - 0.1f)
-            trapSpikes = done(gl)
         }
         // ---- a crumbling block: sandstone with cracks, across the band
-        run {
+        crumble = model("crumble", gl) {
             b.color(0xB89A74).mat(Lay.BRICK, 0.9f)
             b.bevelBox(0f, 0f, 0f, 0.5f, 0.5f, Z3.H, 0.07f, 0.5f)
             b.color(0x5A4632).mat(Lay.SMOOTH, 0.9f)
@@ -348,10 +343,9 @@ class Models3(gl: Gl) {
                 b.push().translate(s * 0.502f, 0.05f, z).rotX(0.5f + k * 0.4f); b.box(-0.004f, -0.3f, -0.012f, 0.004f, 0.3f, 0.012f); b.pop()
                 b.push().translate(s * 0.502f, -0.18f, z + 0.25f).rotX(-0.9f); b.box(-0.004f, -0.16f, -0.01f, 0.004f, 0.16f, 0.01f); b.pop()
             }
-            crumble = done(gl)
         }
         // ---- a lock block: brass across the band with a keyhole on every face you meet it from
-        run {
+        lock = model("lock", gl) {
             b.color(0xD8A840).mat(Lay.METAL, 0.3f, 0f, 1f)
             b.bevelBox(0f, 0f, 0f, 0.5f, 0.5f, Z3.H, 0.06f)
             b.color(0x9A7428).mat(Lay.METAL, 0.35f, 0f, 1f)
@@ -362,11 +356,10 @@ class Models3(gl: Gl) {
                 b.push().translate(xf, 0.08f, z).rotZ(-s * PIf / 2); b.cylinder(0.08f, 0.08f, 0f, 0.004f, 12, false, true); b.pop()
                 b.box(xf - 0.003f, -0.18f, z - 0.035f, xf + 0.003f, 0.06f, z + 0.035f)
             }
-            lock = done(gl)
         }
         // ---- the turning emitter of a sweeping laser: a blade across the band with one lens slit
         //      along its whole length (the beam is a wall of light from edge to edge)
-        run {
+        emitterHead = model("emitterHead", gl) {
             val zw = Z3.ZW - 0.08f
             b.color(0x5A606A).mat(Lay.METAL, 0.3f, 0f, 1f)
             b.bevelBox(0.21f, 0f, 0f, 0.21f, 0.1f, zw, 0.03f)
@@ -374,13 +367,11 @@ class Models3(gl: Gl) {
             for (k in -5..5) b.box(0.02f, -0.13f, k * 0.7f - 0.04f, 0.44f, 0.13f, k * 0.7f + 0.04f)
             b.color(0xFF3B5C).mat(Lay.SMOOTH, 0.2f, 1f, 0f, Mode.UNLIT)
             b.box(0.42f, -0.04f, -zw + 0.06f, 0.435f, 0.04f, zw - 0.06f)
-            emitterHead = done(gl)
         }
         // ---- one link of the chain (long axis x, ring in the XY plane)
-        run {
+        chainLink = model("chainLink", gl) {
             b.color(0xB8BEC8).mat(Lay.METAL, 0.28f, 0f, 1f)
             b.push().scale(1.45f, 1f, 1f).rotX(PIf / 2); b.torus(0.065f, 0.022f, 12, 5); b.pop()
-            chainLink = done(gl)
         }
         run {
             b.color(0xFFFFFF).mat(Lay.SMOOTH, 0.2f, 0f, 0f, Mode.CORE)
@@ -414,9 +405,14 @@ class Models3(gl: Gl) {
         var glow = if (who == ION) 0x7FEBFF else 0xD8FF7A
         var glowK = 1f
         var wobble = 0f; var bob = 1f
+        // the model made in Blender (tools/blender/heroes.py) when the pack has all six parts
+        val kit = Kit3.pack("heroes")?.let { p -> (0 until 6).map { p["$who.$skin.$it"] }.takeIf { l -> l.all { it != null } } }
         fun part(i: Int, px: Float, py: Float, pz: Float, f: () -> Unit) {
             pv[i * 3] = px; pv[i * 3 + 1] = py; pv[i * 3 + 2] = pz
-            b.clear(); b.resetBounds(); f(); parts[i] = b.upload(gl); b.clear(); b.resetBounds()
+            b.clear(); b.resetBounds()
+            val km = kit?.get(i)
+            if (km != null) { b.kit(km); pv[i * 3] = km.pivot[0]; pv[i * 3 + 1] = km.pivot[1]; pv[i * 3 + 2] = km.pivot[2] } else f()
+            parts[i] = b.upload(gl); b.clear(); b.resetBounds()
         }
         // limbs are built around their pivot; s = -1 left, +1 right
         when (who * 4 + skin) {

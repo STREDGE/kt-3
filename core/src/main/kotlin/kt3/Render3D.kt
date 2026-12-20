@@ -60,6 +60,9 @@ class Quality3(val maxScale: Float, val minScale: Float, val shadow: Int, val pc
  * a dynamic resolution so weak phones keep their frame rate.
  */
 class Render3D(private val gl: Gl) {
+    /** The small dressing starts to dissolve here (metres from the camera) and is gone here. */
+    private val FINE_NEAR = 17f
+    private val FINE_FAR = 25f
     private val lit = Prog(gl, Shaders3.LIT_VS, Shaders3.LIT_FS, "lit")
     private val depthP = Prog(gl, Shaders3.DEPTH_VS, Shaders3.DEPTH_FS, "depth")
     private val glowP = Prog(gl, Shaders3.GLOW_VS, Shaders3.GLOW_FS, "glow")
@@ -82,6 +85,11 @@ class Render3D(private val gl: Gl) {
     var world: World3? = null
         private set
     private var chunks: Array<Mesh3?> = emptyArray()
+    /** What each chunk is dressed with (lit by the probe grid). */
+    private var decos: Array<Mesh3?> = emptyArray()
+    /** The small dressing of each chunk, drawn near the camera only; which were on the last real frame. */
+    private var fines: Array<Mesh3?> = emptyArray()
+    private var fineOn = BooleanArray(0)
     private var liquid: Mesh3? = null
     private var farMesh: Mesh3? = null
     private var extraMesh: Mesh3? = null
@@ -190,6 +198,10 @@ class Render3D(private val gl: Gl) {
     private fun dropLevel() {
         for (c in chunks) c?.free(gl)
         chunks = emptyArray()
+        for (c in decos) c?.free(gl)
+        decos = emptyArray()
+        for (c in fines) c?.free(gl)
+        fines = emptyArray(); fineOn = BooleanArray(0)
         liquid?.free(gl); liquid = null
         farMesh?.free(gl); farMesh = null
         extraMesh?.free(gl); extraMesh = null
@@ -213,6 +225,9 @@ class Render3D(private val gl: Gl) {
         val w = World3(lv, sim.diff)
         world = w
         chunks = Array(w.chunks.size) { i -> val b = w.chunks[i]; if (b.verts == 0) null else b.upload(gl) }
+        decos = Array(w.deco.size) { i -> val b = w.deco[i]; if (b.verts == 0) null else b.upload(gl) }
+        fines = Array(w.fine.size) { i -> val b = w.fine[i]; if (b.verts == 0) null else b.upload(gl) }
+        fineOn = BooleanArray(fines.size)
         val lb = w.liquids()
         liquid = if (lb.verts > 0) lb.upload(gl) else null
         farMesh = if (w.far.verts > 0) w.far.upload(gl) else null
@@ -728,6 +743,27 @@ class Render3D(private val gl: Gl) {
         }
         litMode(false, lmOn)
         extraMesh?.let { if (cam.visible(it.minX - grow, it.minY - grow, it.minZ - grow, it.maxX + grow, it.maxY + grow, it.maxZ + grow)) { it.draw(gl); drawCalls++; triangles += it.count / 3 } }
+        for (m in decos) {
+            if (m == null || !cam.visible(m.minX - grow, m.minY - grow, m.minZ - grow, m.maxX + grow, m.maxY + grow, m.maxZ + grow)) continue
+            m.draw(gl); drawCalls++; triangles += m.count / 3
+        }
+        // the small things, near the camera only (dissolving on the way out)
+        gl.uniform2f(lit.u("uFar"), FINE_NEAR, FINE_FAR)
+        for (i in fines.indices) {
+            val m = fines[i]
+            fineOn[i] = m != null && near(cam, m, FINE_FAR) && cam.visible(m.minX - grow, m.minY - grow, m.minZ - grow, m.maxX + grow, m.maxY + grow, m.maxZ + grow)
+            if (!fineOn[i]) continue
+            m!!.draw(gl); drawCalls++; triangles += m.count / 3
+        }
+        gl.uniform2f(lit.u("uFar"), 0f, 0f)
+    }
+
+    /** Is the box of [m] within [d] of the camera? */
+    private fun near(cam: Cam3, m: Mesh3, d: Float): Boolean {
+        val dx = max(0f, max(m.minX - cam.ex, cam.ex - m.maxX))
+        val dy = max(0f, max(m.minY - cam.ey, cam.ey - m.maxY))
+        val dz = max(0f, max(m.minZ - cam.ez, cam.ez - m.maxZ))
+        return dx * dx + dy * dy + dz * dz < d * d
     }
 
     /** Valley, ridge, mountains: far away, lit by the sun and the sky only. */
@@ -793,6 +829,17 @@ class Render3D(private val gl: Gl) {
             m.draw(gl); drawCalls++; triangles += m.count / 3
         }
         extraMesh?.let { if (cam.visible(it.minX, it.minY, it.minZ, it.maxX, it.maxY, it.maxZ)) { it.draw(gl); drawCalls++ } }
+        for (m in decos) {
+            if (m == null || !cam.visible(m.minX, m.minY, m.minZ, m.maxX, m.maxY, m.maxZ)) continue
+            m.draw(gl); drawCalls++; triangles += m.count / 3
+        }
+        gl.uniform2f(reproP.u("uFar"), FINE_NEAR, FINE_FAR)
+        for (i in fines.indices) {
+            val m = fines[i] ?: continue
+            if (!fineOn[i] || !cam.visible(m.minX, m.minY, m.minZ, m.maxX, m.maxY, m.maxZ)) continue
+            m.draw(gl); drawCalls++; triangles += m.count / 3
+        }
+        gl.uniform2f(reproP.u("uFar"), 0f, 0f)
         farMesh?.let {
             gl.uniform4f(reproP.u("uFade"), 0f, 0f, 0f, 0f)
             it.draw(gl); drawCalls++; triangles += it.count / 3
@@ -834,6 +881,16 @@ class Render3D(private val gl: Gl) {
         val r = 24f
         for (m in chunks) {
             if (m == null) continue
+            if (m.maxX < cx - r || m.minX > cx + r || m.maxY < cy - r || m.minY > cy + r) continue
+            m.draw(gl); drawCalls++
+        }
+        for (m in decos) {
+            if (m == null) continue
+            if (m.maxX < cx - r || m.minX > cx + r || m.maxY < cy - r || m.minY > cy + r) continue
+            m.draw(gl); drawCalls++
+        }
+        for (m in fines) {
+            if (m == null || !near(cam, m, FINE_NEAR)) continue
             if (m.maxX < cx - r || m.minX > cx + r || m.maxY < cy - r || m.minY > cy + r) continue
             m.draw(gl); drawCalls++
         }
@@ -992,11 +1049,15 @@ class Render3D(private val gl: Gl) {
     }
 
     // ================================================================ machines and things
+    /** Tests only: puts extra models in the scene (mesh, position, turn about y, scale). */
+    internal var showcase: (((Mesh3, Float, Float, Float, Float, Float) -> Unit) -> Unit)? = null
+
     private fun drawObjects(view: View3D, sim: Sim, time: Float, t: Float, shadowOnly: Boolean = false) {
         val lv = sim.level
         val lm = lvModels ?: return
         val md = models
         worldCam = view.cam
+        showcase?.invoke { m, x, y, z, ry, s -> at(m, x, y, z, ry = ry, sx = s, sy = s, sz = s) }
         // doors slide into the rock
         lv.doors.forEachIndexed { i, d ->
             if (!sim.doorRect(i, tmp4)) return@forEachIndexed

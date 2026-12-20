@@ -67,6 +67,8 @@ uniform int uLN;
 uniform int uSkipL;
 uniform vec4 uFog;
 uniform highp vec4 uFade;
+/** Small dressing dissolves between these distances from the camera (y 0: off). */
+uniform highp vec2 uFar;
 uniform vec4 uTint;
 uniform vec4 uShadowP;
 uniform float uExposure;
@@ -116,15 +118,22 @@ void main() {
     // (floors below the hero's middle never hide it from a camera above)
     if (uFade.w > 0.0 && vPos.z > -3.85 && !(vNor.y > 0.6 && vPos.y < uFade.y)) {
         highp vec3 ct = uFade.xyz - uCam;
-        highp float t = dot(vPos - uCam, ct) / dot(ct, ct);
-        if (t > 0.05 && t < 0.9) {
+        highp float l2 = dot(ct, ct);
+        highp float t = dot(vPos - uCam, ct) / l2;
+        if (t > 0.0 && t < 1.0) {
             float d = length(vPos - (uCam + ct * t));
-            float keep = max(smoothstep(uFade.w * 0.45, uFade.w, d), smoothstep(0.72, 0.9, t));
+            // all the way from the eye; only what touches the hero (a body's depth in front of it) stays
+            float near = (1.0 - t) * sqrt(l2);
+            float keep = max(smoothstep(uFade.w * 0.45, uFade.w, d), 1.0 - smoothstep(0.35, 0.9, near));
             if (bayer(mod(floor(gl_FragCoord.xy), 4.0)) > keep + 0.02) discard;
         }
     } else if (uFade.w < 0.0) {
         // a hero stays solid; it only thins out when the camera is right inside it
         float keep = smoothstep(0.3, 0.75, length(vPos - uCam));
+        if (keep < 1.0 && bayer(mod(floor(gl_FragCoord.xy), 4.0)) > keep) discard;
+    }
+    if (uFar.y > 0.0) {
+        float keep = 1.0 - smoothstep(uFar.x, uFar.y, length(vPos - uCam));
         if (keep < 1.0 && bayer(mod(floor(gl_FragCoord.xy), 4.0)) > keep) discard;
     }
     float fl = floor(vMat.a * 255.0 + 0.5);
@@ -399,6 +408,8 @@ uniform highp sampler2D uStatic;
 uniform highp vec2 uSize;
 uniform highp vec3 uCam;
 uniform highp vec4 uFade;
+/** Small dressing dissolves between these distances from the camera (y 0: off). */
+uniform highp vec2 uFar;
 in highp vec3 vPos;
 in vec3 vNor;
 in highp vec4 vSrc;
@@ -413,12 +424,19 @@ void main() {
     // the same dissolve as the lit pass
     if (uFade.w > 0.0 && vPos.z > -3.85 && !(vNor.y > 0.6 && vPos.y < uFade.y)) {
         highp vec3 ct = uFade.xyz - uCam;
-        highp float t = dot(vPos - uCam, ct) / dot(ct, ct);
-        if (t > 0.05 && t < 0.9) {
+        highp float l2 = dot(ct, ct);
+        highp float t = dot(vPos - uCam, ct) / l2;
+        if (t > 0.0 && t < 1.0) {
             float d = length(vPos - (uCam + ct * t));
-            float keep = max(smoothstep(uFade.w * 0.45, uFade.w, d), smoothstep(0.72, 0.9, t));
+            // all the way from the eye; only what touches the hero (a body's depth in front of it) stays
+            float near = (1.0 - t) * sqrt(l2);
+            float keep = max(smoothstep(uFade.w * 0.45, uFade.w, d), 1.0 - smoothstep(0.35, 0.9, near));
             if (bayer(mod(floor(gl_FragCoord.xy), 4.0)) > keep + 0.02) discard;
         }
+    }
+    if (uFar.y > 0.0) {
+        float keep = 1.0 - smoothstep(uFar.x, uFar.y, length(vPos - uCam));
+        if (keep < 1.0 && bayer(mod(floor(gl_FragCoord.xy), 4.0)) > keep) discard;
     }
     // Catmull-Rom from five bilinear taps: exact on a texel centre (a real frame), sharp between
     highp vec2 sp = (vSrc.xy / vSrc.w * 0.5 + 0.5) * uSize;

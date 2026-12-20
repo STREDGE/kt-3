@@ -43,6 +43,11 @@ class Style3(
     val rockMetal: Float = 0f, val rockRough: Float = 0.95f,
     /** How much the rock bulges (0 for built walls). */
     val relief: Float = 1f,
+    /**
+     * The relief carved from Blender's maps ([Relief3], -1 for none) into the back cliff and the
+     * outer face, and how deep it goes (metres; the back only recedes, the face only comes out).
+     */
+    val backMap: Int = -1, val backAmp: Float = 0f, val faceMap: Int = -1, val faceAmp: Float = 0f,
 ) {
     companion object {
         val ALL = arrayOf(
@@ -50,12 +55,14 @@ class Style3(
             Style3(Lay.ROCK, 0x7480A8, Lay.ROCK, 0x6C8E92, Lay.STRATA, 0x485278, Lay.CLIFF, 0x5E6A92, 0x6FF2D0,
                 sky = 0x3C5088, ground = 0x141C34, sun = 0xD6ECFF, sunK = 0.8f, fog = 0x18294A, fogD = 0.0075f,
                 skyTop = 0x03060E, skyLow = 0x0A1A2C, skyKind = 0,
-                landLayer = Lay.ROCK, landCol = 0x4A5676, peakCol = 0x2A3452, lakeCol = 0x0E4650, lakeGlow = 0.9f),
+                landLayer = Lay.ROCK, landCol = 0x4A5676, peakCol = 0x2A3452, lakeCol = 0x0E4650, lakeGlow = 0.9f,
+                backMap = Relief3.STRATA, backAmp = 0.32f, faceMap = Relief3.LUMPS, faceAmp = 0.45f),
             // forge: basalt and brick above a valley of lava and smoking cones
             Style3(Lay.BASALT, 0x8A6A58, Lay.BRICK, 0x8E6A52, Lay.BRICK, 0x5E4232, Lay.CLIFF, 0x6E5244, 0xFF8A3A,
                 sky = 0x6A3C26, ground = 0x261008, sun = 0xFFB878, sunK = 0.95f, fog = 0x4A2516, fogD = 0.008f,
                 skyTop = 0x0C0605, skyLow = 0x9A3A12, skyKind = 1,
-                landLayer = Lay.BASALT, landCol = 0x3E302A, peakCol = 0x2A1F1C, lakeCol = 0xFF5214, lakeGlow = 0.55f),
+                landLayer = Lay.BASALT, landCol = 0x3E302A, peakCol = 0x2A1F1C, lakeCol = 0xFF5214, lakeGlow = 0.55f,
+                faceMap = Relief3.COLUMNS, faceAmp = 0.4f),
             // lab: tiled terraces over a city at night, cyan neon
             Style3(Lay.TILES, 0x7898A2, Lay.METAL, 0x8CA8B0, Lay.TILES, 0x3E5A64, Lay.TILES, 0x5E7C86, 0x3CEBFF,
                 sky = 0x2C5C6C, ground = 0x0A1C22, sun = 0xD8F6FF, sunK = 0.75f, fog = 0x0F2B38, fogD = 0.007f,
@@ -66,12 +73,14 @@ class Style3(
             Style3(Lay.ROCK, 0x7C6E92, Lay.MOSS, 0x5E9A58, Lay.STRATA, 0x4E4064, Lay.CLIFF, 0x6A5C80, 0xFF8AD8,
                 sky = 0x6E528E, ground = 0x22182C, sun = 0xFFD2A2, sunK = 1.05f, fog = 0x7A4C70, fogD = 0.0062f,
                 skyTop = 0x1A1038, skyLow = 0x3A2040, skyKind = 3,
-                landLayer = Lay.MOSS, landCol = 0x4E7E46, peakCol = 0x4C3C68, lakeCol = 0x6E8EDC, lakeGlow = 0.06f),
+                landLayer = Lay.MOSS, landCol = 0x4E7E46, peakCol = 0x4C3C68, lakeCol = 0x6E8EDC, lakeGlow = 0.06f,
+                backMap = Relief3.STRATA, backAmp = 0.28f, faceMap = Relief3.LUMPS, faceAmp = 0.4f),
             // darkness: obsidian over the void, violet runes, floating islands
             Style3(Lay.BASALT, 0x544A66, Lay.BASALT, 0x4E4660, Lay.ROCK, 0x302840, Lay.BASALT, 0x403850, 0xA77DFF,
                 sky = 0x2E2050, ground = 0x0C0A12, sun = 0xA494F2, sunK = 0.5f, fog = 0x140C26, fogD = 0.0085f,
                 skyTop = 0x020104, skyLow = 0x0A0618, skyKind = 4,
-                landLayer = Lay.BASALT, landCol = 0x342C48, peakCol = 0x1E1830, lakeCol = 0x5A2AD8, lakeGlow = 0.4f),
+                landLayer = Lay.BASALT, landCol = 0x342C48, peakCol = 0x1E1830, lakeCol = 0x5A2AD8, lakeGlow = 0.4f,
+                backMap = Relief3.LUMPS, backAmp = 0.35f, faceMap = Relief3.COLUMNS, faceAmp = 0.45f),
         )
         fun of(world: Int) = ALL[world.coerceIn(0, ALL.size - 1)]
     }
@@ -102,6 +111,20 @@ class World3(val level: Level, val diff: Int) {
     private val ew = cols + 2 * M; private val eh = rows + U + D
     private val ncx = (ew + CH - 1) / CH; private val ncy = (eh + CH - 1) / CH
     val chunks = Array(ncx * ncy) { MeshBuilder() }
+    /**
+     * Per chunk, what the level is dressed with: crystals, plants, lamps, posts and rails, the
+     * fittings of machines, the exit (the kit modelled in Blender, or simple shapes without it).
+     * Lit by the probe grid of the baked light rather than by charts of its own, so it never
+     * changes the light atlas of [chunks].
+     */
+    val deco = Array(ncx * ncy) { MeshBuilder() }
+    /**
+     * Per chunk, the small dressing (pebbles, grass, scrap, what grows on the walls and hangs
+     * from the ceilings): drawn only near the camera, it dissolves further out, where it would
+     * be a few pixels; not in the baked light either.
+     */
+    val fine = Array(ncx * ncy) { MeshBuilder() }
+    private val kit = Kit3.pack("kit")
     val lights = ArrayList<Light3>()
     /** The valley, the ridge above and the cliff below: far away, lit by sun and sky only. */
     val far = MeshBuilder()
@@ -167,6 +190,35 @@ class World3(val level: Level, val diff: Int) {
         val ex = (cx + M).coerceIn(0, ew - 1); val ey = (cy + U).coerceIn(0, eh - 1)
         return chunks[(ey / CH) * ncx + ex / CH]
     }
+    private fun decoOf(cx: Int, cy: Int): MeshBuilder {
+        val ex = (cx + M).coerceIn(0, ew - 1); val ey = (cy + U).coerceIn(0, eh - 1)
+        return deco[(ey / CH) * ncx + ex / CH]
+    }
+    private fun fineOf(cx: Int, cy: Int): MeshBuilder {
+        val ex = (cx + M).coerceIn(0, ew - 1); val ey = (cy + U).coerceIn(0, eh - 1)
+        return fine[(ey / CH) * ncx + ex / CH]
+    }
+
+    /**
+     * Puts the kit's piece [name] at (x, y, z), turned ([ry] about y, then [rx], [rz]) and scaled;
+     * [tint] multiplies its colours, [layer] >= 0 gives it that texture. False without the kit.
+     */
+    private fun piece(mb: MeshBuilder, name: String, x: Float, y: Float, z: Float, ry: Float = 0f, sx: Float = 1f, sy: Float = sx, sz: Float = sx,
+                      tint: Int = 0xFFFFFF, layer: Int = -1, emis: Float = -1f, rx: Float = 0f, rz: Float = 0f): Boolean {
+        val k = kit?.get(name) ?: return false
+        pieceTris?.let { it[name] = (it[name] ?: 0) + k.tris }
+        mb.push().translate(x, y, z)
+        if (ry != 0f) mb.rotY(ry)
+        if (rx != 0f) mb.rotX(rx)
+        if (rz != 0f) mb.rotZ(rz)
+        if (sx != 1f || sy != 1f || sz != 1f) mb.scale(sx, sy, sz)
+        mb.kit(k, tint, emis, layer)
+        mb.pop()
+        return true
+    }
+    private val TAU = 2f * PI.toFloat()
+    /** With WORLDSTATS: triangles of each kit piece placed (for budgets). */
+    val pieceTris: HashMap<String, Int>? = if (System.getenv("WORLDSTATS") != null) HashMap() else null
 
     // ================================================================ relief
     private val distOpen = IntArray(ew * eh)
@@ -176,6 +228,61 @@ class World3(val level: Level, val diff: Int) {
     private val reliefB = FloatArray((ew + 1) * (eh + 1))
     private fun rf(ci: Int, cj: Int): Float = reliefF[(cj + U).coerceIn(0, eh) * (ew + 1) + (ci + M).coerceIn(0, ew)]
     private fun rb(ci: Int, cj: Int): Float = reliefB[(cj + U).coerceIn(0, eh) * (ew + 1) + (ci + M).coerceIn(0, ew)]
+    /**
+     * How deep Blender's relief ([Relief3]) carves at each cell corner: into the back cliff, out
+     * of the outer face (metres at full depth of the map). None at the edges of the grid, where
+     * the ridge and the cliff in [far] join the chunks.
+     */
+    private val detB = FloatArray((ew + 1) * (eh + 1))
+    private val detF = FloatArray((ew + 1) * (eh + 1))
+    private fun cv(a: FloatArray, ci: Int, cj: Int) = a[(cj + U).coerceIn(0, eh) * (ew + 1) + (ci + M).coerceIn(0, ew)]
+    private fun cornerMax(a: FloatArray, cx: Int, cy: Int) = max(max(cv(a, cx, cy), cv(a, cx + 1, cy)), max(cv(a, cx, cy + 1), cv(a, cx + 1, cy + 1)))
+    /** A field given at the cell corners, at (x, y): bilinear inside each cell. */
+    private fun atCorners(a: FloatArray, x: Float, y: Float): Float {
+        val ci = floor(x).toInt(); val cj = floor(-y).toInt()
+        val fx = x - ci; val fy = -y - cj
+        val top = lerp(cv(a, ci, cj), cv(a, ci + 1, cj), fx); val bot = lerp(cv(a, ci, cj + 1), cv(a, ci + 1, cj + 1), fx)
+        return lerp(top, bot, fy)
+    }
+    /** Slope (d/dx, d/dy) of a corner field at (x, y): the corners' central differences, bilinear between them. */
+    private fun slope(a: FloatArray, x: Float, y: Float, out: FloatArray) {
+        val ci = floor(x).toInt(); val cj = floor(-y).toInt()
+        val fx = x - ci; val fy = -y - cj
+        var sx = 0f; var sy = 0f
+        for (q in 0..3) {
+            val i = ci + (q and 1); val j = cj + (q shr 1)
+            val w = (if (q and 1 == 1) fx else 1f - fx) * (if (q shr 1 == 1) fy else 1f - fy)
+            sx += w * (cv(a, i + 1, j) - cv(a, i - 1, j)) * 0.5f
+            sy -= w * (cv(a, i, j + 1) - cv(a, i, j - 1)) * 0.5f
+        }
+        out[0] = sx; out[1] = sy
+    }
+    /** Where this level's piece of the (tiling) maps starts, so levels do not all look alike. */
+    private val relOx = h2(7, 61, 3) * 9f; private val relOy = h2(9, 63, 5) * 9f
+    /** Blender's map [m] at (x, y): 0..1, 1 = carved deepest ([out] false) or standing out furthest ([out] true). */
+    private fun carve(m: Int, x: Float, y: Float, out: Boolean): Float {
+        val X = x + relOx; val Y = -y + relOy
+        val h = when (m) {
+            // beds lie flat: stretched across, about 0.9 m apart
+            Relief3.STRATA -> Relief3.h(m, X / 8f, Y / 10f)
+            // bosses of a metre or so, with smaller ones over them
+            Relief3.LUMPS -> 0.7f * Relief3.h(m, X / 9f, Y / 9f) + 0.3f * Relief3.h(m, X / 5.3f + 0.37f, Y / 5.3f + 0.61f)
+            else -> Relief3.h(m, X / 10f, Y / 10f)
+        }
+        // strata: 1 = worn deep; bosses and columns: 1 = stand out
+        val deep = if (m == Relief3.STRATA) h else 1f - h
+        return if (out) 1f - deep else deep
+    }
+    /** The carved relief at (x, y): metres into the back cliff ([back]), or out of the outer face. */
+    private fun carveAt(back: Boolean, x: Float, y: Float): Float {
+        val w = atCorners(if (back) detB else detF, x, y)
+        return if (w <= 0f) 0f else w * carve(if (back) style.backMap else style.faceMap, x, y, !back)
+    }
+    /** Depth of the back cliff's face at (x, y) (where it has receded behind the band). */
+    private fun backZ(x: Float, y: Float): Float = -H - atCorners(reliefB, x, y) - carveAt(true, x, y)
+    /** The back cliff's face nearest the band within [r] of (x, y): a flat thing hung there rests on the bumps. */
+    private fun backZnear(x: Float, y: Float, r: Float): Float =
+        max(max(backZ(x, y), max(backZ(x - r, y), backZ(x + r, y))), max(backZ(x, y - r), backZ(x, y + r)))
 
     init {
         val big = 99
@@ -195,6 +302,14 @@ class World3(val level: Level, val diff: Int) {
             reliefF[j * (ew + 1) + i] = ss(1.2f, 4.5f, dO.toFloat()) * (0.15f + 0.85f * n) * 1.35f * style.relief
             val nb = vnoise(i * 0.4f, j * 0.4f, 21)
             reliefB[j * (ew + 1) + i] = ss(0.5f, 3.5f, dR.toFloat()) * (0.25f + 0.75f * nb) * 0.9f * style.relief
+            // Blender's relief: on the face only deep in the rock (the edges round the walks stay
+            // as they are); in the back cliff everywhere, less where shelves run into it (they are
+            // tucked 0.6 m into it), none at the edges of the grid
+            val edge = i <= 1 || i >= ew - 1 || j <= 1 || j >= eh - 1
+            if (Relief3.ok && !edge) {
+                if (style.faceMap >= 0) detF[j * (ew + 1) + i] = ss(1.5f, 3.5f, dO.toFloat()) * style.faceAmp * style.relief
+                if (style.backMap >= 0) detB[j * (ew + 1) + i] = (0.4f + 0.6f * ss(0f, 2.5f, dR.toFloat())) * style.backAmp * style.relief
+            }
         }
     }
 
@@ -277,6 +392,8 @@ class World3(val level: Level, val diff: Int) {
         val x0 = cx.toFloat(); val x1 = x0 + 1f; val yT = -cy.toFloat(); val yB = yT - 1f
         mb.color(mulC(st.cliffCol, 0.86f + 0.16f * h2(cx, cy, 3))).mat(st.cliffLayer, st.rockRough, 0f, st.rockMetal)
         val uvs = if (st.cliffLayer == Lay.CLIFF) 0.25f else 0.34f
+        // deep in the rock (never next to a walk, so no bevels here): carved by Blender's relief
+        if (cornerMax(detF, cx, cy) > 0f) { carved(mb, cx, cy, false, uvs, null); return }
         var nx = 0; var ny = 0
         xsB[nx++] = x0; if (oL) xsB[nx++] = x0 + bend; if (oR) xsB[nx++] = x1 - bend; xsB[nx++] = x1
         ysB[ny++] = yB; if (oD) ysB[ny++] = yB + bend; if (oU) ysB[ny++] = yT - bend; ysB[ny++] = yT
@@ -388,18 +505,73 @@ class World3(val level: Level, val diff: Int) {
     private fun backCell(mb: MeshBuilder, cx: Int, cy: Int) {
         val st = style
         mb.color(mulC(st.backCol, 0.9f + 0.18f * vnoise(cx * 0.5f, cy * 0.5f, 31))).mat(st.backLayer, 0.95f, 0f, if (st.backLayer == Lay.TILES) 0.2f else 0f)
+        val carve = cornerMax(detB, cx, cy) > 0f
         val base = mb.verts
         for (j in 0..1) for (i in 0..1) {
             val ci = cx + i; val cj = cy + 1 - j
-            val z = -H - rb(ci, cj)
             var n = 0
             for (dj in -1..0) for (di in -1..0) if (solidX(ci + di, cj + dj) || opq(ci + di, cj + dj)) n++
             val ao = when (n) { 0 -> 1f; 1 -> 0.66f; 2 -> 0.52f; else -> 0.42f }
+            if (carve) { cAo[j * 2 + i] = ao; continue }
+            val z = -H - rb(ci, cj)
             val nx = (rb(ci + 1, cj) - rb(ci - 1, cj)) * 0.5f
             val ny = -(rb(ci, cj + 1) - rb(ci, cj - 1)) * 0.5f
             mb.vert(ci.toFloat(), -cj.toFloat(), z, nx, ny, 1f, ci * 0.3f, -cj * 0.3f, ao)
         }
-        mb.quad(base, base + 1, base + 3, base + 2)
+        if (carve) carved(mb, cx, cy, true, 0.3f, cAo) else mb.quad(base, base + 1, base + 3, base + 2)
+    }
+
+    // ---------------------------------------------------------------- carved relief
+    private val RN = 4
+    private val cIdx = IntArray((RN + 1) * (RN + 1))
+    private val slp = FloatArray(2)
+    /** Light let in at the corners of a back cell: bottom left, bottom right, top left, top right. */
+    private val cAo = FloatArray(4)
+
+    /**
+     * A cell of the back cliff ([back]) or of the outer face carved with Blender's relief: a grid
+     * of [RN] x [RN] quads on the bulge of the rock. The points of an edge with no relief at
+     * either end fold into its corners, as the flat cell next to it has only those, so no cracks
+     * open between cells; [ao] (back) is the light at the corners.
+     */
+    private fun carved(mb: MeshBuilder, cx: Int, cy: Int, back: Boolean, uvs: Float, ao: FloatArray?) {
+        val det = if (back) detB else detF
+        val bulge = if (back) reliefB else reliefF
+        val eB = cv(det, cx, cy + 1) > 0f || cv(det, cx + 1, cy + 1) > 0f
+        val eT = cv(det, cx, cy) > 0f || cv(det, cx + 1, cy) > 0f
+        val eL = cv(det, cx, cy) > 0f || cv(det, cx, cy + 1) > 0f
+        val eR = cv(det, cx + 1, cy) > 0f || cv(det, cx + 1, cy + 1) > 0f
+        val n = RN; val nu = n + 1; val e = 0.125f
+        val sgn = if (back) -1f else 1f
+        for (pass in 0..1) for (j in 0..n) for (i in 0..n) {
+            var ti = i; var tj = j
+            if (i in 1 until n && ((j == 0 && !eB) || (j == n && !eT))) ti = if (i * 2 <= n) 0 else n
+            if (j in 1 until n && ((i == 0 && !eL) || (i == n && !eR))) tj = if (j * 2 <= n) 0 else n
+            val folded = ti != i || tj != j
+            if (pass == 1) { if (folded) cIdx[j * nu + i] = cIdx[tj * nu + ti]; continue }
+            if (folded) continue
+            val fx = i / n.toFloat(); val fy = j / n.toFloat()
+            val x = cx + fx; val y = -cy - 1f + fy
+            val d = carveAt(back, x, y)
+            slope(bulge, x, y, slp)
+            val dx = (carveAt(back, x + e, y) - carveAt(back, x - e, y)) / (2f * e)
+            val dy = (carveAt(back, x, y + e) - carveAt(back, x, y - e)) / (2f * e)
+            val z = sgn * (H + atCorners(bulge, x, y) + d)
+            var a: Float
+            if (ao != null) {
+                a = lerp(lerp(ao[0], ao[1], fx), lerp(ao[2], ao[3], fx), fy)
+                a *= (1f - 0.9f * d).coerceAtLeast(0.6f)
+            } else {
+                // the cracks between the bosses
+                a = (1f - 0.8f * (atCorners(det, x, y) - d)).coerceAtLeast(0.6f)
+            }
+            cIdx[j * nu + i] = mb.vert(x, y, z, -sgn * (slp[0] + dx), -sgn * (slp[1] + dy), 1f, x * uvs, y * uvs, a)
+        }
+        for (j in 0 until n) for (i in 0 until n) {
+            val a = cIdx[j * nu + i]; val b = cIdx[j * nu + i + 1]; val c = cIdx[(j + 1) * nu + i + 1]; val d = cIdx[(j + 1) * nu + i]
+            if (a != b && b != c && a != c) mb.tri(a, b, c)
+            if (a != c && c != d && a != d) mb.tri(a, c, d)
+        }
     }
 
     // ---------------------------------------------------------------- small static things
@@ -506,18 +678,19 @@ class World3(val level: Level, val diff: Int) {
 
     private fun rimRun(c0: Int, c1: Int, cy: Int) {
         val st = style
-        val mb = chunkOf(c0, cy)
+        val cb = chunkOf(c0, cy)
+        val mb = decoOf(c0, cy)
         val y = -cy.toFloat()
         val xa = c0.toFloat(); val xb = c1 + 1f
         val len = xb - xa
-        // the curb
+        // the curb (part of the rock: it has its baked light)
         when (world) {
-            1 -> mb.color(mulC(0x8E6A52, 0.9f)).mat(Lay.BRICK, 0.9f)
-            2 -> mb.color(0x6A808A).mat(Lay.METAL, 0.45f, 0f, 0.7f)
-            4 -> mb.color(0x3A3248).mat(Lay.BASALT, 0.7f)
-            else -> mb.color(mulC(st.rockCol, 1.05f)).mat(st.rockLayer, 0.9f)
+            1 -> cb.color(mulC(0x8E6A52, 0.9f)).mat(Lay.BRICK, 0.9f)
+            2 -> cb.color(0x6A808A).mat(Lay.METAL, 0.45f, 0f, 0.7f)
+            4 -> cb.color(0x3A3248).mat(Lay.BASALT, 0.7f)
+            else -> cb.color(mulC(st.rockCol, 1.05f)).mat(st.rockLayer, 0.9f)
         }
-        mb.push().translate((xa + xb) / 2, y + 0.11f, H - 0.15f); mb.bevelBox(0f, 0f, 0f, len / 2, 0.11f, 0.15f, 0.04f, 0.6f); mb.pop()
+        cb.push().translate((xa + xb) / 2, y + 0.11f, H - 0.15f); cb.bevelBox(0f, 0f, 0f, len / 2, 0.11f, 0.15f, 0.04f, 0.6f); cb.pop()
         // posts along it
         val posts = ArrayList<Float>()
         var px = xa + 0.3f
@@ -525,6 +698,20 @@ class World3(val level: Level, val diff: Int) {
         if (posts.isEmpty() || xb - 0.3f - posts.last() > 0.8f) posts += xb - 0.3f
         val zp = H - 0.15f
         for ((k, x) in posts.withIndex()) {
+            val turn = (h2(x.toInt(), cy, 155) - 0.5f) * 0.5f
+            val made = when (world) {
+                0 -> piece(mb, "post.0", x, y + 0.2f, zp, ry = turn, tint = mulC(st.rockCol, 0.95f), layer = st.rockLayer) &&
+                    (k % 2 != 0 || piece(mb, "postCrystal", x, y + 0.82f, zp, ry = turn, tint = st.accent))
+                1 -> piece(mb, "post.1", x, y + 0.2f, zp, ry = turn)
+                2 -> piece(mb, "post.2", x, y + 0.2f, zp)
+                3 -> piece(mb, "post.3", x, y + 0.2f, zp, ry = turn) &&
+                    (k % 2 != 1 || piece(mb, "flower", x + 0.16f, y + 0.215f, zp - 0.12f, ry = turn * 4f, sx = 1.3f, tint = st.accent))
+                else -> piece(mb, "post.4", x, y + 0.2f, zp) && piece(mb, "rune", x, y + 0.2f, zp, tint = st.accent)
+            }
+            if (made) {
+                if (k % 4 == 1 && h2(x.toInt(), cy, 151) < 0.75f) rimLantern(mb, x, y, zp)
+                continue
+            }
             when (world) {
                 0 -> { // stone posts, a crystal on every other one
                     mb.color(mulC(st.rockCol, 0.95f)).mat(st.rockLayer, 0.9f)
@@ -552,7 +739,7 @@ class World3(val level: Level, val diff: Int) {
                 }
             }
             // a lantern now and then: it lights the open side of the walkway
-            if (k % 4 == 1 && h2(x.toInt(), cy, 151) < 0.75f) rimLantern(mb, x, y + 0.9f, zp)
+            if (k % 4 == 1 && h2(x.toInt(), cy, 151) < 0.75f) rimLantern(mb, x, y, zp)
         }
         // rails between the posts
         if (posts.size >= 2) when (world) {
@@ -575,8 +762,29 @@ class World3(val level: Level, val diff: Int) {
         }
     }
 
-    private fun rimLantern(mb: MeshBuilder, x: Float, y: Float, z: Float) {
+    /** A lantern on top of a post of the rail (the walk at [rimY]); registers its light. */
+    private fun rimLantern(mb: MeshBuilder, x: Float, rimY: Float, z: Float) {
         val st = style
+        // each sits on its own world's post: the light hangs just above it, towards the walk
+        val ly = rimY + when (world) { 0 -> 0.87f; 1 -> 0.94f; 2 -> 1.03f; 3 -> 1.03f; else -> 0.99f }
+        val made = when (world) {
+            1 -> piece(mb, "lantern.1", x, ly, z, ry = PI.toFloat() / 4)
+            2 -> piece(mb, "lantern.2", x, ly, z)
+            3 -> piece(mb, "lantern.3", x, ly, z)
+            4 -> piece(mb, "lantern.4", x, ly, z, tint = st.accent)
+            else -> piece(mb, "lantern.0", x, ly, z, tint = st.accent)
+        }
+        if (made) {
+            when (world) {
+                1 -> lights += Light3(x, ly + 0.2f, z - 0.4f, 0xFF8A30, 1.7f, 5.5f, 1)
+                2 -> lights += Light3(x, ly + 0.2f, z - 0.4f, 0xBFF6FF, 1.5f, 5.5f)
+                3 -> lights += Light3(x, ly + 0.2f, z - 0.4f, 0xFF9AE0, 1.6f, 5.5f, 2)
+                4 -> lights += Light3(x, ly + 0.2f, z - 0.4f, 0x9A70FF, 1.3f, 5f, 2)
+                else -> lights += Light3(x, ly + 0.2f, z - 0.4f, 0x7FF2D8, 1.4f, 5.5f, 2)
+            }
+            return
+        }
+        val y = rimY + 0.9f
         when (world) {
             1 -> { mb.color(0xFF7A20).mat(Lay.SMOOTH, 0.5f, 1f, 0f, Mode.UNLIT); mb.push().translate(x, y - 0.02f, z); mb.sphere(0.1f, 7, 4); mb.pop(); lights += Light3(x, y + 0.2f, z - 0.4f, 0xFF8A30, 1.7f, 5.5f, 1) }
             2 -> { mb.color(0xD8FCFF).mat(Lay.SMOOTH, 0.3f, 1f, 0f, Mode.UNLIT); mb.box(x - 0.06f, y - 0.06f, z - 0.06f, x + 0.06f, y + 0.06f, z + 0.06f); lights += Light3(x, y + 0.2f, z - 0.4f, 0xBFF6FF, 1.5f, 5.5f) }
@@ -596,25 +804,30 @@ class World3(val level: Level, val diff: Int) {
         val lv = level
         // saw rollers: rails at both edges of the band carry the ends of the axle
         for (o in lv.saws) {
-            val mb = chunkOf(o.x.toInt(), o.y.toInt())
+            val mb = decoOf(o.x.toInt(), o.y.toInt())
             val ax = o.x; val ay = -o.y; val bx = o.x + o.dx; val by = -(o.y + o.dy)
             val moving = o.dx != 0f || o.dy != 0f
             mb.color(0x3C3E44).mat(Lay.METAL, 0.45f, 0f, 0.9f)
             for (zz in floatArrayOf(-H + 0.12f, H - 0.12f)) {
                 if (moving) mb.tube(floatArrayOf(ax, ay, zz, bx, by, zz), 0.05f, 6)
-                for (p in 0..(if (moving) 1 else 0)) { val px = if (p == 0) ax else bx; val py = if (p == 0) ay else by; mb.push().translate(px, py, zz); mb.bevelBox(0f, 0f, 0f, 0.15f, 0.15f, 0.1f, 0.03f); mb.pop() }
+                for (p in 0..(if (moving) 1 else 0)) {
+                    val px = if (p == 0) ax else bx; val py = if (p == 0) ay else by
+                    if (!piece(mb, "bearing", px, py, zz)) { mb.color(0x3C3E44).mat(Lay.METAL, 0.45f, 0f, 0.9f); mb.push().translate(px, py, zz); mb.bevelBox(0f, 0f, 0f, 0.15f, 0.15f, 0.1f, 0.03f); mb.pop() }
+                }
             }
         }
         // pendulum pivots: an axle across the band hung from the rock
         for (o in lv.pendulums) {
-            val mb = chunkOf(o.x.toInt(), o.y.toInt())
+            val mb = decoOf(o.x.toInt(), o.y.toInt())
             mb.color(0x34363C).mat(Lay.METAL, 0.4f, 0f, 0.9f)
             axle(mb, o.x, -o.y, 0.14f)
-            for (zz in floatArrayOf(-H + 0.12f, H - 0.12f)) mb.box(o.x - 0.22f, -o.y, zz - 0.1f, o.x + 0.22f, -o.y + 0.55f, zz + 0.1f)
+            for (zz in floatArrayOf(-H + 0.12f, H - 0.12f)) if (!piece(mb, "hanger", o.x, -o.y, zz)) {
+                mb.color(0x34363C).mat(Lay.METAL, 0.4f, 0f, 0.9f); mb.box(o.x - 0.22f, -o.y, zz - 0.1f, o.x + 0.22f, -o.y + 0.55f, zz + 0.1f)
+            }
         }
         // wall guns: a plate across the band, a row of barrels
         for (o in lv.turrets) {
-            val mb = chunkOf(o.x.toInt(), o.y.toInt())
+            val mb = decoOf(o.x.toInt(), o.y.toInt())
             val cx = o.x + 0.5f; val cy = -(o.y + 0.5f)
             val n = if (o.type == O.SPREAD) o.need.coerceAtLeast(1) else 1
             val base = dirAngle(o.dir)
@@ -642,21 +855,24 @@ class World3(val level: Level, val diff: Int) {
         }
         // sentries: a rail across the band between two bearings; the gun rides it to line up with you
         for (o in lv.sentries) {
-            val mb = chunkOf(o.x.toInt(), o.y.toInt())
+            val mb = decoOf(o.x.toInt(), o.y.toInt())
             val x = o.x + 0.5f; val y = -(o.y + 0.5f)
-            mb.color(0x3A3E46).mat(Lay.METAL, 0.4f, 0f, 0.9f)
-            for (zz in floatArrayOf(-H + 0.14f, H - 0.14f)) {
-                mb.push().translate(x, y, zz); mb.bevelBox(0f, 0f, 0f, 0.3f, 0.3f, 0.12f, 0.04f); mb.pop()
+            // (the striped faces look into the band)
+            val kitted = piece(mb, "sentryBearing", x, y, -H + 0.14f) && piece(mb, "sentryBearing", x, y, H - 0.14f, ry = PI.toFloat())
+            if (!kitted) {
+                mb.color(0x3A3E46).mat(Lay.METAL, 0.4f, 0f, 0.9f)
+                for (zz in floatArrayOf(-H + 0.14f, H - 0.14f)) { mb.push().translate(x, y, zz); mb.bevelBox(0f, 0f, 0f, 0.3f, 0.3f, 0.12f, 0.04f); mb.pop() }
+                // hazard stripes on the bearings so the rail reads from afar
+                mb.color(0xE0B020).mat(Lay.SMOOTH, 0.5f)
+                for (zz in floatArrayOf(-H + 0.27f, H - 0.27f)) { mb.push().translate(x, y, zz); mb.box(-0.31f, -0.31f, -0.012f, 0.31f, 0.31f, 0.012f); mb.pop() }
             }
             mb.color(0x8A9098).mat(Lay.METAL, 0.22f, 0f, 1f)
             mb.push().translate(x, y, 0f).rotX(PI.toFloat() / 2); mb.cylinder(0.075f, 0.075f, -H + 0.2f, H - 0.2f, 12, false, false); mb.pop()
-            // hazard stripes on the bearings so the rail reads from afar
-            mb.color(0xE0B020).mat(Lay.SMOOTH, 0.5f)
-            for (zz in floatArrayOf(-H + 0.27f, H - 0.27f)) { mb.push().translate(x, y, zz); mb.box(-0.31f, -0.31f, -0.012f, 0.31f, 0.31f, 0.012f); mb.pop() }
         }
         // rocket launchers: a block across the band with a row of hatches
         for (o in lv.rockets) {
-            val mb = chunkOf(o.x.toInt(), o.y.toInt())
+            val mb = decoOf(o.x.toInt(), o.y.toInt())
+            if (piece(mb, "launcher", o.x + 0.5f, -(o.y + 0.5f), 0f)) continue
             mb.color(0x4E4A40).mat(Lay.METAL, 0.4f, 0f, 0.8f)
             mb.push().translate(o.x + 0.5f, -(o.y + 0.5f), 0f); mb.bevelBox(0f, 0f, 0f, 0.45f, 0.45f, Z3.ZW, 0.06f); mb.pop()
             mb.color(0x1C1C20).mat(Lay.METAL, 0.5f, 0f, 0.6f)
@@ -666,23 +882,28 @@ class World3(val level: Level, val diff: Int) {
         }
         // hubs of the turning hazards: an axle across the band, a drum at each arm
         for (o in lv.firebars + lv.spinLasers + lv.sawArms) {
-            val mb = chunkOf(o.x.toInt(), o.y.toInt())
+            val mb = decoOf(o.x.toInt(), o.y.toInt())
             mb.color(0x3A3C42).mat(Lay.METAL, 0.35f, 0f, 0.95f)
             axle(mb, o.x, -o.y, 0.16f)
             val zs = if (o in lv.firebars) Z3.ROW5 else Z3.ROW3
-            for (z in zs) { mb.push().translate(o.x, -o.y, z).rotX(PI.toFloat() / 2); mb.cylinder(0.3f, 0.3f, -0.12f, 0.12f, 12); mb.pop() }
+            for (z in zs) if (!piece(mb, "hubDrum", o.x, -o.y, z)) {
+                mb.color(0x3A3C42).mat(Lay.METAL, 0.35f, 0f, 0.95f)
+                mb.push().translate(o.x, -o.y, z).rotX(PI.toFloat() / 2); mb.cylinder(0.3f, 0.3f, -0.12f, 0.12f, 12); mb.pop()
+            }
         }
         // laser emitters and receivers: housings across the band
         for (o in lv.lasers) emitterBox(o.x.toInt(), o.y.toInt(), o.dir, 0xFF3B5C)
         for (o in lv.receivers) {
-            val mb = chunkOf(o.x.toInt(), o.y.toInt())
+            val mb = decoOf(o.x.toInt(), o.y.toInt())
+            if (piece(mb, "receiver", o.x + 0.5f, -(o.y + 0.5f), 0f)) continue
             mb.color(0x3A3E46).mat(Lay.METAL, 0.4f, 0f, 0.9f)
             mb.push().translate(o.x + 0.5f, -(o.y + 0.5f), 0f); mb.bevelBox(0f, 0f, 0f, 0.32f, 0.32f, Z3.ZW, 0.05f); mb.pop()
         }
         // fans: a housing across the band with three rotors
         for (o in lv.fans) {
-            val mb = chunkOf(o.x.toInt(), o.y.toInt())
+            val mb = decoOf(o.x.toInt(), o.y.toInt())
             val x = o.x + 0.5f; val y = -(o.y + 1f)
+            if (piece(mb, "fanHousing", x, y, 0f)) continue
             mb.color(0x40444C).mat(Lay.METAL, 0.4f, 0f, 0.9f)
             mb.push().translate(x, y + 0.08f, 0f); mb.bevelBox(0f, 0f, 0f, 0.5f, 0.08f, Z3.ZW, 0.03f); mb.pop()
             mb.color(0x22242A)
@@ -692,7 +913,7 @@ class World3(val level: Level, val diff: Int) {
         for (o in lv.exits) arch(o.x, o.y, if (o.element == ION) 0x3FD8FF else 0x9BEA4C)
         for (o in lv.teleports) {
             if (o.kind == 3) continue
-            val mb = chunkOf(o.x.toInt(), o.y.toInt())
+            val mb = decoOf(o.x.toInt(), o.y.toInt())
             if (o.kind == 1 || o.kind == 2) {
                 // a gate frame across the band
                 val col = if (o.kind == 1) 0x3FD8FF else 0x9BEA4C
@@ -709,8 +930,9 @@ class World3(val level: Level, val diff: Int) {
         }
         // checkpoints: a tall mast at the back of the band (the banner moves)
         for (o in lv.checkpoints) {
-            val mb = chunkOf(o.x.toInt(), o.y.toInt())
+            val mb = decoOf(o.x.toInt(), o.y.toInt())
             val x = o.x + 0.5f; val y = -(o.y + 1f); val z = -H + 0.45f
+            if (piece(mb, "mastCheckpoint", x, y, z)) continue
             mb.color(0x8A8E98).mat(Lay.METAL, 0.3f, 0f, 1f)
             mb.push().translate(x, y, z); mb.cylinder(0.05f, 0.04f, 0f, 2.5f, 8); mb.pop()
             mb.color(0x4A4E58)
@@ -721,9 +943,11 @@ class World3(val level: Level, val diff: Int) {
     }
 
     private fun emitterBox(cx: Int, cy: Int, dir: Int, col: Int) {
-        val mb = chunkOf(cx, cy)
+        val mb = decoOf(cx, cy)
+        val turn = -dir * PI.toFloat() / 2
+        if (piece(mb, "emitterBox", cx + 0.5f, -(cy + 0.5f), 0f, rz = turn) && piece(mb, "emitterLens", cx + 0.5f, -(cy + 0.5f), 0f, rz = turn, tint = col)) return
         mb.color(0x3A3E46).mat(Lay.METAL, 0.35f, 0f, 0.9f)
-        mb.push().translate(cx + 0.5f, -(cy + 0.5f), 0f).rotZ(-dir * PI.toFloat() / 2)
+        mb.push().translate(cx + 0.5f, -(cy + 0.5f), 0f).rotZ(turn)
         mb.bevelBox(-0.12f, 0f, 0f, 0.3f, 0.3f, Z3.ZW, 0.05f)
         // one lens slit across the whole band: the beam is a single wall of light
         mb.color(0x22242A).mat(Lay.METAL, 0.35f, 0f, 0.9f)
@@ -736,9 +960,11 @@ class World3(val level: Level, val diff: Int) {
 
     /** The way out: a stone doorway standing across the middle of the band, walked through along x. */
     private fun arch(x: Float, y: Float, col: Int) {
-        val mb = chunkOf(x.toInt(), y.toInt() + 1)
+        val mb = decoOf(x.toInt(), y.toInt() + 1)
         val st = style
         val cx = x + 0.5f; val yB = -(y + 2f)
+        if (piece(mb, "exitArch", cx, yB, 0f, tint = mulC(st.rockCol, 1.1f), layer = st.rockLayer) &&
+            piece(mb, "exitSill", cx, yB, 0f) && piece(mb, "exitGlow", cx, yB, 0f, tint = col)) return
         val w = Band.EXIT + 0.22f
         mb.color(mulC(st.rockCol, 1.1f)).mat(st.rockLayer, 0.8f, 0f, st.rockMetal)
         for (s in arrayOf(-1f, 1f)) { mb.push().translate(cx, yB + 0.95f, s * w); mb.bevelBox(0f, 0f, 0f, 0.2f, 0.95f, 0.14f, 0.04f, 0.5f); mb.pop() }
@@ -766,17 +992,20 @@ class World3(val level: Level, val diff: Int) {
             if (t == T.SOLID || t == T.FAKE || opq(cx, cy) || T.isPool(t)) continue
             val floor = tileAt(cx, cy + 1) == T.SOLID && t == T.EMPTY
             val ceil = tileAt(cx, cy - 1) == T.SOLID && t == T.EMPTY
-            val mb = chunkOf(cx, cy)
+            val mb = decoOf(cx, cy)
+            // small things go to the near-only layer; the glowing crystals of the caves and the
+            // dark stay in sight further out
+            val mf = fineOf(cx, cy)
             val x = cx + 0.5f; val yT = -cy.toFloat(); val yB = yT - 1f
             if (floor) {
-                if (h2(cx, cy, 101) < 0.5f) floorDecor(mb, cx, cy, x + (h2(cx, cy, 6) - 0.5f) * 0.6f, yB, -H + 0.3f + h2(cx, cy, 5) * 1.0f, 1f)
-                if (h2(cx, cy, 111) < 0.3f) pebbles(mb, cx, cy, yB)
+                if (h2(cx, cy, 101) < 0.5f) floorDecor(if (world == 0 || world == 4) mb else mf, cx, cy, x + (h2(cx, cy, 6) - 0.5f) * 0.6f, yB, -H + 0.3f + h2(cx, cy, 5) * 1.0f, 1f)
+                if (h2(cx, cy, 111) < 0.3f) pebbles(mf, cx, cy, yB)
             }
             if (ceil) {
-                if (h2(cx, cy, 103) < 0.42f) ceilDecor(mb, cx, cy, x + (h2(cx, cy, 16) - 0.5f) * 0.6f, yT, -H + 0.35f + h2(cx, cy, 15) * 1.2f, true)
-                if (h2(cx, cy, 113) < 0.25f) ceilDecor(mb, cx, cy, x + (h2(cx, cy, 26) - 0.5f) * 0.6f, yT, -H + 2f + h2(cx, cy, 25) * 5f, false)
+                if (h2(cx, cy, 103) < 0.42f) ceilDecor(mf, cx, cy, x + (h2(cx, cy, 16) - 0.5f) * 0.6f, yT, -H + 0.35f + h2(cx, cy, 15) * 1.2f, true)
+                if (h2(cx, cy, 113) < 0.25f) ceilDecor(mf, cx, cy, x + (h2(cx, cy, 26) - 0.5f) * 0.6f, yT, -H + 2f + h2(cx, cy, 25) * 5f, false)
             }
-            if (h2(cx, cy, 121) < 0.13f) wallDecor(mb, cx, cy, x, yT - 0.5f)
+            if (h2(cx, cy, 121) < 0.13f) wallDecor(mf, cx, cy, x, yT - 0.5f)
             // a lamp on the back cliff every few cells, never too close to another
             val k = cy / 4 * 1000 + cx / 6
             if (h2(cx, cy, 107) < 0.2f && !lastLight.containsKey(k) && (floor || ceil || h2(cx, cy, 109) < 0.35f)) {
@@ -789,7 +1018,7 @@ class World3(val level: Level, val diff: Int) {
             var cy = -U
             while (cy < rows && !solidX(cx, cy)) cy++
             if (cy >= rows || cy > 0) continue
-            if (h2(cx, cy, 131) < 0.32f) topDecor(chunkOf(cx, cy), cx, cy, cx + 0.5f + (h2(cx, cy, 133) - 0.5f) * 0.5f, -cy.toFloat(), -H + 0.6f + h2(cx, cy, 135) * (2 * H - 1.4f))
+            if (h2(cx, cy, 131) < 0.32f) topDecor(decoOf(cx, cy), cx, cy, cx + 0.5f + (h2(cx, cy, 133) - 0.5f) * 0.5f, -cy.toFloat(), -H + 0.6f + h2(cx, cy, 135) * (2 * H - 1.4f))
         }
     }
 
@@ -798,7 +1027,11 @@ class World3(val level: Level, val diff: Int) {
         val h = h2(cx, cy, 101)
         when (world) {
             0, 4 -> crystals(mb, x, y, z, (0.6f + h2(cx, cy, 8) * 0.7f) * s, st.accent, cx, cy)
-            1 -> { // scrap and glowing ingots
+            1 -> { // scrap and glowing ingots, a barrel beside them (on the side away from a wall)
+                val sideR = !opq(cx + 1, cy); val sideL = !opq(cx - 1, cy)
+                val bx = if (sideR) x + 0.42f else if (sideL) x - 0.42f else x
+                val bz = if (sideR || sideL) z + 0.25f else z + 0.5f
+                if (piece(mb, "scrap", x, y, z, ry = h * 6f) && piece(mb, "barrel", bx, y, bz, ry = h * 9f)) return
                 mb.color(0x5A4A40).mat(Lay.METAL, 0.5f, 0f, 0.7f)
                 mb.push().translate(x, y + 0.08f, z).rotY(h * 6f); mb.bevelBox(0f, 0f, 0f, 0.22f, 0.08f, 0.12f, 0.02f); mb.pop()
                 mb.color(0xFF9A40).mat(Lay.SMOOTH, 0.4f, 0.5f, 0f, Mode.UNLIT)
@@ -807,17 +1040,24 @@ class World3(val level: Level, val diff: Int) {
                 mb.push().translate(x + 0.3f, y, z + 0.25f); mb.cylinder(0.16f, 0.16f, 0f, 0.4f, 10); mb.pop()
             }
             2 -> { // canisters
+                if (piece(mb, "canister", x, y, z, ry = h * 6f) && piece(mb, "canisterBand", x, y, z, tint = st.accent)) return
                 mb.color(0x8A9AA4).mat(Lay.METAL, 0.3f, 0f, 0.9f)
                 mb.push().translate(x, y, z); mb.cylinder(0.14f, 0.14f, 0f, 0.42f, 10); mb.pop()
                 mb.color(st.accent).mat(Lay.SMOOTH, 0.3f, 0.7f, 0f, Mode.UNLIT)
                 mb.push().translate(x, y + 0.18f, z); mb.cylinder(0.145f, 0.145f, 0f, 0.05f, 10, false, false); mb.pop()
             }
             else -> { // garden: glowing mushrooms and grass
+                val ry = h * TAU; val sc = (0.8f + h2(cx, cy, 11) * 0.6f) * s
+                if (piece(mb, "mushStems", x, y, z, ry = ry, sx = sc)) {
+                    piece(mb, "mushCaps", x, y, z, ry = ry, sx = sc, tint = if (h2(cx, cy, 12) < 0.3f) 0x9AF0FF else st.accent)
+                    piece(mb, "grass", x, y, z + 0.3f, ry = h2(cx, cy, 13) * TAU)
+                    return
+                }
                 for (k in 0 until 3) {
                     val mx = x + (h2(cx, k, 9) - 0.5f) * 0.5f; val mz = z + (h2(cy, k, 10) - 0.5f) * 0.5f
-                    val sc = (0.6f + h2(cx + k, cy, 11) * 0.8f) * s
+                    val sk = (0.6f + h2(cx + k, cy, 11) * 0.8f) * s
                     mb.color(0xE8E0D0).mat(Lay.SKIN, 0.7f)
-                    mb.push().translate(mx, y, mz).scale(sc); mb.cylinder(0.03f, 0.025f, 0f, 0.22f, 6, false, false)
+                    mb.push().translate(mx, y, mz).scale(sk); mb.cylinder(0.03f, 0.025f, 0f, 0.22f, 6, false, false)
                     mb.color(if (k == 1) 0x9AF0FF else st.accent).mat(Lay.SMOOTH, 0.5f, 0.45f, 0f, Mode.CORE)
                     mb.translate(0f, 0.2f, 0f); mb.lathe(floatArrayOf(0.0f, 0.0f, 0.12f, 0.0f, 0.1f, 0.05f, 0.0f, 0.09f), 8); mb.pop()
                 }
@@ -829,6 +1069,17 @@ class World3(val level: Level, val diff: Int) {
     /** Small stones and tufts scattered over the walk (too low to look like an obstacle). */
     private fun pebbles(mb: MeshBuilder, cx: Int, cy: Int, y: Float) {
         val st = style
+        if (kit != null) {
+            for (k in 0 until 2) {
+                val px = cx + 0.25f + h2(cx, cy, 140 + k) * 0.5f
+                val pz = -H + 1.4f + h2(cx, cy, 150 + k) * (2 * H - 2.2f)
+                val ry = h2(cx, k, 161) * TAU
+                if (world == 3 && k == 0) { piece(mb, "grass", px, y, pz, ry = ry, sx = 0.75f); continue }
+                piece(mb, if ((cx + k) % 2 == 0) "pebbles.0" else "pebbles.1", px, y, pz, ry = ry, sx = 0.8f + 0.45f * h2(cx, k, 162),
+                    tint = mulC(st.topCol, 0.75f + 0.3f * h2(cx, k, 160)), layer = st.topLayer)
+            }
+            return
+        }
         for (k in 0 until 3) {
             val px = cx + 0.15f + h2(cx, cy, 140 + k) * 0.7f
             val pz = -H + 1.4f + h2(cx, cy, 150 + k) * (2 * H - 2.2f)
@@ -839,6 +1090,8 @@ class World3(val level: Level, val diff: Int) {
     }
 
     private fun crystals(mb: MeshBuilder, x: Float, y: Float, z: Float, s: Float, col: Int, cx: Int, cy: Int) {
+        val v = (h2(cx, cy, 19) * 2.999f).toInt()
+        if (piece(mb, "crystals.$v", x, y, z, ry = h2(cx, cy, 18) * TAU, sx = s, tint = col)) return
         mb.color(col).mat(Lay.ICE, 0.15f, 0.35f, 0f, Mode.CORE)
         for (k in 0 until 4) {
             val a = (h2(cx, cy, 20 + k) - 0.5f) * 1.2f
@@ -870,8 +1123,9 @@ class World3(val level: Level, val diff: Int) {
         val kLen = if (long) 1f else 0.45f
         when (world) {
             3 -> { // vines with leaves
-                mb.color(0x3E7A3A).mat(Lay.SMOOTH, 0.8f, 0f, 0f, Mode.SWAY)
                 val len = (0.5f + h2(cx, cy, 17) * 1.1f) * kLen
+                if (piece(mb, "vine", x, y + 0.01f, z, ry = h2(cx, cy, 27) * TAU, sx = 0.75f + 0.25f * min(len, 1f), sy = len)) return
+                mb.color(0x3E7A3A).mat(Lay.SMOOTH, 0.8f, 0f, 0f, Mode.SWAY)
                 val pts = FloatArray(5 * 3)
                 for (k in 0 until 5) { pts[k * 3] = x + sin(k * 1.3f) * 0.05f; pts[k * 3 + 1] = y - len * k / 4; pts[k * 3 + 2] = z }
                 mb.tube(pts, 0.02f, 4)
@@ -884,18 +1138,27 @@ class World3(val level: Level, val diff: Int) {
                 }
             }
             2 -> { // cable bundles across the band
+                if (piece(mb, "cable", x, y, z, sy = kLen)) return
                 mb.color(0x202428).mat(Lay.SMOOTH, 0.6f)
                 val sag = 0.25f * kLen
                 mb.tube(floatArrayOf(x, y - 0.02f, z - 0.8f, x, y - sag, z, x, y - 0.02f, z + 0.8f), 0.025f, 5)
             }
             1 -> { // chains
-                mb.color(0x3A3634).mat(Lay.METAL, 0.45f, 0f, 0.9f)
                 val len = (0.4f + h2(cx, cy, 19) * 0.9f) * kLen
+                // the chain is 1.1 long: what is not hanging is up in the rock
+                if (piece(mb, "chain", x, y + 1.1f - len, z, ry = h2(cx, cy, 29) * TAU)) return
+                mb.color(0x3A3634).mat(Lay.METAL, 0.45f, 0f, 0.9f)
                 mb.push().translate(x, y, z); mb.cylinder(0.02f, 0.02f, -len, 0f, 4, false, false); mb.translate(0f, -len, 0f); mb.torus(0.06f, 0.018f, 8, 4); mb.pop()
             }
             else -> { // stalactites
-                mb.color(mulC(st.rockCol, 0.95f)).mat(st.rockLayer, 0.9f, 0f, st.rockMetal)
                 val len = (0.25f + h2(cx, cy, 18) * 0.6f) * kLen
+                val r = (0.09f + len * 0.12f) / 0.17f
+                if (piece(mb, if (h2(cx, cy, 28) < 0.5f) "stalactite.0" else "stalactite.1", x, y + 0.02f, z, ry = h2(cx, cy, 38) * TAU, sx = r, sy = len + 0.02f, sz = r,
+                        tint = mulC(st.rockCol, 0.95f), layer = st.rockLayer)) {
+                    if (world == 0 || world == 4) piece(mb, "stalCrystal", x + 0.12f, y + 0.01f, z + 0.1f, sx = 0.9f, sy = len * 0.5f, sz = 0.9f, tint = st.accent)
+                    return
+                }
+                mb.color(mulC(st.rockCol, 0.95f)).mat(st.rockLayer, 0.9f, 0f, st.rockMetal)
                 mb.push().translate(x, y, z).rotX(PI.toFloat()); mb.cone(0.09f + len * 0.12f, 0f, len, 7); mb.pop()
                 if (world == 0 || world == 4) {
                     mb.color(style.accent).mat(Lay.ICE, 0.15f, 0.35f, 0f, Mode.CORE)
@@ -908,7 +1171,16 @@ class World3(val level: Level, val diff: Int) {
     /** Something growing on, or fixed to, the back cliff. */
     private fun wallDecor(mb: MeshBuilder, cx: Int, cy: Int, x: Float, y: Float) {
         val st = style
-        val z = -H - rb(cx, cy) + 0.02f
+        val z = backZ(x, y) + 0.02f
+        // flat things rest on the bumps of the carved cliff; crystals grow out of where they are
+        val zFlat = backZnear(x, y, 0.35f) + 0.02f
+        val made = when (world) {
+            0, 4 -> piece(mb, "wallCrystals", x, y, z - 0.03f, rz = (h2(cx, cy, 175) - 0.5f) * 0.8f, tint = st.accent)
+            1 -> piece(mb, "pipeValve", x, y, zFlat - 0.01f)
+            2 -> piece(mb, "panel", x, y, zFlat) && piece(mb, "panelBars", x, y, zFlat, tint = st.accent)
+            else -> piece(mb, "ivy", x, y, zFlat - 0.01f, rz = (h2(cx, cy, 176) - 0.5f) * 0.3f)
+        }
+        if (made) return
         when (world) {
             0, 4 -> { // a crystal cluster growing out of the cliff
                 mb.color(st.accent).mat(Lay.ICE, 0.15f, 0.4f, 0f, Mode.CORE)
@@ -944,16 +1216,25 @@ class World3(val level: Level, val diff: Int) {
     private fun topDecor(mb: MeshBuilder, cx: Int, cy: Int, x: Float, y: Float, z: Float) {
         val st = style
         val s = 0.8f + h2(cx, cy, 137) * 0.9f
+        val ry = h2(cx, cy, 138) * TAU
         when (world) {
             3 -> {
+                val pink = h2(cx, cy, 139) < 0.5f
+                if (piece(mb, if (pink) "tree.0" else "tree.1", x, y - 0.03f, z, ry = ry, sx = s)) return
                 mb.color(0x5A3E2E).mat(Lay.WOOD, 0.9f)
                 mb.push().translate(x, y, z); mb.cylinder(0.12f * s, 0.08f * s, 0f, 1.4f * s, 6, false, false)
-                mb.color(if (h2(cx, cy, 139) < 0.5f) 0xF08AC8 else 0x5E9E50).mat(if (h2(cx, cy, 139) < 0.5f) Lay.SKIN else Lay.MOSS, 0.85f)
+                mb.color(if (pink) 0xF08AC8 else 0x5E9E50).mat(if (pink) Lay.SKIN else Lay.MOSS, 0.85f)
                 mb.translate(0f, 1.5f * s, 0f); mb.scale(1f, 0.8f, 1f); mb.sphere(0.75f * s, 8, 5); mb.pop()
             }
             0, 4 -> crystals(mb, x, y, z, 1.6f * s, st.accent, cx, cy)
-            2 -> { mb.color(0x8A9AA4).mat(Lay.METAL, 0.35f, 0f, 0.9f); mb.push().translate(x, y, z); mb.cylinder(0.05f, 0.04f, 0f, 2.2f * s, 6); mb.pop(); farGlows += Glow3(x, y + 2.25f * s, z, 0.5f, 0xFF4040) }
-            else -> { mb.color(mulC(st.rockCol, 0.9f)).mat(st.rockLayer, 0.95f); mb.push().translate(x, y - 0.1f, z).scale(1f * s, 0.7f * s, 0.9f * s); mb.sphere(0.45f, 7, 4); mb.pop() }
+            2 -> {
+                if (!piece(mb, "mast", x, y, z, ry = ry, sx = s)) { mb.color(0x8A9AA4).mat(Lay.METAL, 0.35f, 0f, 0.9f); mb.push().translate(x, y, z); mb.cylinder(0.05f, 0.04f, 0f, 2.2f * s, 6); mb.pop() }
+                farGlows += Glow3(x, y + 2.25f * s, z, 0.5f, 0xFF4040)
+            }
+            else -> {
+                if (piece(mb, if (h2(cx, cy, 139) < 0.5f) "boulder.0" else "boulder.1", x, y - 0.04f, z, ry = ry, sx = s, tint = mulC(st.rockCol, 0.9f), layer = st.rockLayer)) return
+                mb.color(mulC(st.rockCol, 0.9f)).mat(st.rockLayer, 0.95f); mb.push().translate(x, y - 0.1f, z).scale(1f * s, 0.7f * s, 0.9f * s); mb.sphere(0.45f, 7, 4); mb.pop()
+            }
         }
     }
 
@@ -962,7 +1243,21 @@ class World3(val level: Level, val diff: Int) {
         val st = style
         val z = -H + 0.08f
         when (world) {
-            1 -> { // brazier
+            1 -> { // a brazier on the floor; elsewhere an iron lantern on a chain or a bracket
+                if (kit != null) {
+                    if (where == 0) {
+                        piece(mb, "brazier", x, y, z + 0.35f, ry = h2(x.toInt(), y.toInt(), 177) * TAU)
+                        lights += Light3(x, y + 0.6f, z + 0.7f, 0xFF8A30, 2.6f, 7f, 1)
+                    } else {
+                        val ly = if (where == 1) y - 0.6f else y - 0.1f
+                        // the chain's hook (1.1 below its top) holds the lantern's roof; the rest is up in the rock
+                        if (where == 1) piece(mb, "chain", x, ly + 0.23f + 1.1f, z + 0.35f)
+                        else lanternArm(mb, x, ly + 0.25f, z + 0.35f)
+                        piece(mb, "lantern.1", x, ly, z + 0.35f, ry = PI.toFloat() / 4, sx = 1.35f)
+                        lights += Light3(x, ly + 0.1f, z + 0.7f, 0xFF8A30, 2.6f, 7f, 1)
+                    }
+                    return
+                }
                 val by = if (where == 1) y - 0.6f else if (where == 0) y else y - 0.2f
                 mb.color(0x2A2420).mat(Lay.METAL, 0.6f, 0f, 0.8f)
                 mb.push().translate(x, by, z + 0.35f)
@@ -976,43 +1271,73 @@ class World3(val level: Level, val diff: Int) {
             }
             2 -> { // panel light
                 val ly = if (where == 0) y + 0.5f else if (where == 1) y - 0.35f else y
-                mb.color(0x2E3A40).mat(Lay.METAL, 0.4f, 0f, 0.8f)
-                mb.box(x - 0.4f, ly - 0.12f, z - 0.02f, x + 0.4f, ly + 0.12f, z + 0.06f)
-                mb.color(0xD8FCFF).mat(Lay.SMOOTH, 0.3f, 1f, 0f, Mode.UNLIT)
-                mb.box(x - 0.34f, ly - 0.06f, z + 0.06f, x + 0.34f, ly + 0.06f, z + 0.08f)
+                if (!piece(mb, "panelLight", x, ly, backZ(x, ly) + 0.03f)) {
+                    mb.color(0x2E3A40).mat(Lay.METAL, 0.4f, 0f, 0.8f)
+                    mb.box(x - 0.4f, ly - 0.12f, z - 0.02f, x + 0.4f, ly + 0.12f, z + 0.06f)
+                    mb.color(0xD8FCFF).mat(Lay.SMOOTH, 0.3f, 1f, 0f, Mode.UNLIT)
+                    mb.box(x - 0.34f, ly - 0.06f, z + 0.06f, x + 0.34f, ly + 0.06f, z + 0.08f)
+                }
                 lights += Light3(x, ly, z + 0.9f, 0xBFF6FF, 2.2f, 7.5f)
             }
-            3 -> { // a lantern flower
+            3 -> { // a lantern flower on its stalk: from the floor, from the ceiling, or out of the cliff
                 val ly = if (where == 1) y - 0.5f else if (where == 0) y + 0.45f else y
+                val fz = z + 0.3f
+                if (kit != null) {
+                    mb.color(0x3E6A3A).mat(Lay.SMOOTH, 0.7f)
+                    when (where) {
+                        1 -> mb.tube(floatArrayOf(x, y + 0.02f, fz, x + 0.03f, (y + ly) / 2 + 0.1f, fz, x, ly + 0.19f, fz), 0.013f, 5)
+                        0 -> mb.tube(floatArrayOf(x - 0.02f, y, fz - 0.05f, x + 0.04f, y + 0.2f, fz, x, ly - 0.12f, fz), 0.016f, 5)
+                        else -> mb.tube(floatArrayOf(x, ly + 0.19f, fz, x, ly + 0.36f, fz - 0.12f, x, ly + 0.42f, backZ(x, ly + 0.42f) - 0.03f), 0.014f, 5)
+                    }
+                    piece(mb, "lanternFlower", x, ly, fz, ry = h2(x.toInt(), y.toInt(), 178) * TAU)
+                    lights += Light3(x, ly, z + 0.8f, 0xFF9AE0, 2f, 6f, 2)
+                    return
+                }
                 mb.color(0x3E6A3A).mat(Lay.SMOOTH, 0.7f)
-                if (where == 1) { mb.push().translate(x, ly, z + 0.3f); mb.cylinder(0.012f, 0.012f, 0f, y - ly, 4, false, false); mb.pop() }
+                if (where == 1) { mb.push().translate(x, ly, fz); mb.cylinder(0.012f, 0.012f, 0f, y - ly, 4, false, false); mb.pop() }
                 mb.color(0xFFB0E8).mat(Lay.SMOOTH, 0.5f, 0.9f, 0f, Mode.CORE)
-                mb.push().translate(x, ly, z + 0.3f); mb.sphere(0.13f, 10, 6); mb.pop()
+                mb.push().translate(x, ly, fz); mb.sphere(0.13f, 10, 6); mb.pop()
                 lights += Light3(x, ly, z + 0.8f, 0xFF9AE0, 2f, 6f, 2)
             }
             4 -> { // a violet rune stone
                 val ly = if (where == 0) y + 0.4f else if (where == 1) y - 0.4f else y
-                mb.color(0x2A2236).mat(Lay.BASALT, 0.8f)
-                mb.push().translate(x, ly, z + 0.05f); mb.bevelBox(0f, 0f, 0f, 0.22f, 0.3f, 0.08f, 0.03f); mb.pop()
-                mb.color(st.accent).mat(Lay.SMOOTH, 0.3f, 1f, 0f, Mode.UNLIT)
-                mb.box(x - 0.03f, ly - 0.2f, z + 0.13f, x + 0.03f, ly + 0.2f, z + 0.14f)
-                mb.box(x - 0.13f, ly - 0.03f, z + 0.13f, x + 0.13f, ly + 0.03f, z + 0.14f)
+                val zr = backZnear(x, ly, 0.25f) + 0.08f
+                if (!(piece(mb, "runeStone", x, ly, zr) && piece(mb, "runeCross", x, ly, zr, tint = st.accent))) {
+                    mb.color(0x2A2236).mat(Lay.BASALT, 0.8f)
+                    mb.push().translate(x, ly, z + 0.05f); mb.bevelBox(0f, 0f, 0f, 0.22f, 0.3f, 0.08f, 0.03f); mb.pop()
+                    mb.color(st.accent).mat(Lay.SMOOTH, 0.3f, 1f, 0f, Mode.UNLIT)
+                    mb.box(x - 0.03f, ly - 0.2f, z + 0.13f, x + 0.03f, ly + 0.2f, z + 0.14f)
+                    mb.box(x - 0.13f, ly - 0.03f, z + 0.13f, x + 0.13f, ly + 0.03f, z + 0.14f)
+                }
                 lights += Light3(x, ly, z + 0.8f, 0x9A70FF, 1.8f, 5.5f, 2)
             }
             else -> { // caves: a big crystal growing out of the cliff
                 val up = where != 1
                 val ly = if (where == 2) y - 0.3f else y
-                mb.color(st.accent).mat(Lay.ICE, 0.12f, 0.6f, 0f, Mode.CORE)
-                for (k in 0 until 3) {
-                    mb.push().translate(x + (k - 1) * 0.12f, ly, z + 0.25f).rotZ((k - 1) * 0.4f)
-                    if (!up) mb.rotX(PI.toFloat())
-                    val len = 0.55f - abs(k - 1) * 0.15f
-                    mb.lathe(floatArrayOf(0.07f, 0f, 0.09f, len * 0.75f, 0f, len), 6, smooth = false)
-                    mb.pop()
+                val made = if (where == 2) piece(mb, "wallCrystals", x, ly, backZ(x, ly) - 0.02f, sx = 1.5f, tint = st.accent)
+                    else piece(mb, "bigCrystals", x, ly, z + 0.25f, rx = if (up) 0f else PI.toFloat(), tint = st.accent)
+                if (!made) {
+                    mb.color(st.accent).mat(Lay.ICE, 0.12f, 0.6f, 0f, Mode.CORE)
+                    for (k in 0 until 3) {
+                        mb.push().translate(x + (k - 1) * 0.12f, ly, z + 0.25f).rotZ((k - 1) * 0.4f)
+                        if (!up) mb.rotX(PI.toFloat())
+                        val len = 0.55f - abs(k - 1) * 0.15f
+                        mb.lathe(floatArrayOf(0.07f, 0f, 0.09f, len * 0.75f, 0f, len), 6, smooth = false)
+                        mb.pop()
+                    }
                 }
                 lights += Light3(x, ly + (if (up) 0.4f else -0.4f), z + 0.8f, 0x7FF2D8, 1.9f, 6f, 2)
             }
         }
+    }
+
+    /** An iron arm out of the back cliff that a lantern hangs from (its hook at x, y, z). */
+    private fun lanternArm(mb: MeshBuilder, x: Float, y: Float, z: Float) {
+        val wz = backZ(x, y)
+        mb.color(0x2E2A28).mat(Lay.METAL, 0.5f, 0f, 0.85f)
+        mb.tube(floatArrayOf(x, y + 0.2f, wz - 0.02f, x, y + 0.2f, z - 0.1f, x, y + 0.12f, z, x, y - 0.02f, z), 0.018f, 6)
+        mb.push().translate(x, y + 0.2f, wz + 0.01f); mb.bevelBox(0f, 0f, 0f, 0.06f, 0.08f, 0.03f, 0.01f); mb.pop()
+        mb.tube(floatArrayOf(x, y + 0.04f, wz - 0.02f, x, y + 0.14f, (wz + z) * 0.5f), 0.012f, 5)
     }
 
     private fun mulC(c: Int, k: Float): Int {
@@ -1223,9 +1548,13 @@ class World3(val level: Level, val diff: Int) {
                 0 -> { // crystal spires and stalagmites
                     if (rnd() < 0.6f) {
                         val r = 0.6f + rnd() * 1.8f; val h = 3f + rnd() * 13f
-                        mb.color(mixC(st.accent, 0xFFFFFF, rnd() * 0.3f)).mat(Lay.ICE, 0.15f, 0.45f, 0f, Mode.CORE)
-                        mb.push().translate(x, y - 0.5f, z).rotZ((rnd() - 0.5f) * 0.5f).rotX((rnd() - 0.5f) * 0.4f)
-                        mb.lathe(floatArrayOf(r, 0f, r * 1.05f, h * 0.78f, 0f, h), 6, smooth = false); mb.pop()
+                        val col = mixC(st.accent, 0xFFFFFF, rnd() * 0.3f)
+                        val tz = (rnd() - 0.5f) * 0.5f; val tx = (rnd() - 0.5f) * 0.4f
+                        if (!piece(mb, "spire", x, y - 0.5f, z, ry = (tz + tx) * 9f, sx = r, sy = h, sz = r, tint = col, rx = tx, rz = tz)) {
+                            mb.color(col).mat(Lay.ICE, 0.15f, 0.45f, 0f, Mode.CORE)
+                            mb.push().translate(x, y - 0.5f, z).rotZ(tz).rotX(tx)
+                            mb.lathe(floatArrayOf(r, 0f, r * 1.05f, h * 0.78f, 0f, h), 6, smooth = false); mb.pop()
+                        }
                         if (h > 10f) farGlows += Glow3(x, y + h * 0.6f, z, h * 0.45f, st.accent)
                     } else {
                         val r = 1f + rnd() * 2.5f; val h = 4f + rnd() * 10f
@@ -1259,21 +1588,27 @@ class World3(val level: Level, val diff: Int) {
                 3 -> { // trees in blossom and green ones
                     val s = 0.7f + rnd() * 1.4f
                     val pink = rnd() < 0.4f
-                    mb.color(0x5A3E2E).mat(Lay.WOOD, 0.9f)
-                    mb.push().translate(x, y - 0.2f, z); mb.cylinder(0.35f * s, 0.22f * s, 0f, 2.6f * s, 6, false, false)
-                    mb.color(if (pink) mixC(0xF08AC8, 0xFFFFFF, rnd() * 0.25f) else mixC(0x4E8E46, 0x7AB858, rnd())).mat(if (pink) Lay.SKIN else Lay.MOSS, 0.85f)
-                    mb.translate(0f, 2.9f * s, 0f); mb.scale(1f, 0.82f, 1f); mb.sphere(1.9f * s, 9, 6); mb.pop()
+                    val tone = rnd()
+                    if (!piece(mb, if (pink) "treeFar.0" else "treeFar.1", x, y - 0.2f, z, ry = tone * 40f, sx = 2f * s, tint = mulC(0xFFFFFF, 0.84f + 0.24f * tone))) {
+                        mb.color(0x5A3E2E).mat(Lay.WOOD, 0.9f)
+                        mb.push().translate(x, y - 0.2f, z); mb.cylinder(0.35f * s, 0.22f * s, 0f, 2.6f * s, 6, false, false)
+                        mb.color(if (pink) mixC(0xF08AC8, 0xFFFFFF, tone * 0.25f) else mixC(0x4E8E46, 0x7AB858, tone)).mat(if (pink) Lay.SKIN else Lay.MOSS, 0.85f)
+                        mb.translate(0f, 2.9f * s, 0f); mb.scale(1f, 0.82f, 1f); mb.sphere(1.9f * s, 9, 6); mb.pop()
+                    }
                 }
                 else -> { // islands floating over the void, crystals on top
                     val r = 3f + rnd() * 7f; val h = r * (0.8f + rnd() * 0.8f)
-                    mb.color(mixC(st.landCol, st.accent, 0.12f)).mat(Lay.BASALT, 0.9f)
-                    mb.push().translate(x, y, z); mb.lathe(floatArrayOf(0f, -h, r * 0.35f, -h * 0.6f, r * 0.8f, -h * 0.2f, r, 0f, r * 0.7f, 0.15f, 0f, 0.2f), 9); mb.pop()
+                    if (!piece(mb, "island", x, y, z, ry = r * 2.1f, sx = r, sy = h, sz = r, tint = mixC(st.landCol, st.accent, 0.12f))) {
+                        mb.color(mixC(st.landCol, st.accent, 0.12f)).mat(Lay.BASALT, 0.9f)
+                        mb.push().translate(x, y, z); mb.lathe(floatArrayOf(0f, -h, r * 0.35f, -h * 0.6f, r * 0.8f, -h * 0.2f, r, 0f, r * 0.7f, 0.15f, 0f, 0.2f), 9); mb.pop()
+                    }
                     // a glowing crystal root hangs from its tip
                     mb.color(st.accent).mat(Lay.ICE, 0.15f, 0.55f, 0f, Mode.CORE)
                     mb.push().translate(x, y - h * 0.8f, z); mb.lathe(floatArrayOf(0f, -h * 0.55f, r * 0.13f, -h * 0.2f, r * 0.17f, 0f, 0f, 0.05f), 6, smooth = false); mb.pop()
                     farGlows += Glow3(x, y - h * 1.05f, z, r * 0.45f, st.accent)
                     mb.color(st.accent).mat(Lay.ICE, 0.15f, 0.5f, 0f, Mode.CORE)
-                    for (k in 0 until 3) { mb.push().translate(x + (rnd() - 0.5f) * r, y + 0.1f, z + (rnd() - 0.5f) * r).rotZ((rnd() - 0.5f) * 0.6f); mb.lathe(floatArrayOf(0.4f, 0f, 0.45f, 2f, 0f, 3.2f), 6, smooth = false); mb.pop() }
+                    val top = if (kit != null) 0.02f * h else 0.1f
+                    for (k in 0 until 3) { mb.push().translate(x + (rnd() - 0.5f) * r, y + top, z + (rnd() - 0.5f) * r).rotZ((rnd() - 0.5f) * 0.6f); mb.lathe(floatArrayOf(0.4f, 0f, 0.45f, 2f, 0f, 3.2f), 6, smooth = false); mb.pop() }
                     farGlows += Glow3(x, y + 1.5f, z, r * 0.6f, st.accent)
                 }
             }

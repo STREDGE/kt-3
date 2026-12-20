@@ -194,7 +194,7 @@ class App(val platform: Platform) {
         if (btn != null && btn.kind >= 2 && !paused) holders[id] = btn.key
         if (screen == Screen.GAME && stickOn && btn == null) {
             val who = stickZone(x, y)
-            if (who >= 0) stickOrigin[id] = floatArrayOf(x, y, who.toFloat())
+            if (who >= 0) stickOrigin[id] = if (dpadOn) dpad().let { floatArrayOf(it.x, it.y, who.toFloat()) } else floatArrayOf(x, y, who.toFloat())
         }
         // 3D: a finger on the free part of the screen looks around, two fingers zoom
         if (active3d && !paused && y > lastH * 0.09f && stickOrigin[id] == null && btn == null) {
@@ -587,6 +587,8 @@ class App(val platform: Platform) {
     var ctlStickHide = platform.prefGet("ctl_hide") != "0"
     /** Joystick sensitivity: 0 low, 1 medium, 2 high. */
     var ctlStickSens = (platform.prefGet("ctl_sens") ?: "1").toIntOrNull()?.coerceIn(0, 2) ?: 1
+    /** 3D: walk with the floating joystick (0) or with the arrow cross in the corner (1). */
+    var ctl3d = (platform.prefGet("ctl3d") ?: "0").toIntOrNull()?.coerceIn(0, 1) ?: 0
     /** Visual state per player: x, y (base), kx, ky (knob offset), alpha, dirBits. */
     private val stickVis = Array(2) { FloatArray(6) }
     /** Per-button overrides: key -> (x/width, y/height, size multiplier). */
@@ -606,6 +608,10 @@ class App(val platform: Platform) {
     private val pressedBefore = HashSet<String>()
     /** The floating stick is used: chosen in the settings, and always in 3D (walking anywhere across the band). */
     private val stickOn get() = ctlStyle == 1 || active3d
+    /** 3D with the arrows: a fixed cross in the corner walks the 8 ways its arrows point, as seen by the camera. */
+    private val dpadOn get() = active3d && ctl3d == 1
+    /** The way the cross is pressed: 0 right, 1 up-right, 2 up ... 7 down-right; -1 none. */
+    private var dpadDir = -1
     /** 3D stick: the camera's forward (x, z) and the stick direction (x, y) when the walking direction was set, and whether it is set. */
     private val latch = Array(2) { FloatArray(5) }
     /** Fingers that went down on jump, drop or shield (id -> button): the button stays held while the finger slides off. */
@@ -657,6 +663,11 @@ class App(val platform: Platform) {
 
     /** The joystick's zone (the left half; the right one for the left-handed): 0, or -1 outside it. */
     private fun stickZone(x: Float, y: Float): Int {
+        if (dpadOn) {
+            // the cross and a margin round it; the rest of the screen looks around
+            val c = dpad(); val dx = x - c.x; val dy = y - c.y
+            return if (dx * dx + dy * dy < c.r * c.r * 1.44f) 0 else -1
+        }
         if (y < lastH * 0.12f) return -1
         val left = if (ctlLeftHanded) x > lastW * 0.5f else x < lastW * 0.5f
         return if (left) 0 else -1
@@ -669,6 +680,13 @@ class App(val platform: Platform) {
         val o = ctlOverride[key]
         val dx = if (ctlLeftHanded) lastW * 0.84f else lastW * 0.16f
         return if (o != null) Btn(o[0] * lastW, o[1] * lastH, r * o[2], 9, 0, key) else Btn(dx, lastH * 0.8f, r, 9, 0, key)
+    }
+
+    /** The 3D arrow cross: its centre and the reach of its arms (in the stick's corner, mirrored for the left-handed). */
+    private fun dpad(): Btn {
+        val r = lastH * 0.18f * controlScale
+        val m = lastH * 0.03f
+        return Btn(if (ctlLeftHanded) lastW - m - r else m + r, lastH - m - r, r, 10, 0, "N0dpad")
     }
 
     private fun overStick(x: Float, y: Float): Btn? {
@@ -697,10 +715,17 @@ class App(val platform: Platform) {
         var bits = 0
         layoutControls(g)
         nowPressed.clear()
+        dpadDir = -1
         if (!paused) {
             for ((id, p) in pointers) {
                 if (lookers.containsKey(id)) continue
                 val o = stickOrigin[id]
+                if (o != null && dpadOn) {
+                    // the cross: the arrow under the thumb (it may slide from one to the next)
+                    val c = dpad()
+                    bits = bits or dpad3d(p.x - c.x, p.y - c.y, c.r)
+                    continue
+                }
                 if (o != null) {
                     val r = stickRadius(g)
                     var dx = p.x - o[0]; var dy = p.y - o[1]
@@ -752,9 +777,32 @@ class App(val platform: Platform) {
         val d = kotlin.math.sqrt(dx * dx + dy * dy)
         val dead = when (ctlStickSens) { 0 -> 0.2f; 2 -> 0.08f; else -> 0.13f }
         val mag = d / r
+        if (mag < dead) { latch[0][4] = 0f; return 0 }
+        val k = ((mag - dead) / (0.8f - dead)).coerceIn(0f, 1f).let { 0.25f + 0.75f * it }
+        return walk3d(dx / d, -dy / d, k)
+    }
+
+    /**
+     * The 3D arrow cross walks at full speed the way the pressed arrow points as seen by the
+     * camera (up: away from it), in 8 ways. The straight arrows get the wider part of the circle,
+     * so a thumb walks straight without trying; between two arrows it walks the diagonal.
+     */
+    private fun dpad3d(dx: Float, dy: Float, r: Float): Int {
+        val d = kotlin.math.sqrt(dx * dx + dy * dy)
+        if (d < r * 0.15f) { latch[0][4] = 0f; return 0 }
+        val deg = (Math.toDegrees(kotlin.math.atan2(-dy, dx).toDouble()).toFloat() + 360f) % 360f
+        val card = ((deg + 45f) / 90f).toInt() % 4
+        var off = deg - card * 90f
+        if (off > 180f) off -= 360f
+        val dir = if (abs(off) <= 27f) card * 2 else (card * 2 + (if (off > 0f) 1 else -1) + 8) % 8
+        dpadDir = dir
+        val a = dir * PI.toFloat() / 4f
+        return walk3d(cos(a), sin(a), 1f)
+    }
+
+    /** Walks the way ([sx] right, [sy] up on the screen; a unit vector) points as seen by the camera, at speed [k] (0..1). */
+    private fun walk3d(sx: Float, sy: Float, k: Float): Int {
         val lt = latch[0]
-        if (mag < dead) { lt[4] = 0f; return 0 }
-        val sx = dx / d; val sy = -dy / d
         val cam = view3.cam
         val free = cam3dStyle == Cam3.FREE
         if (free || lt[4] == 0f || sx * lt[2] + sy * lt[3] < 0.766f) { lt[0] = cam.fwdX; lt[1] = cam.fwdZ; lt[2] = sx; lt[3] = sy; lt[4] = 1f }
@@ -763,7 +811,6 @@ class App(val platform: Platform) {
         var wz = fx * sx + fz * sy
         // within ~12 degrees of the level's own direction: run straight along it
         if (abs(wz) < abs(wx) * 0.21f) { wx = if (wx > 0f) 1f else -1f; wz = 0f }
-        val k = ((mag - dead) / (0.8f - dead)).coerceIn(0f, 1f).let { 0.25f + 0.75f * it }
         return In.stick(0, wx * k, wz * k)
     }
 
@@ -805,6 +852,7 @@ class App(val platform: Platform) {
             }
             g.fillPoly(xs, ys, 3, Fill.solid(Col.alpha(Col.WHITE, (if (pressed) 0.95f else 0.7f) * ctlAlpha.coerceIn(0.5f, 1.3f))))
         }
+        if (dpadOn && !editing) { drawDpad(g, col); return }
         if (stickOn) {
             var active = false
             if (!editing) for ((id, _) in stickOrigin) if (pointers[id] != null) active = true
@@ -870,6 +918,37 @@ class App(val platform: Platform) {
 
     private fun stickRadius(g: Gfx) = g.height * 0.12f * controlScale
 
+    /** The 3D arrow cross: four arms with arrows, the pressed one lit (a diagonal lights both its arms). */
+    private fun drawDpad(g: Gfx, col: Int) {
+        val c = dpad(); val r = c.r
+        val dir = if (paused) -1 else dpadDir
+        val base = (0.22f * ctlAlpha).coerceIn(0.05f, 0.9f)
+        val va = ctlAlpha.coerceIn(0.5f, 1.4f)
+        val hw = r * 0.35f
+        g.fillOval(c.x - r, c.y - r, r * 2, r * 2, Fill.radial(c.x, c.y, r, Col.alpha(col, base * 0.45f), Col.alpha(Col.darken(col, 0.5f), base * 0.2f)))
+        val xs = FloatArray(3); val ys = FloatArray(3)
+        for (k in 0 until 4) {
+            // arm k points right, up, left, down
+            val ux = when (k) { 0 -> 1f; 2 -> -1f; else -> 0f }; val uy = when (k) { 1 -> -1f; 3 -> 1f; else -> 0f }
+            val lit = dir >= 0 && (dir == k * 2 || dir == (k * 2 + 1) % 8 || dir == (k * 2 + 7) % 8)
+            val x0: Float; val x1: Float; val y0: Float; val y1: Float
+            if (ux != 0f) { x0 = min(c.x + ux * hw, c.x + ux * r * 0.97f); x1 = max(c.x + ux * hw, c.x + ux * r * 0.97f); y0 = c.y - hw; y1 = c.y + hw }
+            else { x0 = c.x - hw; x1 = c.x + hw; y0 = min(c.y + uy * hw, c.y + uy * r * 0.97f); y1 = max(c.y + uy * hw, c.y + uy * r * 0.97f) }
+            val a = if (lit) (base * 2.6f).coerceAtMost(0.9f) else base * 1.25f
+            g.fillRoundRect(x0, y0, x1 - x0, y1 - y0, hw * 0.5f, Fill.radial(c.x + ux * r * 0.6f, c.y + uy * r * 0.6f, r * 0.7f,
+                Col.alpha(if (lit) Col.lighten(col, 0.35f) else col, a), Col.alpha(Col.darken(col, 0.5f), a * 0.8f)))
+            g.strokeRoundRect(x0, y0, x1 - x0, y1 - y0, hw * 0.5f, if (lit) 3.5f else 2.5f, Col.alpha(Col.WHITE, (if (lit) 0.9f else 0.45f) * va))
+            // the arrow near the tip
+            val tx = c.x + ux * r * 0.64f; val ty = c.y + uy * r * 0.64f; val ar = hw * 0.62f
+            xs[0] = tx + ux * ar; ys[0] = ty + uy * ar
+            xs[1] = tx - ux * ar * 0.6f - uy * ar; ys[1] = ty - uy * ar * 0.6f + ux * ar
+            xs[2] = tx - ux * ar * 0.6f + uy * ar; ys[2] = ty - uy * ar * 0.6f - ux * ar
+            g.fillPoly(xs, ys, 3, Fill.solid(Col.alpha(if (lit) Col.WHITE else Col.lighten(col, 0.7f), ((if (lit) 0.95f else 0.7f) * va).coerceAtMost(0.95f))))
+        }
+        // the hub
+        g.fillOval(c.x - hw, c.y - hw, hw * 2, hw * 2, Fill.radial(c.x, c.y, hw, Col.alpha(Col.darken(col, 0.2f), base * 1.3f), Col.alpha(Col.darken(col, 0.55f), base * 1.3f)))
+    }
+
     private fun drawControlsEditor(g: Gfx) {
         menuBackground(g)
         val h = g.height; val w = g.width
@@ -906,6 +985,14 @@ class App(val platform: Platform) {
             button(g, x2, y2, bw2, bh * 0.85f, if (ctlStickHide) "Прятать джойстик: да" else "Прятать джойстик: нет", Col.rgb(0x2A3050), small = true) { ctlStickHide = !ctlStickHide; saveControls() }
             x2 += bw2 + gap
             button(g, x2, y2, bw2, bh * 0.85f, "Чувствительность: " + when (ctlStickSens) { 0 -> "низкая"; 2 -> "высокая"; else -> "средняя" }, Col.rgb(0x2A3050), small = true) { ctlStickSens = (ctlStickSens + 1) % 3; saveControls() }
+        }
+        if (can3d) {
+            // walking in 3D (the layout above is the flat one's)
+            val bw3 = w * 0.13f
+            button(g, w - gap - bw3, y2, bw3, bh * 0.85f, if (ctl3d == 1) "3D: стрелки" else "3D: джойстик", Col.rgb(0x6A4BC4), small = true) {
+                ctl3d = 1 - ctl3d; platform.prefPut("ctl3d", "$ctl3d")
+                toastMsg(if (ctl3d == 1) "В 3D: стрелки в углу экрана" else "В 3D: плавающий джойстик")
+            }
         }
         editorTop = y2 + bh
         val hint = if (selectedKey != null) "Перетаскивайте кнопки пальцем · «Размер» меняет выбранную кнопку" else "Перетаскивайте кнопки пальцем · без выбора «Размер» меняет все кнопки"
@@ -1087,7 +1174,8 @@ class App(val platform: Platform) {
             toastMsg("Второй герой — напарник-ИИ. Коснитесь места — он пойдёт туда, «⇄» — сменить героя")
         } else if (draw3d && platform.prefGet("hint3dF") != "1") {
             platform.prefPut("hint3dF", "1")
-            toastMsg(if (cam3dStyle == Cam3.FREE) "3D: левый палец — идти, правый — вращать камеру, щипок — приблизить"
+            toastMsg(if (ctl3d == 1) "3D: стрелки в углу — идти, палец по экрану — вращать камеру, щипок — приблизить"
+            else if (cam3dStyle == Cam3.FREE) "3D: левый палец — идти, правый — вращать камеру, щипок — приблизить"
             else "3D: джойстик — идти куда смотрит камера; проведите по свободной части экрана — осмотреться")
         } else if (draw3d && platform.prefGet("hint3dTraps") != "1" && Levels.all[idx].let { l ->
                 l.mines.isNotEmpty() || l.sentries.isNotEmpty() || l.rockets.isNotEmpty() || (l.drones.isNotEmpty() && s.diff != Diff.NORMAL) }) {
@@ -1288,7 +1376,7 @@ class App(val platform: Platform) {
         title(g, "Настройки", h * 0.13f, h * 0.08f)
         val pw = min(w * 0.6f, h * 1.3f); val px = w / 2 - pw / 2
         panel(g, px, h * 0.17f, pw, h * 0.71f)
-        val nRows = if (can3d) 15 else 11
+        val nRows = if (can3d) 16 else 11
         val bh = min(h * 0.052f, h * 0.665f / (nRows * 1.17f))
         var y = h * 0.188f
         val lx = px + pw * 0.05f
@@ -1325,6 +1413,11 @@ class App(val platform: Platform) {
                     Cam3.SIDE -> "Камера сбоку и чуть сверху — видно больше уровня"
                     else -> "Камера сама разворачивается за спину героя"
                 })
+            }
+            row("Ходьба в 3D", if (ctl3d == 1) "Стрелки" else "Джойстик") {
+                ctl3d = 1 - ctl3d; platform.prefPut("ctl3d", "$ctl3d")
+                toastMsg(if (ctl3d == 1) "Стрелки в углу: вверх — вперёд, куда смотрит камера; между стрелками — по диагонали"
+                else "Джойстик: коснитесь левой половины экрана и ведите палец")
             }
             row("Генерация кадров", when (frameGen3d) { 1 -> "Вкл"; 2 -> "Выкл"; else -> "Авто" }) {
                 frameGen3d = (frameGen3d + 1) % 3; platform.prefPut("fg3d", "$frameGen3d")

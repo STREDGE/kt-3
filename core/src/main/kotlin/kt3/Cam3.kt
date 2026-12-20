@@ -22,8 +22,10 @@ import kotlin.math.sqrt
  * ahead, and swings round (over the open side, never through the rock) when the hero runs the
  * other way for good; a drag looks around and drifts back a moment after you let go.
  *
- * Under low ceilings it drops to look along the passage; a spring arm pulls it in front of rock
- * that would hide the hero. Pinch to zoom.
+ * It keeps the angle and the distance you chose: rock between it and the hero dissolves (in the
+ * shader) instead of pulling it in. Only where its eye would end up inside the rock does it
+ * give way, by the least it can (under the ceiling, or closer), smoothly and without flicking
+ * back and forth. The point it looks at never goes into the rock over a low hole. Pinch to zoom.
  *
  * World space: X = map x, Y = -map y (up), Z across the band (+Z towards the open side).
  */
@@ -45,7 +47,7 @@ class Cam3 {
     var sens = 1f
     /** The free camera's angles, set by your drags. */
     private var freeYaw = 0f; private var freePitch = 0.32f
-    /** The level the spring arm and the headroom are measured against. */
+    /** The level whose rock the eye and the point it looks at keep out of. */
     var level: Level? = null
     /** Smoothed point the camera looks at. */
     var tx = 0f; var ty = 0f; var tz = 0f
@@ -59,9 +61,12 @@ class Cam3 {
     var zoom = 1f
     private var init = false
     private var lookAhead = 0f
-    /** Length of the spring arm right now (shorter than [dist] when rock is in the way). */
-    private var arm = 5.4f
-    private var pitchCap = 1f
+    /**
+     * How far the eye gives way to rock: the arm lowered (radians) and pulled in (metres), as
+     * smoothed and as wanted. Both 0 when the eye is where you put it.
+     */
+    private var drop = 0f; private var pull = 0f
+    private var wantDrop = 0f; private var wantPull = 0f
 
     var ex = 0f; var ey = 0f; var ez = 0f
     /** Shake (world units), added to both the eye and the target. */
@@ -84,7 +89,7 @@ class Cam3 {
     private var avoidK = 0
     private val avoidLen = FloatArray(5)
 
-    fun reset() { init = false; userYaw = 0f; userPitch = 0f; userHold = 0f; against = 0f; avoid = 0f; avoidK = 0 }
+    fun reset() { init = false; userYaw = 0f; userPitch = 0f; userHold = 0f; against = 0f; avoid = 0f; avoidK = 0; drop = 0f; pull = 0f; wantDrop = 0f; wantPull = 0f }
 
     /**
      * Follows the point ([fx], [fy], [fz]) in world space (on the hero's body). [vx] is the
@@ -104,8 +109,9 @@ class Cam3 {
             pair = pairWant
             // the free camera starts behind the hero, looking the way it faces
             freeYaw = heading * -(PI_F / 2f + 0.32f); freePitch = 0.32f
-            yaw = baseYaw(); pitch = basePitch(); dist = baseDist(spread); arm = dist
-            lookAhead = 0f; pitchCap = 1f
+            yaw = baseYaw(); pitch = basePitch(); dist = baseDist(spread)
+            lookAhead = 0f
+            drop = 0f; pull = 0f; wantDrop = 0f; wantPull = 0f
             init = true
         }
         pair += (pairWant - pair) * (1f - exp(-d * 1.3f))
@@ -117,8 +123,10 @@ class Cam3 {
         val la = if (style == SIDE || free) 0f else heading * (abs(vx) / Phys.RUN).coerceIn(0f, 1f) * 1.2f * (if (shared) pair else 1f)
         lookAhead += (la - lookAhead) * (1f - exp(-d * 2.5f))
         val kx = 1f - exp(-d * 10f); val ky = 1f - exp(-d * 6f); val kz = 1f - exp(-d * 8f)
+        // (over the hero's head, but never up in the rock of a low passage)
+        val fyC = max(min(fy, ceilingOver(fx, fy) - 0.3f), fy - 0.72f)
         tx += (fx + lookAhead - tx) * kx
-        ty += (fy - ty) * ky
+        ty += (fyC - ty) * ky
         tz += (fz - tz) * kz
         if (free) {
             // the free camera points exactly where you turned it
@@ -132,14 +140,11 @@ class Cam3 {
             yaw += (baseYaw() - yaw) * (1f - exp(-d * 3.2f))
             pitch += (basePitch() - pitch) * (1f - exp(-d * 3f))
         }
-        // stay below low ceilings: look along the passage instead of from above
-        val cap = headroomPitch()
-        pitchCap += (cap - pitchCap) * (1f - exp(-d * (if (cap < pitchCap) 9f else 2.5f)))
         dist += (baseDist(spread) - dist) * (1f - exp(-d * 2.5f))
         // rock behind the hero (a wall at the start of a level, a pillar): swing round it over the open side
         var k = 0
         if (style == BEHIND && (!shared || pair > 0.5f) && userHold <= 0f) {
-            val p = min(pitch, pitchCap).coerceIn(-0.05f, 1.2f)
+            val p = pitch.coerceIn(-0.05f, 1.2f)
             for (i in 0..4) avoidLen[i] = clearAt(yaw + heading * i * 0.4f, p)
             k = -1
             // the smallest swing that frees the arm; back towards none only once that is clearly free
@@ -149,10 +154,60 @@ class Cam3 {
         avoidK = k
         val aw = heading * k * 0.4f
         avoid += (aw - avoid) * (1f - exp(-d * (if (abs(aw) > abs(avoid)) 3.5f else 1.2f)))
-        // the spring arm: in fast in front of rock, out slowly
-        val want = clearance()
-        arm += (want - arm) * (1f - exp(-d * (if (want < arm) 22f else 3f)))
+        // the eye gives way to rock only as much as it must: quickly while it is in the rock,
+        // gently otherwise, and back to where you put it slowly
+        solveEye()
+        val inRock = !eyeAt(yaw + avoid + userYaw, armPitch(), armLen(), 0.05f)
+        val give = if (inRock) 10f else 5f
+        // (never faster than a calm swing: 1.5 radians, 6 metres a second)
+        drop += ((wantDrop - drop) * (1f - exp(-d * (if (wantDrop > drop) give else 1.6f)))).coerceIn(-1.5f * d, 1.5f * d)
+        pull += ((wantPull - pull) * (1f - exp(-d * (if (wantPull > pull) give else 1.6f)))).coerceIn(-6f * d, 6f * d)
         compute()
+    }
+
+    /** The pitch you asked for (the drag, the style). */
+    private fun userP() = (pitch + userPitch).coerceIn(-0.12f, 1.3f)
+
+    /** What it costs to give way by [dr] radians lower and [pl] metres closer: roughly how far the eye moves. */
+    private fun cost(dr: Float, pl: Float) = dr * dist * 0.8f + pl
+
+    /**
+     * Where the eye goes: where you put it, if that is clear of rock (with some room, more when
+     * coming back, so it does not flick); otherwise the cheapest clear way out (lower under the
+     * ceiling, closer, or both), keeping the one it has while that stays clear and about as good.
+     */
+    private fun solveEye() {
+        val y0 = yaw + avoid + userYaw
+        val p0 = userP()
+        val holding = wantDrop > 0f || wantPull > 0f
+        if (eyeAt(y0, p0, dist, if (holding) 0.8f else 0.6f)) { wantDrop = 0f; wantPull = 0f; return }
+        var bd = -1f; var bp = 0f; var bc = Float.MAX_VALUE
+        fun tryIt(dr: Float, pl: Float): Boolean {
+            val c = cost(dr, pl)
+            if (c >= bc) return false
+            if (!eyeAt(y0, (p0 - dr).coerceAtLeast(-0.12f), dist - pl, 0.6f)) return false
+            bd = dr; bp = pl; bc = c
+            return true
+        }
+        // lower, at the full length (under a ceiling: along the passage)
+        var dr = 0.05f
+        while (p0 - dr >= -0.12f - 1e-4f) { if (tryIt(dr, 0f)) break; dr += 0.05f }
+        // closer, at your pitch
+        val maxPull = (dist - 0.9f).coerceAtLeast(0f)
+        var pl = 0.2f
+        while (pl <= maxPull + 1e-4f) { if (tryIt(0f, pl)) break; pl += 0.2f }
+        // both
+        if (bd < 0f) {
+            val dr2 = min(0.35f, (p0 + 0.12f).coerceAtLeast(0f))
+            pl = 0.2f
+            while (pl <= maxPull + 1e-4f) { if (tryIt(dr2, pl)) break; pl += 0.2f }
+        }
+        // nowhere clear: as close as it goes
+        if (bd < 0f) { wantDrop = 0f; wantPull = maxPull; return }
+        // keep the way out it has while that stays clear and is about as good
+        if (holding && cost(wantDrop, wantPull) <= bc + 0.6f &&
+            eyeAt(y0, (p0 - wantDrop).coerceAtLeast(-0.12f), dist - wantPull, 0.3f)) return
+        wantDrop = bd; wantPull = bp
     }
 
     /** The free camera is on (a shared screen always follows the pair by itself). */
@@ -197,39 +252,39 @@ class Cam3 {
         return when (lv.tiles[cy * lv.cols + cx]) { T.SOLID, T.ICE, T.CONV_L, T.CONV_R -> true; else -> false }
     }
 
-    /** Is a world point inside rock (with a margin for the near plane)? */
+    /** Is a world point inside rock (with a margin for the near plane)? The outer face bulges up to 2 m out. */
     private fun blocked(x: Float, y: Float, z: Float): Boolean {
         if (z < -H + 0.25f) return true
-        if (z > H + 1.5f) return false
+        if (z > H + 2f) return false
         return rockCell(floor(x).toInt(), floor(-y).toInt())
     }
 
-    /** The highest pitch that keeps the camera under the ceiling above the hero. */
-    private fun headroomPitch(): Float {
-        val lv = level ?: return 1f
-        if (style == SIDE || (shared && pair < 0.5f)) return 1f
-        val cx = floor(tx).toInt(); val cxb = floor(tx + sin(yaw) * dist * 0.55f).toInt()
-        val cy0 = floor(-ty).toInt()
-        var room = 9f
-        for (e in 0..1) {
-            val c = if (e == 0) cx else cxb
-            var cy = cy0 - 1
-            while (cy >= cy0 - 7) {
-                if (cy < 0) break
-                if (rockCell(c, cy)) { room = min(room, -(cy + 1f) - ty); break }
-                cy--
-            }
-        }
-        if (lv.rows <= 0) return 1f
-        val h = (room - 0.4f).coerceAtLeast(0.05f)
-        return asin((h / dist).coerceIn(-0.25f, 0.99f)).coerceIn(-0.05f, 1.2f)
+    /** Is the eye at yaw [y0], pitch [p], arm [len] clear of rock by [m] (up, down, either side)? */
+    private fun eyeAt(y0: Float, p: Float, len: Float, m: Float): Boolean {
+        armDir(y0, p, len, dirT)
+        val x = tx + dirT[0] * len; val y = ty + dirT[1] * len; val z = tz + dirT[2] * len
+        return !blocked(x, y, z) && !blocked(x + m, y, z) && !blocked(x - m, y, z) && !blocked(x, y + m, z) && !blocked(x, y - m, z)
     }
 
-    /** How long the arm may be before rock gets between the camera and the hero. */
-    private fun clearance(): Float = clearAt(yaw + avoid + userYaw, armPitch())
+    /** World y of the rock over the point (x, y) (the ceiling above a hero's head), or far up. */
+    private fun ceilingOver(x: Float, y: Float): Float {
+        level ?: return 1e9f
+        var best = 1e9f
+        for (dx in floatArrayOf(-0.3f, 0.3f)) {
+            val cx = floor(x + dx).toInt()
+            // from about the hero's middle upwards
+            var cy = floor(-(y - 0.75f)).toInt() - 1
+            val top = floor(-(y + 0.6f)).toInt()
+            while (cy >= top) { if (rockCell(cx, cy)) { best = min(best, -(cy + 1f)); break }; cy-- }
+        }
+        return best
+    }
 
-    /** The pitch of the arm now (under the ceiling's cap). */
-    private fun armPitch() = (min(pitch, pitchCap) + userPitch).coerceIn(-0.12f, 1.3f)
+    /** The pitch of the arm now (yours, lowered under rock). */
+    private fun armPitch() = (userP() - drop).coerceAtLeast(-0.12f)
+
+    /** The length of the arm now (yours, pulled in from rock). */
+    private fun armLen() = (dist - pull).coerceAtLeast(0.8f)
 
     /** The free length of an arm at yaw [y0] and pitch [p] (up to [dist]). */
     private fun clearAt(y0: Float, p: Float): Float {
@@ -282,7 +337,7 @@ class Cam3 {
     /** Builds the matrices from the current state. */
     fun compute() {
         val p = armPitch()
-        val len = if (init) arm else dist
+        val len = if (init) armLen() else dist
         armDir(yaw + avoid + userYaw, p, len, dirT)
         ex = tx + jx + len * dirT[0]
         ey = ty + jy + len * dirT[1]
