@@ -101,7 +101,7 @@ class App3DTest {
     fun arrowCrossIn3d() {
         val w = 1600; val h = 720
         val p = Fake3D(); p.base.prefs["unlocked"] = "29"; p.base.prefs["mode3d"] = "1"; p.base.prefs["ctl3d"] = "1"
-        p.base.prefs["hintBot"] = "1"; p.base.prefs["hint3dF"] = "1"
+        p.base.prefs["hintBot"] = "1"; p.base.prefs["hint3dF"] = "1"; p.base.prefs["hint3dTraps"] = "1"
         val app = App(p)
         val gl = try { LwjglGl.get() } catch (e: Throwable) { null }
         gl?.screen(w, h)
@@ -117,6 +117,8 @@ class App3DTest {
         call(app, "startLocal"); frames(2)
         call(app, "beginLevel", 0); frames(40)
         assertTrue(app.active3d)
+        // (a tap off the cross closes the level's tip)
+        tap(app, w * 0.6f, h * 0.4f); frames(5)
         val s = session(app)!!; val sim = s.sim!!; val me = s.localIdx
         // the cross as the app lays it out: the bottom-left corner
         val r = h * 0.18f; val m = h * 0.03f; val cx = m + r; val cy = h - m - r
