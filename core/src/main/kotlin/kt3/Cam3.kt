@@ -39,6 +39,9 @@ class Cam3 {
         const val FAR = 420f
         private const val H = Band.HALF
         private const val PI_F = Math.PI.toFloat()
+        // Where the arm starts following the upper arc along the back cliff.
+        private const val RISE = 0.4f
+        private val RUN = sqrt(1f - RISE * RISE)
     }
 
     var style = FREE
@@ -157,7 +160,8 @@ class Cam3 {
         // gently otherwise, and back to where you put it slowly
         solveEye()
         val inRock = !eyeAt(yaw + avoid + userYaw, armPitch(), armLen(), 0.05f)
-        val give = if (inRock) 10f else 5f
+        // Once inside, close the last gap in about 50 ms per time constant.
+        val give = if (inRock) 20f else 5f
         // (never faster than a calm swing: 1.5 radians, 6 metres a second)
         drop += ((wantDrop - drop) * (1f - exp(-d * (if (wantDrop > drop) give else 1.6f)))).coerceIn(-1.5f * d, 1.5f * d)
         pull += ((wantPull - pull) * (1f - exp(-d * (if (wantPull > pull) give else 1.6f)))).coerceIn(-6f * d, 6f * d)
@@ -311,15 +315,30 @@ class Cam3 {
             out[0] = sin(y) * cp; out[1] = sin(p); out[2] = cos(y) * cp
             return
         }
-        var hx = sin(y0) * cp; var hz = cos(y0) * cp; var vy = sin(p)
-        val zMin = -H + 0.6f
-        if (hz < 0f && len > 1e-3f && tz + hz * len < zMin) {
-            val k = ((zMin - tz) / (hz * len)).coerceIn(0f, 1f)
-            hx *= k; hz *= k
-            val up = sqrt((1f - hx * hx - hz * hz).coerceAtLeast(0f))
-            vy = if (vy >= 0f) up else -up
+        val cy = cos(y0)
+        var horizontal = cp
+        var vertical = sin(p)
+        if (cy < 0f && len > 1e-3f) {
+            // Maximum horizontal component before the unit arm reaches the back cliff.
+            val limit = ((tz + H - 0.6f) / (-cy * len)).coerceAtLeast(0f)
+            // Always lift over the hero. Switching arcs at pitch zero flipped the eye
+            // below the floor as the ceiling solver lowered the arm.
+            if (limit <= RUN) {
+                if (horizontal > limit) {
+                    horizontal = limit
+                    vertical = sqrt(1f - limit * limit)
+                }
+            } else {
+                // Near the horizon the arc has infinite slope. Approach it along its
+                // tangent at (RUN, RISE) so a small pull cannot cause a large jump.
+                val tangent = (1f - RUN * limit) / RISE
+                if (vertical < tangent) {
+                    vertical = tangent
+                    horizontal = sqrt(1f - vertical * vertical)
+                }
+            }
         }
-        out[0] = hx; out[1] = vy; out[2] = hz
+        out[0] = sin(y0) * horizontal; out[1] = vertical; out[2] = cy * horizontal
     }
 
     /** Turns the camera off the back cliff: its eye never goes behind z = -H. */
@@ -408,27 +427,10 @@ class Cam3 {
     fun right(out: FloatArray) { out[0] = view[0]; out[1] = view[4]; out[2] = view[8] }
     fun up(out: FloatArray) { out[0] = view[1]; out[1] = view[5]; out[2] = view[9] }
 
-    /** Is a world-space box (roughly) inside the view? Cheap test against the frustum planes. */
-    private val planes = FloatArray(24)
-    fun extractPlanes() {
-        val m = vp
-        var k = 0
-        for (s in 0 until 6) {
-            val row = s / 2; val sg = if (s % 2 == 0) 1f else -1f
-            var a = m[3] + sg * m[row]; var b = m[7] + sg * m[4 + row]; var c = m[11] + sg * m[8 + row]; var dd = m[15] + sg * m[12 + row]
-            val l = sqrt(a * a + b * b + c * c).coerceAtLeast(1e-6f)
-            a /= l; b /= l; c /= l; dd /= l
-            planes[k] = a; planes[k + 1] = b; planes[k + 2] = c; planes[k + 3] = dd; k += 4
-        }
-    }
-    fun visible(x0: Float, y0: Float, z0: Float, x1: Float, y1: Float, z1: Float): Boolean {
-        for (s in 0 until 6) {
-            val a = planes[s * 4]; val b = planes[s * 4 + 1]; val c = planes[s * 4 + 2]; val d = planes[s * 4 + 3]
-            val px = if (a >= 0f) x1 else x0; val py = if (b >= 0f) y1 else y0; val pz = if (c >= 0f) z1 else z0
-            if (a * px + b * py + c * pz + d < 0f) return false
-        }
-        return true
-    }
+    private val frustum = Frustum3()
+    fun extractPlanes() = frustum.set(vp)
+    fun visible(x0: Float, y0: Float, z0: Float, x1: Float, y1: Float, z1: Float) =
+        frustum.visible(x0, y0, z0, x1, y1, z1)
 
     fun distTo(x: Float, y: Float, z: Float): Float { val dx = x - ex; val dy = y - ey; val dz = z - ez; return sqrt(dx * dx + dy * dy + dz * dz) }
 }

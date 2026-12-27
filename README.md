@@ -56,15 +56,30 @@ Tailscale встроен в игру: приложение Tailscale стави�
 
 ## Сборка
 
-Требуется JDK 17+ и Android SDK (platform 35). Библиотека Tailscale уже собрана в `app/libs/tailnet.aar`.
+Требуются JDK 21, Android SDK 35, Build Tools 35.0.0 и NDK 28.2.13676358. Библиотека Tailscale уже собрана в `app/libs/tailnet.aar`.
 
 ```bash
 echo "sdk.dir=/путь/к/android-sdk" > local.properties
 ./gradlew :core:test            # физика, механики, сетевой код, скриншоты в build/shots
-./gradlew :app:assembleRelease  # APK: app/build/outputs/apk/release/
+./gradlew :app:assembleRelease  # APK в app/build/outputs/apk/release/
+./gradlew :app:assembleRecovery # отдельная установка в app/build/outputs/apk/recovery/
 ```
 
 Для подписи релиза положите в корень `keystore.properties` (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`). Без этого файла релиз подписывается debug-ключом.
+
+Сборка [Recovery](docs/recovery/README.md) устанавливается рядом с основной игрой. У каждой версии свои сохранения. Не удаляйте основную игру для установки Recovery.
+
+Проверить подпись, библиотеки ARM и ресурсы можно из корня проекта с Python 3.8 или новее. Для поиска Build Tools укажите `ANDROID_HOME` или передайте параметр `--tools`.
+
+```bash
+python3 tools/check_apk.py --recovery app/build/outputs/apk/recovery/app-recovery.apk
+```
+
+### Проверка входа в Tailscale (Go)
+
+Из каталога `tailnet` запустите `go test -count=1 -run '^TestStartReportsLoginLocal$' .`. Проверка использует локальный сервер из тестовой библиотеки Tailscale и проверяет получение ссылки через `Status()`. Аккаунт не нужен.
+
+Для отдельной проверки с реальным сервером выполните `KT3_TS_LIVE=1 go test -count=1 -run '^TestStartReportsLogin$' .`. Прокси должен поддерживать переключение HTTP на протокол Tailscale (TS2021). При отказе HTTP 403 тест завершается с ошибкой. Успешный локальный тест не подтверждает доступ к внешнему серверу.
 
 ### Пересборка Tailscale-моста (Go)
 ```bash

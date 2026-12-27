@@ -456,6 +456,7 @@ class Render3D(private val gl: Gl) {
 
     // ================================================================ frame
     private val shadowVP = FloatArray(16)
+    private val shadowFrustum = Frustum3()
     private val lightView = FloatArray(16); private val lightProj = FloatArray(16)
     private val ident = M4.identity()
     private val mModel = FloatArray(16); private val mNorm = FloatArray(9)
@@ -877,23 +878,21 @@ class Render3D(private val gl: Gl) {
         gl.uniformMatrix4fv(depthP.u("uVP"), shadowVP)
         depthPass = true
         setModel(ident)
-        // static chunks near the camera's focus
-        val r = 24f
-        for (m in chunks) {
-            if (m == null) continue
-            if (m.maxX < cx - r || m.minX > cx + r || m.maxY < cy - r || m.minY > cy + r) continue
-            m.draw(gl); drawCalls++
+        // A caster outside the camera view can still shadow a visible surface.
+        // Cull against the light instead, with a texel of padding for edge precision.
+        shadowFrustum.set(shadowVP)
+        fun drawCasters(meshes: Array<Mesh3?>, fine: Boolean) {
+            for (m in meshes) {
+                if (m == null || (fine && !near(cam, m, FINE_NEAR))) continue
+                if (m.maxX < cx - 24f || m.minX > cx + 24f || m.maxY < cy - 24f || m.minY > cy + 24f) continue
+                if (!shadowFrustum.visible(m.minX - texel, m.minY - texel, m.minZ - texel,
+                        m.maxX + texel, m.maxY + texel, m.maxZ + texel)) continue
+                m.draw(gl); drawCalls++
+            }
         }
-        for (m in decos) {
-            if (m == null) continue
-            if (m.maxX < cx - r || m.minX > cx + r || m.maxY < cy - r || m.minY > cy + r) continue
-            m.draw(gl); drawCalls++
-        }
-        for (m in fines) {
-            if (m == null || !near(cam, m, FINE_NEAR)) continue
-            if (m.maxX < cx - r || m.minX > cx + r || m.maxY < cy - r || m.minY > cy + r) continue
-            m.draw(gl); drawCalls++
-        }
+        drawCasters(chunks, false)
+        drawCasters(decos, false)
+        drawCasters(fines, true)
         drawObjects(view, sim, time, view.t(sim), shadowOnly = true)
         drawHeroes(view, sim, time, skins)
         depthPass = false

@@ -360,6 +360,9 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         private set
     private var cpWant = false
     private var chainTaut = false
+    /** Derived from the current endpoints and locks, never part of a save or network snapshot. */
+    val chainCorner = floatArrayOf(Float.NaN, Float.NaN)
+    private var bendNeedsRefresh = false
 
     // ------------------------------------------------------------ derived/static
     val chCount = IntArray(16)
@@ -383,6 +386,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         level.levers.forEachIndexed { i, l -> leverOn[i] = l.initial }
         buttonT.fill(0); recvHit.fill(false); laserLen.fill(0f); keyState.fill(-1); locksOpen = 0; crumbleT.fill(0); plateDown.fill(false); mineT.fill(0)
         cpFlags = 0L; checkpoint = null; cpWant = false; chainTaut = false; hold = false; lastFlag = -1
+        chainCorner.fill(Float.NaN); bendNeedsRefresh = false
         trapT.fill(0); fallState.fill(0); fallV.fill(0f); level.fallers.forEachIndexed { i, f -> fallY[i] = f.y }
         perks.shield.copyInto(shieldLeft); invuln.fill(0); shieldOn.fill(0); pShieldPrev.fill(false)
         level.sentries.forEachIndexed { i, o -> sentA[i] = dirAngle(o.dir); sentT[i] = -(o.phase * o.time * 60f).toInt(); sentSee[i] = false }
@@ -461,6 +465,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         for (k in sentZ.indices) sentZ[k] = i.readFloat()
         for (k in sbZ.indices) sbZ[k] = i.readFloat()
         for (k in rkZ.indices) rkZ[k] = i.readFloat()
+        if (level.rope && level.tether > 0f) refreshBend()
     }
 
     // ------------------------------------------------------------ geometry helpers
@@ -594,27 +599,30 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
     private fun bodyRef(id: Int) = if (id < 2) 3000 + id else 2000 + (id - 10)
     private fun alive(id: Int) = id >= 2 || (phase != DEAD || deadWho != id)
 
-    private fun bodies(): IntArray = IntArray(2 + nb) { if (it < 2) it else 10 + (it - 2) }
+    private val bodies = IntArray(2 + nb) { if (it < 2) it else 10 + (it - 2) }
+    private val savedX = FloatArray(bodies.size)
+    private val savedY = FloatArray(bodies.size)
+    private val newRiders = IntArray(bodies.size)
 
-    /** Moves a body by (dx, dy) with collisions; carries its riders. Returns achieved (dx, dy) in tmp2. */
-    private val moved = FloatArray(2)
-    private fun push(id: Int, dx: Float, dy: Float, excludeRef: Int, depth: Int = 0) {
+    /** Riders can slide against walls or step off a descending lift. A ceiling blocks the whole stack. */
+    private fun push(id: Int, dx: Float, dy: Float, excludeRef: Int, depth: Int = 0, requireFull: Boolean = false): Boolean {
         val x = bodyX(id); val y = bodyY(id); val w = bodyW(id); val h = bodyH(id); val el = bodyEl(id)
         val ax = sweepX(x, y, w, h, dx, id, el, excludeRef)
         setX(id, x + ax)
         val ay = sweepY(x + ax, y, w, h, dy, id, el, excludeRef)
         setY(id, y + ay)
-        if (depth < 3 && (ax != 0f || ay != 0f)) carryRiders(bodyRef(id), ax, ay, depth + 1)
-        moved[0] = ax; moved[1] = ay
+        if (depth < 3 && (ax != 0f || ay != 0f) && !carryRiders(bodyRef(id), ax, ay, depth + 1)) return false
+        if (requireFull) return abs(ax - dx) <= Phys.EPS && abs(ay - dy) <= Phys.EPS
+        return dy >= 0f || ay - dy <= Phys.EPS
     }
 
-    private fun carryRiders(ref: Int, dx: Float, dy: Float, depth: Int) {
-        for (id in bodies()) {
+    private fun carryRiders(ref: Int, dx: Float, dy: Float, depth: Int): Boolean {
+        var clear = true
+        for (id in bodies) {
             if (ground(id) != ref || bodyRef(id) == ref) continue
-            val sx = moved[0]; val sy = moved[1]
-            push(id, dx, dy, ref, depth)
-            moved[0] = sx; moved[1] = sy
+            if (!push(id, dx, dy, ref, depth)) clear = false
         }
+        return clear
     }
 
     // ------------------------------------------------------------ step
@@ -650,6 +658,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
                             pz[p] = 0f
                         }
                     }
+                    if (level.rope && level.tether > 0f) refreshBend()
                     hold = true
                     emit(Ev.RESPAWN, (px[0] + px[1]) / 2 + Phys.PW / 2, (py[0] + py[1]) / 2 + Phys.PH / 2)
                 } else reset()
@@ -672,20 +681,12 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         updateGuns()
         updateDrones()
         hazards()
+        if (bendNeedsRefresh) refreshBend()
         checkExit()
         checkpoints()
     }
 
     // ------------------------------------------------------------ chain
-    /**
-     * A real chain between the two: slack until it is fully stretched, then it
-     * holds. Whoever stands braced on the ground is hard to move; whoever hangs
-     * or runs off is pulled back, so you can swing on it, haul your partner up
-     * a wall, or drag them along — but never break it.
-     */
-    /** Where the chain bends over a rock edge (NaN when it runs straight). Used by the renderer too. */
-    val chainCorner = floatArrayOf(Float.NaN, Float.NaN)
-
     private fun rockAt(x: Float, y: Float): Boolean {
         val t = level.tile(floor(x).toInt(), floor(y).toInt())
         return t == T.SOLID || t == T.CONV_L || t == T.CONV_R || t == T.LOCK && (locksOpen shr level.lockGroup[floor(y).toInt() * level.cols + floor(x).toInt()]) and 1L == 0L
@@ -711,8 +712,9 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
             for (oy in -1..2) for (ox in -1..2) {
                 // corners of the blocking tile and its neighbours, nudged out into the air
                 val px0 = cx + ox; val py0 = cy + oy
-                for ((sx, sy) in arrayOf(-0.03f to -0.03f, 0.03f to -0.03f, -0.03f to 0.03f, 0.03f to 0.03f)) {
-                    val qx = px0 + sx; val qy = py0 + sy
+                for (side in 0..3) {
+                    val qx = px0 + if (side and 1 == 0) -0.03f else 0.03f
+                    val qy = py0 + if (side and 2 == 0) -0.03f else 0.03f
                     if (rockAt(qx, qy)) continue
                     if (!clearLine(ax, ay, qx, qy) || !clearLine(qx, qy, bx, by)) continue
                     val l = sqrt((qx - ax) * (qx - ax) + (qy - ay) * (qy - ay)) + sqrt((bx - qx) * (bx - qx) + (by - qy) * (by - qy))
@@ -724,16 +726,22 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         return found
     }
 
-    private val cornerTmp = FloatArray(2)
+    /** Rebuild the visual path after a load or a late change to either endpoint, without a second pull. */
+    private fun refreshBend(): Boolean {
+        bendNeedsRefresh = false
+        if (findCorner(px[0] + Phys.PW / 2, py[0] + Phys.PH / 2, px[1] + Phys.PW / 2, py[1] + Phys.PH / 2, chainCorner)) return true
+        chainCorner.fill(Float.NaN)
+        return false
+    }
 
+    /** A slack chain pulls only once it stretches past its limit. A braced player resists the pull. */
     private fun chain() {
         val ax = px[0] + Phys.PW / 2; val ay = py[0] + Phys.PH / 2
         val bx2 = px[1] + Phys.PW / 2; val by2 = py[1] + Phys.PH / 2
         val len = chainLen
         // the chain runs straight, or bends over one rock edge like a rope over a pulley
-        var cx = bx2; var cy = by2
-        val bent = !clearLine(ax, ay, bx2, by2) && findCorner(ax, ay, bx2, by2, cornerTmp)
-        if (bent) { cx = cornerTmp[0]; cy = cornerTmp[1]; chainCorner[0] = cx; chainCorner[1] = cy } else { chainCorner[0] = Float.NaN; chainCorner[1] = Float.NaN }
+        val bent = refreshBend()
+        val cx = chainCorner[0]; val cy = chainCorner[1]
         // direction each player is pulled in (towards the partner, or towards the corner)
         var nax = (if (bent) cx else bx2) - ax; var nay = (if (bent) cy else by2) - ay
         var nbx = (if (bent) cx else ax) - bx2; var nby = (if (bent) cy else ay) - by2
@@ -778,6 +786,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
             val mx = (if (p == 0) nax else nbx) * excess * k; val my = (if (p == 0) nay else nby) * excess * k
             val sy = sweepY(px[p], py[p], Phys.PW, Phys.PH, my, p, p); py[p] += sy
             val sx = sweepX(px[p], py[p], Phys.PW, Phys.PH, mx, p, p); px[p] += sx
+            if (sx != 0f || sy != 0f) bendNeedsRefresh = true
             if (sy < -0.001f) pground[p] = 0
             if (uz != 0f) pz[p] = (pz[p] + (if (p == 0) uz else -uz) * excess * k).coerceIn(-Band.WALK, Band.WALK)
         }
@@ -796,14 +805,14 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
             val q = 1 - p
             val upPull = if (p == 0) nay else nby
             if (pground[p] != 0 || upPull > -0.3f || py[q] + Phys.PH > py[p] + Phys.PH - 0.5f) continue
-            mantle(p)
+            if (mantle(p)) bendNeedsRefresh = true
         }
     }
 
     /** Climb onto a ledge whose top is less than a tile above the feet (used when hauled up on the chain). */
     private fun mantle(p: Int): Boolean {
         val feet = py[p] + Phys.PH
-        for (side in intArrayOf(1, -1)) {
+        for (side in 1 downTo -1 step 2) {
             val wx = if (side > 0) floor(px[p] + Phys.PW + 0.06f).toInt() else floor(px[p] - 0.06f).toInt()
             var r = floor(feet - 0.05f).toInt()
             // the top of the wall beside us
@@ -935,7 +944,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
                 // stop closing on anything underneath
                 if (doorRect(i, tmp)) {
                     var blocked = false
-                    for (id in bodies()) {
+                    for (id in bodies) {
                         if (!alive(id)) continue
                         val x = bodyX(id); val y = bodyY(id); val w = bodyW(id); val h = bodyH(id)
                         if (x + w > tmp[0] + 0.01f && x < tmp[0] + tmp[2] - 0.01f && y + h > tmp[1] + 0.01f && y < tmp[1] + tmp[3] - 0.01f) blocked = true
@@ -969,20 +978,18 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
             val dx = platX(i) - ox; val dy = platY(i) - oy
             val ref = 1000 + i
             // remember positions in case we need to revert
-            val sx = FloatArray(2 + nb); val sy = FloatArray(2 + nb)
-            val ids = bodies()
-            ids.forEachIndexed { k, id -> sx[k] = bodyX(id); sy[k] = bodyY(id) }
+            bodies.forEachIndexed { k, id -> savedX[k] = bodyX(id); savedY[k] = bodyY(id) }
             var blocked = false
+            var riderCount = 0
             // riders
-            for (id in ids) {
+            for (id in bodies) {
                 if (ground(id) != ref || !alive(id)) continue
-                push(id, dx, dy, ref)
-                if (abs(moved[1] - dy) > 0.002f && dy < 0f) blocked = true
+                if (!push(id, dx, dy, ref)) { blocked = true; break }
             }
             // bodies the platform bumps into
             if (!blocked) {
                 val nx = platX(i); val ny = platY(i)
-                for (id in ids) {
+                for (id in bodies) {
                     if (ground(id) == ref || !alive(id)) continue
                     val x = bodyX(id); val y = bodyY(id); val w = bodyW(id); val h = bodyH(id)
                     if (x + w > nx + Phys.EPS && x < nx + p.w - Phys.EPS && y + h > ny + Phys.EPS && y < ny + p.h - Phys.EPS) {
@@ -990,16 +997,22 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
                         if (dx > 0) mx = nx + p.w - x else if (dx < 0) mx = nx - (x + w)
                         if (dy > 0) my = ny + p.h - y else if (dy < 0) my = ny - (y + h)
                         if (dy < 0 && my < 0) { mx = 0f } else if (dx != 0f) my = 0f
-                        push(id, mx, my, ref)
-                        if (abs(moved[0] - mx) > 0.002f || abs(moved[1] - my) > 0.002f) blocked = true
-                        if (dy < 0 && !blocked) { if (id < 2) { pground[id] = ref; pvy[id] = 0f } else { bground[id - 10] = ref; bvy[id - 10] = 0f } }
+                        if (!push(id, mx, my, ref, requireFull = true)) { blocked = true; break }
+                        if (dy < 0) newRiders[riderCount++] = id
                     }
                 }
             }
             if (blocked) {
                 platT[i] = t0
-                ids.forEachIndexed { k, id -> setX(id, sx[k]); setY(id, sy[k]) }
-                if (p.ch < 0) platDir[i] = -platDir[i]
+                bodies.forEachIndexed { k, id -> setX(id, savedX[k]); setY(id, savedY[k]) }
+                if (p.ch < 0) platDir[i] = if (t1 > t0) -1 else 1
+            } else {
+                // Commit contacts only when every stack can move. A failed lift preserves fall speeds.
+                for (k in 0 until riderCount) {
+                    val id = newRiders[k]
+                    if (id < 2) { pground[id] = ref; pvy[id] = 0f }
+                    else { bground[id - 10] = ref; bvy[id - 10] = 0f }
+                }
             }
         }
     }
@@ -1020,7 +1033,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
                 if (t + 1 >= 0) {
                     // only restore if nothing is inside
                     var occupied = false
-                    for (id in bodies()) {
+                    for (id in bodies) {
                         val x = bodyX(id); val y = bodyY(id)
                         if (x + bodyW(id) > cx && x < cx + 1 && y + bodyH(id) > cy && y < cy + 1) occupied = true
                     }
@@ -1066,18 +1079,24 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         pvx[p] = Phys.approach(pvx[p], target, acc, turn)
         if (depth) moveAcross(p, if (analog) In.az(inp) / 127f else 0f, runK, acc, turn)
 
-        // jump
-        if (grounded) pcoyote[p] = Diff.coyote(diff) else if (pcoyote[p] > 0) pcoyote[p]--
-        if (jump && !pprevJump[p]) pbuf[p] = Diff.buffer(diff) else if (pbuf[p] > 0) pbuf[p]--
-        if (pbuf[p] > 0 && pcoyote[p] > 0) {
+        // Check the final tick of either grace period before expiring it.
+        val pressed = jump && !pprevJump[p]
+        if (grounded) pcoyote[p] = Diff.coyote(diff)
+        if (pressed) pbuf[p] = Diff.buffer(diff)
+        val takeoff = pbuf[p] > 0 && pcoyote[p] > 0
+        if (takeoff) {
             pvy[p] = -Phys.JUMP_V * (if (perks.jump[p]) 1.1f else 1f)
             pbuf[p] = 0; pcoyote[p] = 0
             pground[p] = 0; pjump[p] = true
             emit(Ev.JUMP, px[p] + Phys.PW / 2, py[p] + Phys.PH, p)
+        } else {
+            if (!grounded && pcoyote[p] > 0) pcoyote[p]--
+            if (!pressed && pbuf[p] > 0) pbuf[p]--
         }
         // letting go early makes a lower jump (exactly as before) — but a spring's throw is never cut short
-        if (!jump && pprevJump[p] && pjump[p] && pvy[p] < -3f) pvy[p] *= 0.5f
-        pprevJump[p] = jump
+        if (!takeoff && !jump && pprevJump[p] && pjump[p] && pvy[p] < -3f) pvy[p] *= 0.5f
+        // A released buffered tap still gets one full tick of lift, just like a tap on the ground.
+        pprevJump[p] = jump || takeoff
 
         // gravity + wind; over the top of a jump still held it eases off for a moment, to steer the landing
         // (not in a fan's wind: hovering there stays exactly as it was)
@@ -1106,9 +1125,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
             val canMove = !level.boxes[b].heavy || heavyPushers(b, dir) >= 2
             if (canMove) {
                 val want = (dx - ax) * (if (level.boxes[b].heavy) 0.3f else 0.55f)
-                val save = moved.copyOf()
                 push(10 + b, want, 0f, -999)
-                moved[0] = save[0]; moved[1] = save[1]
                 ax = sweepX(px[p], py[p], Phys.PW, Phys.PH, dx * 0.55f, p, p)
             }
             ppush[p] = true
@@ -1358,7 +1375,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         // plates
         level.plates.forEachIndexed { i, o ->
             var down = false
-            for (id in bodies()) {
+            for (id in bodies) {
                 if (id < 2 && !playerAlive(id)) continue
                 if (overlap(bodyX(id), bodyY(id), bodyW(id), bodyH(id), o.x + 0.12f, o.y + 0.8f, o.w - 0.24f, 0.2f)) down = true
             }
@@ -1408,6 +1425,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
                     if ((locksOpen shr g) and 1L != 0L) continue
                     if (overlap(x - 0.08f, y - 0.08f, Phys.PW + 0.16f, Phys.PH + 0.16f, cx.toFloat(), cy.toFloat(), 1f, 1f)) {
                         locksOpen = locksOpen or (1L shl g)
+                        if (level.rope) bendNeedsRefresh = true
                         keyState[pkey[p]] = -2; pkey[p] = -1
                         emit(Ev.UNLOCK, cx + 0.5f, cy + 0.5f, p)
                         break@loop
@@ -1431,6 +1449,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
                         emit(Ev.TELEPORT, cxp, y + Phys.PH / 2, p)
                         px[p] = nx; py[p] = ny; pvx[p] = 0f; pvy[p] = 0f; pjump[p] = false
                         ptpLock[p] = dstI
+                        if (level.rope) bendNeedsRefresh = true
                         emit(Ev.TELEPORT, nx + Phys.PW / 2, ny + Phys.PH / 2, p)
                     }
                 }
@@ -1523,6 +1542,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
                     else -> { pvy[p] = -9f; pvx[p] = -pvx[p] * 0.6f }
                 }
                 pground[p] = 0; pjump[p] = false
+                if (level.rope) bendNeedsRefresh = true
                 return
             }
         }
@@ -1922,9 +1942,18 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
 
     fun tetherTension(): Float {
         if (level.tether <= 0f) return 0f
-        val dx = (px[0] - px[1]); val dy = (py[0] - py[1])
+        val cx = chainCorner[0]; val cy = chainCorner[1]
+        val pathSquared = if (cx.isFinite()) {
+            val ax = px[0] + Phys.PW / 2 - cx; val ay = py[0] + Phys.PH / 2 - cy
+            val bx = px[1] + Phys.PW / 2 - cx; val by = py[1] + Phys.PH / 2 - cy
+            val path = sqrt(ax * ax + ay * ay) + sqrt(bx * bx + by * by)
+            path * path
+        } else {
+            val dx = px[0] - px[1]; val dy = py[0] - py[1]
+            dx * dx + dy * dy
+        }
         val dz = if (depth) pz[0] - pz[1] else 0f
-        return (sqrt(dx * dx + dy * dy + dz * dz) / chainLen).coerceIn(0f, 1f)
+        return (sqrt(pathSquared + dz * dz) / chainLen).coerceIn(0f, 1f)
     }
 
     fun gemCount(): Int = java.lang.Long.bitCount(gems)

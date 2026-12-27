@@ -95,3 +95,26 @@ object M4 {
 object V3 {
     fun len(x: Float, y: Float, z: Float) = sqrt(x * x + y * y + z * z)
 }
+
+/** Six inward-facing world-space planes, reused for camera and light projections. */
+internal class Frustum3 {
+    private val planes = FloatArray(24)
+    fun set(m: FloatArray) {
+        var k = 0
+        for (s in 0 until 6) {
+            val row = s / 2; val sg = if (s % 2 == 0) 1f else -1f
+            var a = m[3] + sg * m[row]; var b = m[7] + sg * m[4 + row]; var c = m[11] + sg * m[8 + row]; var dd = m[15] + sg * m[12 + row]
+            val l = sqrt(a * a + b * b + c * c).coerceAtLeast(1e-6f)
+            a /= l; b /= l; c /= l; dd /= l
+            planes[k] = a; planes[k + 1] = b; planes[k + 2] = c; planes[k + 3] = dd; k += 4
+        }
+    }
+    fun visible(x0: Float, y0: Float, z0: Float, x1: Float, y1: Float, z1: Float): Boolean {
+        for (s in 0 until 6) {
+            val a = planes[s * 4]; val b = planes[s * 4 + 1]; val c = planes[s * 4 + 2]; val d = planes[s * 4 + 3]
+            val px = if (a >= 0f) x1 else x0; val py = if (b >= 0f) y1 else y0; val pz = if (c >= 0f) z1 else z0
+            if (a * px + b * py + c * pz + d < 0f) return false
+        }
+        return true
+    }
+}

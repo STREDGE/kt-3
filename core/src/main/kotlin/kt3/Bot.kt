@@ -197,58 +197,73 @@ class Bot(val level: Level) {
      * crystal, open a lock, wait at the exit. Returns the cell it heads for, or -1.
      */
     fun command(s: Sim, wx: Float, wy: Float, wz: Float = 0f): Int {
+        if (!wx.isFinite() || !wy.isFinite() || (s.depth && !wz.isFinite())) return -1
         val n = navOf(s)
         n.refresh(s)
-        me = 1 - hero
         val l = level
-        fun near(o: ObjDef, r: Float): Boolean { val cx = o.x + o.w / 2; val cy = o.y + o.h / 2; return abs(cx - wx) < o.w / 2 + r && abs(cy - wy) < o.h / 2 + r }
-        job = JOB_SPOT; jobIdx = -1; wpN = 0; wpI = 0; jobZ = Float.NaN; rideI = -1
-        var cell = -1
         val e = l.exits[hero]
-        val levers = l.levers; val buttons = l.buttons; val plates = l.plates
-        val keyI = l.keys.indices.firstOrNull { s.keyState[it] == -1 && near(l.keys[it], 0.9f) }
-        val gemI = l.gems.indices.firstOrNull { l.gems[it].element == hero && (s.gems shr it) and 1L == 0L && near(l.gems[it], 0.8f) }
-        val leverI = levers.indices.firstOrNull { near(levers[it], 0.9f) }
-        val buttonI = buttons.indices.firstOrNull { near(buttons[it], 0.9f) }
-        val plateI = plates.indices.firstOrNull { near(plates[it], 0.8f) }
         val lockCell = if (s.pkey[hero] >= 0) lockNear(s, n, wx, wy) else -1
-        val platI = l.platforms.indices.firstOrNull {
-            val px = s.platX(it); val py = s.platY(it)
-            wx > px - 0.6f && wx < px + l.platforms[it].w + 0.6f && wy > py - 1.8f && wy < py + l.platforms[it].h + 0.3f
+        var kind = JOB_SPOT
+        var index = -1
+        var best = Float.POSITIVE_INFINITY
+        // Distance to the footprint lets a tap on the end of a wide plate beat a nearby item.
+        // Equal distances keep the previous object priority and map order.
+        fun consider(type: Int, i: Int, o: ObjDef, r: Float) {
+            val x = if (type == JOB_RIDE) s.platX(i) else o.x
+            val y = if (type == JOB_RIDE) s.platY(i) else o.y
+            val dx = max(0f, abs(wx - x - o.w / 2) - o.w / 2)
+            val dy = max(0f, abs(wy - y - o.h / 2) - o.h / 2)
+            if (dx >= r || dy >= (if (type != JOB_RIDE) r else if (wy < y) 1.8f else 0.3f)) return
+            val d = dx * dx + dy * dy
+            if (d < best) { best = d; kind = type; index = i }
         }
         when {
-            abs(e.x + 0.5f - wx) < 1.3f && wy > e.y - 0.8f && wy < e.y + 2.8f -> {
-                job = JOB_EXIT; cell = n.idx(e.x.toInt(), e.y.toInt() + 1); jobZ = 0f; talk("Иду к выходу")
+            abs(e.x + 0.5f - wx) < 1.3f && wy > e.y - 0.8f && wy < e.y + 2.8f -> kind = JOB_EXIT
+            lockCell >= 0 -> kind = JOB_LOCK
+            else -> {
+                if (s.pkey[hero] < 0) for (i in l.keys.indices) if (s.keyState[i] == -1) consider(JOB_KEY, i, l.keys[i], 0.9f)
+                for (i in l.gems.indices) if (l.gems[i].element == hero && (s.gems shr i) and 1L == 0L) consider(JOB_GEM, i, l.gems[i], 0.8f)
+                for (i in l.levers.indices) consider(JOB_LEVER, i, l.levers[i], 0.9f)
+                for (i in l.buttons.indices) consider(JOB_BUTTON, i, l.buttons[i], 0.9f)
+                for (i in l.plates.indices) consider(JOB_PLATE, i, l.plates[i], 0.8f)
+                for (i in l.platforms.indices) consider(JOB_RIDE, i, l.platforms[i], 0.6f)
             }
-            keyI != null -> { job = JOB_KEY; jobIdx = keyI; val k = l.keys[keyI]; cell = n.standNear(k.x.toInt(), k.y.toInt(), true); jobZ = Band.keyZ(k.x, k.y); talk("Беру ключ") }
-            lockCell >= 0 -> { job = JOB_LOCK; cell = lockCell; jobZ = 0f; talk("Открою замок") }
-            gemI != null -> { job = JOB_GEM; jobIdx = gemI; val g = l.gems[gemI]; cell = n.standNear(g.x.toInt(), g.y.toInt(), true); jobZ = Band.gemZ(g.x, g.y); talk("Беру кристалл") }
-            leverI != null -> {
-                job = JOB_LEVER; jobIdx = leverI
-                val o = levers[leverI]; val cx = o.x.toInt(); val cy = o.y.toInt()
-                // a lever flips the way you walk through it: come from one side, walk across
-                val on = s.leverOn[leverI]
-                val from = if (on) cx + 1 else cx - 1; val to = if (on) cx - 1 else cx + 1
-                if (n.stand(from, cy)) wp[wpN++] = n.idx(from, cy)
-                if (n.stand(to, cy)) wp[wpN++] = n.idx(to, cy)
-                cell = if (wpN == 2) wp[0] else -1
-                jobZ = 0f; talk("Переключу рычаг")
+        }
+
+        // Resolve both waypoints before changing the current job. An invalid tap leaves it intact.
+        val cell: Int
+        var end = -1
+        var z = 0f
+        val reply = when (kind) {
+            JOB_EXIT -> { cell = n.idx(e.x.toInt(), e.y.toInt() + 1); "Иду к выходу" }
+            JOB_LOCK -> { cell = lockCell; "Открою замок" }
+            JOB_KEY -> { val k = l.keys[index]; cell = n.standNear(k.x.toInt(), k.y.toInt(), true); z = Band.keyZ(k.x, k.y); "Беру ключ" }
+            JOB_GEM -> { val g = l.gems[index]; cell = n.standNear(g.x.toInt(), g.y.toInt(), true); z = Band.gemZ(g.x, g.y); "Беру кристалл" }
+            JOB_LEVER -> {
+                val o = l.levers[index]; val cx = o.x.toInt(); val cy = o.y.toInt()
+                val dir = if (s.leverOn[index]) -1 else 1
+                cell = if (n.stand(cx - dir, cy) && n.stand(cx + dir, cy)) n.idx(cx - dir, cy) else -1
+                end = n.idx(cx + dir, cy)
+                "Переключу рычаг"
             }
-            buttonI != null -> { job = JOB_BUTTON; jobIdx = buttonI; val o = buttons[buttonI]; cell = n.standNear(o.x.toInt(), o.y.toInt()); jobZ = 0f; talk("Держу кнопку") }
-            plateI != null -> { job = JOB_PLATE; jobIdx = plateI; val o = plates[plateI]; cell = n.standNear((o.x + o.w / 2).toInt(), o.y.toInt()); talk("Встану на плиту") }
-            // a moving platform: hop on and ride it, wherever it has got to by then
-            platI != null -> { job = JOB_RIDE; jobIdx = platI; cell = platCell(s, n, platI); jobZ = 0f; talk("Запрыгну на платформу") }
+            JOB_BUTTON -> { val o = l.buttons[index]; cell = n.standNear(o.x.toInt(), o.y.toInt()); "Держу кнопку" }
+            JOB_PLATE -> { val o = l.plates[index]; cell = n.standNear((o.x + o.w / 2).toInt(), o.y.toInt()); z = Float.NaN; "Встану на плиту" }
+            JOB_RIDE -> { cell = platCell(s, n, index); "Запрыгну на платформу" }
             else -> {
                 val tx = floor(wx).toInt(); val ty = floor(wy).toInt()
                 // a teleport pad: nobody stays on one — go through it to where it leads
                 val pad = intArrayOf(n.idx(tx, ty), n.idx(tx, ty + 1)).firstOrNull { it >= 0 && n.tele[it] >= 0 && !n.blocked[it] }
                 cell = if (pad != null) n.tele[pad] else n.standNear(tx, ty)
-                jobZ = if (s.depth) wz.coerceIn(-Band.WALK + 0.2f, Band.WALK - 0.2f) else 0f
-                talk(when { cell < 0 -> "Туда не встать"; pad != null -> "Иду в портал"; else -> "Иду!" })
+                if (s.depth) z = wz.coerceIn(-Band.WALK + 0.2f, Band.WALK - 0.2f)
+                if (pad != null) "Иду в портал" else "Иду!"
             }
         }
-        if (cell < 0) { if (job != JOB_SPOT) talk("Туда не дойти"); job = JOB_NONE; wpN = 0; return -1 }
-        goal = if (wpN == 2) wp[1] else cell
+        if (cell < 0) { talk(if (kind == JOB_SPOT) "Туда не встать" else "Туда не дойти"); return -1 }
+        job = kind; jobIdx = index; jobZ = z; rideI = -1
+        wpI = 0; wpN = if (end >= 0) 2 else 0
+        wp[0] = cell; wp[1] = end
+        goal = if (end >= 0) end else cell
+        talk(reply)
         mode = GOTO; exitCall = false; dropPlan()
         return cell
     }

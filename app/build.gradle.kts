@@ -41,6 +41,13 @@ android {
             isMinifyEnabled = false
             signingConfig = if (keyProps.isNotEmpty()) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
         }
+        // A separate install keeps existing saves intact when the original signing key is offline.
+        create("recovery") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".recovery"
+            versionNameSuffix = "-recovery"
+            signingConfig = signingConfigs.getByName("debug")
+        }
     }
 
     compileOptions {

@@ -22,6 +22,7 @@ object Key {
 
 private class Pointer(var x: Float, var y: Float, val sx: Float, val sy: Float, val t: Long) {
     var moved = false
+    var pendingButton = 0
 }
 
 private class Hit(val x: Float, val y: Float, val w: Float, val h: Float, val action: () -> Unit)
@@ -41,6 +42,9 @@ class App(val platform: Platform) {
     private val taps = ArrayList<FloatArray>()
     private val keys = HashSet<Int>()
     private val keyPresses = ArrayList<Int>()
+    // A render frame can be shorter than a simulation tick. Consume these only in gameInput.
+    private var queuedTouchBits = 0
+    private var queuedKeyBits = 0
     private var hits = ArrayList<Hit>()
     private var nextHits = ArrayList<Hit>()
     private var scroll = 0f
@@ -116,6 +120,10 @@ class App(val platform: Platform) {
     private var lobbyLevel = 0
     private var hintT = 0f
     private var paused = false
+        set(value) {
+            if (value != field) clearQueuedActions()
+            field = value
+        }
     private var winShownFor = -1
     private var lastPhase = Sim.PLAY
     private var deathFlash = 0f
@@ -184,14 +192,18 @@ class App(val platform: Platform) {
 
     // ================================================================== input API
     fun touchDown(id: Int, x: Float, y: Float) {
-        pointers[id] = Pointer(x, y, x, y, System.currentTimeMillis())
+        val p = Pointer(x, y, x, y, System.currentTimeMillis())
+        pointers[id] = p
         if (screen == Screen.CONTROLS && y > editorTop) {
             val b = overBtn(x, y) ?: overStick(x, y)
             if (b != null) { dragId = id; dragKey = b.key; selectedKey = b.key; dragDx = b.x - x; dragDy = b.y - y; editorDirty = true }
         }
         val btn = if (screen == Screen.GAME) overBtn(x, y) else null
-        // jump, drop and shield stay held by the finger that pressed them, wherever it slides
-        if (btn != null && btn.kind >= 2 && !paused) holders[id] = btn.key
+        if (btn != null && !paused) {
+            p.pendingButton = btn.bit
+            // Jump, drop and shield stay held by the finger that pressed them, wherever it slides.
+            if (btn.kind >= 2) holders[id] = btn.key
+        }
         if (screen == Screen.GAME && stickOn && btn == null) {
             val who = stickZone(x, y)
             if (who >= 0) stickOrigin[id] = if (dpadOn) dpad().let { floatArrayOf(it.x, it.y, who.toFloat()) } else floatArrayOf(x, y, who.toFloat())
@@ -238,18 +250,29 @@ class App(val platform: Platform) {
     }
     fun touchUp(id: Int, x: Float, y: Float) {
         stickOrigin.remove(id)?.let { latch[it[2].toInt()][4] = 0f }
-        holders.remove(id)
+        val held = holders.remove(id)
         if (lookers.remove(id) != null && lookers.size < 2) pinchD = 0f
         if (id == dragId) { dragId = -1; dragKey = null; saveControls() }
         val p = pointers.remove(id) ?: return
+        // Only a release before the first sample creates a pulse. A cancel never does.
+        if (held != null || !p.moved) queuedTouchBits = queuedTouchBits or p.pendingButton
         if (!p.moved && System.currentTimeMillis() - p.t < 600) taps.add(floatArrayOf(p.sx, p.sy))
     }
     fun touchCancel(id: Int) { pointers.remove(id); stickOrigin.remove(id)?.let { latch[it[2].toInt()][4] = 0f }; lookers.remove(id); holders.remove(id); if (id == dragId) { dragId = -1; dragKey = null } }
-    fun keyDown(k: Int) { if (keys.add(k)) keyPresses.add(k) }
+    fun keyDown(k: Int) {
+        if (!keys.add(k)) return
+        if (k == Key.BACK) keyPresses.add(k)
+        if (screen == Screen.GAME && !paused) {
+            for ((code, bit) in keyMap) if (code == k) queuedKeyBits = queuedKeyBits or bit
+        }
+    }
     fun keyUp(k: Int) { keys.remove(k) }
     fun back() = keyPresses.add(Key.BACK)
 
-    fun onPause() { if (screen == Screen.GAME && session?.mode == Session.LOCAL) paused = true }
+    fun onPause() {
+        if (screen != Screen.GAME) return
+        if (session?.mode == Session.LOCAL) paused = true else clearQueuedActions()
+    }
 
     // ================================================================== update
     /** True while the game world is on screen (only then GPU post-processing is worth it). */
@@ -573,7 +596,13 @@ class App(val platform: Platform) {
     }
 
     // ================================================================== controls
-    private class Btn(val x: Float, val y: Float, val r: Float, val kind: Int, val who: Int, val key: String)
+    private class Btn(var x: Float, var y: Float, var r: Float, val kind: Int, val who: Int, val key: String) {
+        val bit get() = when (kind) { 0 -> In.LEFT; 1 -> In.RIGHT; 2 -> In.JUMP; 3 -> In.DOWN; 4 -> In.SHIELD; else -> 0 }
+    }
+    private val buttons = Array(5) { Btn(0f, 0f, 0f, it, 0, "N0k$it") }
+    private val restingStick = Btn(0f, 0f, 0f, 9, 0, "N0stick")
+    private val cross = Btn(0f, 0f, 0f, 10, 0, "N0dpad")
+    private val buttonLight = FloatArray(buttons.size)
     private val ctrl = ArrayList<Btn>()
 
     // control settings (persisted)
@@ -630,16 +659,17 @@ class App(val platform: Platform) {
         val h = g.height; val w = g.width
         lastW = w; lastH = h
         fun add(x: Float, y: Float, r: Float, kind: Int) {
-            val key = "N0k$kind"
+            val b = buttons[kind]
             val mx = if (ctlLeftHanded) w - x else x
-            val o = ctlOverride[key]
+            val o = ctlOverride[b.key]
             // with the stick only jump, shield (and in 3D drop, since down on the stick walks back) stay as buttons
             val joyHidden = stickOn && kind != 2 && kind != 4 && !(active3d && kind == 3)
             // the shield button is only there while you have a shield to raise (always in the editor)
             if (kind == 4 && screen != Screen.CONTROLS) { val sm = session?.sim; val pi = shieldOwner(); if (sm == null || (sm.shieldLeft[pi] <= 0 && sm.shieldOn[pi] <= 0)) return }
             if (joyHidden) return
-            if (o != null) ctrl += Btn(o[0] * w, o[1] * h, r * o[2], kind, 0, key)
-            else ctrl += Btn(mx, y, r, kind, 0, key)
+            if (o != null) { b.x = o[0] * w; b.y = o[1] * h; b.r = r * o[2] }
+            else { b.x = mx; b.y = y; b.r = r }
+            ctrl += b
         }
         val r = h * 0.085f * controlScale
         val m = r * 0.35f
@@ -675,18 +705,23 @@ class App(val platform: Platform) {
 
     /** Joystick "handle" shown in the editor so its rest position can be dragged. */
     private fun stickRest(): Btn {
-        val key = "N0stick"
         val r = lastH * 0.11f * controlScale
-        val o = ctlOverride[key]
+        val o = ctlOverride[restingStick.key]
         val dx = if (ctlLeftHanded) lastW * 0.84f else lastW * 0.16f
-        return if (o != null) Btn(o[0] * lastW, o[1] * lastH, r * o[2], 9, 0, key) else Btn(dx, lastH * 0.8f, r, 9, 0, key)
+        restingStick.x = if (o != null) o[0] * lastW else dx
+        restingStick.y = if (o != null) o[1] * lastH else lastH * 0.8f
+        restingStick.r = if (o != null) r * o[2] else r
+        return restingStick
     }
 
     /** The 3D arrow cross: its centre and the reach of its arms (in the stick's corner, mirrored for the left-handed). */
     private fun dpad(): Btn {
         val r = lastH * 0.18f * controlScale
         val m = lastH * 0.03f
-        return Btn(if (ctlLeftHanded) lastW - m - r else m + r, lastH - m - r, r, 10, 0, "N0dpad")
+        cross.x = if (ctlLeftHanded) lastW - m - r else m + r
+        cross.y = lastH - m - r
+        cross.r = r
+        return cross
     }
 
     private fun overStick(x: Float, y: Float): Btn? {
@@ -708,6 +743,24 @@ class App(val platform: Platform) {
     private val inBits = IntArray(1)
     private val nowPressed = HashSet<String>()
 
+    /** A new hero or level must never inherit a tap, held button or ongoing drag. */
+    private fun clearQueuedActions() {
+        queuedTouchBits = 0
+        queuedKeyBits = 0
+        keys.clear()
+        pointers.clear()
+        holders.clear()
+        lookers.clear()
+        pinchD = 0f
+        stickOrigin.clear()
+        latch[0][4] = 0f
+        dpadDir = -1
+        buttonLight.fill(0f)
+        stickVis[0].fill(0f)
+        nowPressed.clear()
+        pressedBefore.clear()
+    }
+
     /** Reads the touch controls and keys into [inBits]. */
     private fun gameInput(g: Gfx) {
         inBits[0] = 0
@@ -717,7 +770,15 @@ class App(val platform: Platform) {
         nowPressed.clear()
         dpadDir = -1
         if (!paused) {
+            if (queuedTouchBits != 0) for (b in ctrl) if (queuedTouchBits and b.bit != 0) {
+                bits = bits or b.bit
+                nowPressed += b.key
+            }
+            // A keyboard or gamepad: both key sets play your hero.
+            bits = bits or queuedKeyBits
+            for ((code, bit) in keyMap) if (code in keys) bits = bits or bit
             for ((id, p) in pointers) {
+                p.pendingButton = 0
                 if (lookers.containsKey(id)) continue
                 val o = stickOrigin[id]
                 if (o != null && dpadOn) {
@@ -751,14 +812,16 @@ class App(val platform: Platform) {
                 // a held button stays pressed wherever its finger slides; other fingers press what they are over
                 val hk = holders[id]
                 val b = (if (hk != null) ctrl.firstOrNull { it.key == hk } else overBtn(p.x, p.y)) ?: continue
-                bits = bits or when (b.kind) { 0 -> In.LEFT; 1 -> In.RIGHT; 2 -> In.JUMP; 4 -> In.SHIELD; else -> In.DOWN }
+                bits = bits or b.bit
                 nowPressed += b.key
             }
         }
+        // A short tap can fall in the first of several simulation ticks drawn in one frame.
+        if (nowPressed.isNotEmpty()) for (b in ctrl) if (b.key in nowPressed) buttonLight[b.kind] = 1f
         if (ctlHaptic && vibrateOn) for (k in nowPressed) if (k !in pressedBefore) { platform.vibrate(12); break }
         pressedBefore.clear(); pressedBefore.addAll(nowPressed)
-        // a keyboard or gamepad: both key sets play your hero
-        for ((code, bit) in keyMap) if (code in keys) bits = bits or bit
+        queuedTouchBits = 0
+        queuedKeyBits = 0
         // cancel contradictory directions (a key against the stick: the key wins)
         if (bits and 3 == 3) bits = if (bits and In.ANALOG != 0) bits and (In.ANALOG or (0xFFFF shl 8)).inv() and 3.inv() else bits and 3.inv()
         inBits[0] = bits
@@ -814,43 +877,64 @@ class App(val platform: Platform) {
         return In.stick(0, wx * k, wz * k)
     }
 
+    // Both drawing backends consume the vertices immediately. The longest path is the shield timer.
+    private val ctrlX = FloatArray(29)
+    private val ctrlY = FloatArray(29)
+
+    private fun controlArrow(g: Gfx, x: Float, y: Float, ux: Float, uy: Float, r: Float, color: Int, outline: Int = 0) {
+        ctrlX[0] = x + ux * r; ctrlY[0] = y + uy * r
+        ctrlX[1] = x - ux * r * 0.6f - uy * r; ctrlY[1] = y - uy * r * 0.6f + ux * r
+        ctrlX[2] = x - ux * r * 0.6f + uy * r; ctrlY[2] = y - uy * r * 0.6f - ux * r
+        if (outline != 0) g.strokePoly(ctrlX, ctrlY, 3, true, max(1.5f, r * 0.23f), outline)
+        g.fillPoly(ctrlX, ctrlY, 3, Fill.solid(color))
+    }
+
     /** Draws the on-screen controls (also used by the editor). */
-    private fun drawControls(g: Gfx, col: Int, editing: Boolean) {
+    private fun drawControls(g: Gfx, col: Int, editing: Boolean, dt: Float = 0f) {
         val base = (0.22f * ctlAlpha).coerceIn(0.05f, 0.9f)
+        val contrast = ctlAlpha.coerceIn(0.5f, 1.3f)
+        val outline = if (editing) 0 else Col.alpha(Col.rgb(0x07132D), 0.72f * contrast)
         for (b in ctrl) {
             val pressed = !editing && !paused && b.key in nowPressed
-            val c = col
-            val a = if (pressed) (base * 2.5f).coerceAtMost(0.9f) else base
-            g.fillOval(b.x - b.r, b.y - b.r, b.r * 2, b.r * 2, Fill.radial(b.x, b.y, b.r, Col.alpha(c, a), Col.alpha(Col.darken(c, 0.5f), a * 0.8f)))
+            // Hold the highlight long enough to see even a one-tick tap on a 120 Hz screen.
+            val light = when {
+                editing || paused -> 0f
+                pressed -> 1f
+                else -> max(0f, buttonLight[b.kind] - dt * 10f)
+            }
+            buttonLight[b.kind] = light
+            val a = (base * (1f + 1.65f * light)).coerceAtMost(0.9f)
+            val edge = if (editing) Col.alpha(Col.darken(col, 0.5f), a * 0.8f) else Col.alpha(Col.darken(col, 0.78f), a + base * 0.65f)
+            g.fillOval(b.x - b.r, b.y - b.r, b.r * 2, b.r * 2, Fill.radial(b.x, b.y, b.r, Col.alpha(col, a), edge))
             val sel = editing && b.key == selectedKey
-            g.strokeOval(b.x - b.r, b.y - b.r, b.r * 2, b.r * 2, if (sel) 5f else 2.5f, if (sel) Col.rgb(0xFFE070) else Col.alpha(Col.WHITE, (if (pressed) 0.9f else 0.45f) * ctlAlpha.coerceIn(0.4f, 1.5f)))
-            val ar = b.r * 0.4f
-            val xs = FloatArray(3); val ys = FloatArray(3)
+            val rim = if (editing) 0.45f else 0.58f + 0.4f * light
+            val width = if (editing) (if (sel) 5f else 2.5f) else max(1.5f, b.r * (0.04f + light * 0.035f))
+            g.strokeOval(b.x - b.r, b.y - b.r, b.r * 2, b.r * 2, width, if (sel) Col.rgb(0xFFE070) else Col.alpha(Col.WHITE, rim * ctlAlpha.coerceIn(0.4f, 1.5f)))
+            val ar = b.r * (0.4f + light * 0.04f)
             if (b.kind == 4) {
                 // a shield crest with the number of shields left; the remaining time rings it while raised
                 val sm = session?.sim
                 val pi = shieldOwner()
                 val left = sm?.shieldLeft?.get(pi) ?: 1; val on = sm?.shieldOn?.get(pi) ?: 0
                 val sx = b.x; val sy = b.y - ar * 0.1f; val sw = ar * 0.85f
-                val px = floatArrayOf(sx - sw, sx + sw, sx + sw, sx, sx - sw); val py = floatArrayOf(sy - sw, sy - sw, sy + sw * 0.15f, sy + sw * 1.2f, sy + sw * 0.15f)
+                val px = ctrlX; val py = ctrlY
+                px[0] = sx - sw; px[1] = sx + sw; px[2] = px[1]; px[3] = sx; px[4] = px[0]
+                py[0] = sy - sw; py[1] = py[0]; py[2] = sy + sw * 0.15f; py[3] = sy + sw * 1.2f; py[4] = py[2]
                 g.fillPoly(px, py, 5, Fill.linear(sx, sy - sw, Col.argb(230, 200, 240, 255), sx, sy + sw, Col.argb(230, 80, 150, 220)))
                 g.strokePoly(px, py, 5, true, 2f, Col.alpha(Col.WHITE, 0.8f))
                 g.text("$left", sx, sy + sw * 0.35f, ar * 0.9f, Col.rgb(0x10304A), 1, true)
                 if (on > 0) {
                     val k = on / Sim.SHIELD_TICKS.toFloat(); val n = 28
-                    val axs = FloatArray(n + 1); val ays = FloatArray(n + 1)
+                    val axs = ctrlX; val ays = ctrlY
                     for (q in 0..n) { val a = -PI.toFloat() / 2 + 2 * PI.toFloat() * k * q / n; axs[q] = b.x + cos(a) * b.r * 0.92f; ays[q] = b.y + sin(a) * b.r * 0.92f }
                     g.strokePoly(axs, ays, n + 1, false, b.r * 0.12f, Col.argb(240, 190, 235, 255))
                 }
                 continue
             }
-            when (b.kind) {
-                0 -> { xs[0] = b.x - ar; ys[0] = b.y; xs[1] = b.x + ar * 0.6f; ys[1] = b.y - ar; xs[2] = b.x + ar * 0.6f; ys[2] = b.y + ar }
-                1 -> { xs[0] = b.x + ar; ys[0] = b.y; xs[1] = b.x - ar * 0.6f; ys[1] = b.y - ar; xs[2] = b.x - ar * 0.6f; ys[2] = b.y + ar }
-                3 -> { xs[0] = b.x; ys[0] = b.y + ar; xs[1] = b.x + ar; ys[1] = b.y - ar * 0.6f; xs[2] = b.x - ar; ys[2] = b.y - ar * 0.6f }
-                else -> { xs[0] = b.x; ys[0] = b.y - ar; xs[1] = b.x + ar; ys[1] = b.y + ar * 0.6f; xs[2] = b.x - ar; ys[2] = b.y + ar * 0.6f }
-            }
-            g.fillPoly(xs, ys, 3, Fill.solid(Col.alpha(Col.WHITE, (if (pressed) 0.95f else 0.7f) * ctlAlpha.coerceIn(0.5f, 1.3f))))
+            val dx = when (b.kind) { 0 -> -1f; 1 -> 1f; else -> 0f }
+            val dy = when (b.kind) { 2 -> -1f; 3 -> 1f; else -> 0f }
+            val icon = Col.alpha(Col.WHITE, (if (editing) 0.7f else 0.86f + 0.14f * light) * contrast)
+            controlArrow(g, b.x, b.y, dx, dy, ar, icon, outline)
         }
         if (dpadOn && !editing) { drawDpad(g, col); return }
         if (stickOn) {
@@ -867,8 +951,8 @@ class App(val platform: Platform) {
                 if (!ctlStickHide) { val b = stickRest(); g.strokeOval(b.x - b.r, b.y - b.r, b.r * 2, b.r * 2, 2.5f, Col.alpha(Col.WHITE, 0.35f)) }
                 return
             }
-            // fade in quickly under the thumb, fade out after release
-            v[4] = if (active) min(1f, v[4] + 0.25f) else max(0f, v[4] - 0.12f)
+            // Keep the 60 Hz fade timing on faster and slower screens.
+            v[4] = if (active) min(1f, v[4] + 15f * dt) else max(0f, v[4] - 7.2f * dt)
             val a = v[4]
             if (a <= 0f) {
                 if (!ctlStickHide) {
@@ -890,22 +974,18 @@ class App(val platform: Platform) {
             if (!active3d) {
                 // direction arrows on the rim, lit when active (2D: left, right, down)
                 val bitsNow = v[5].toInt()
-                val xs = FloatArray(3); val ys = FloatArray(3)
                 for (dir in 0..2) {
                     val lit = when (dir) { 0 -> bitsNow and In.LEFT != 0; 1 -> bitsNow and In.RIGHT != 0; else -> bitsNow and In.DOWN != 0 }
                     val ar = r * 0.14f
-                    val (cx, cy) = when (dir) { 0 -> (ox - r * 0.78f) to oy; 1 -> (ox + r * 0.78f) to oy; else -> ox to (oy + r * 0.78f) }
-                    when (dir) {
-                        0 -> { xs[0] = cx - ar; ys[0] = cy; xs[1] = cx + ar * 0.6f; ys[1] = cy - ar; xs[2] = cx + ar * 0.6f; ys[2] = cy + ar }
-                        1 -> { xs[0] = cx + ar; ys[0] = cy; xs[1] = cx - ar * 0.6f; ys[1] = cy - ar; xs[2] = cx - ar * 0.6f; ys[2] = cy + ar }
-                        else -> { xs[0] = cx; ys[0] = cy + ar; xs[1] = cx + ar; ys[1] = cy - ar * 0.6f; xs[2] = cx - ar; ys[2] = cy - ar * 0.6f }
-                    }
-                    g.fillPoly(xs, ys, 3, Fill.solid(Col.alpha(if (lit) Col.lighten(c, 0.5f) else Col.WHITE, (if (lit) 0.95f else 0.35f) * va)))
+                    val dx = when (dir) { 0 -> -1f; 1 -> 1f; else -> 0f }
+                    val dy = if (dir == 2) 1f else 0f
+                    val icon = Col.alpha(if (lit) Col.lighten(c, 0.5f) else Col.WHITE, (if (lit) 0.95f else 0.5f) * va)
+                    controlArrow(g, ox + dx * r * 0.78f, oy + dy * r * 0.78f, dx, dy, ar, icon, Col.alpha(outline, va))
                 }
             } else if (kd > r * 0.1f) {
                 // 3D: a glow on the rim where the stick points
                 val ang = kotlin.math.atan2(ky, kx); val n = 10
-                val axs = FloatArray(n + 1); val ays = FloatArray(n + 1)
+                val axs = ctrlX; val ays = ctrlY
                 for (q in 0..n) { val t = ang - 0.45f + 0.9f * q / n; axs[q] = ox + cos(t) * r * 0.9f; ays[q] = oy + sin(t) * r * 0.9f }
                 g.strokePoly(axs, ays, n + 1, false, r * 0.09f, Col.alpha(Col.lighten(c, 0.5f), 0.8f * va))
             }
@@ -926,7 +1006,6 @@ class App(val platform: Platform) {
         val va = ctlAlpha.coerceIn(0.5f, 1.4f)
         val hw = r * 0.35f
         g.fillOval(c.x - r, c.y - r, r * 2, r * 2, Fill.radial(c.x, c.y, r, Col.alpha(col, base * 0.45f), Col.alpha(Col.darken(col, 0.5f), base * 0.2f)))
-        val xs = FloatArray(3); val ys = FloatArray(3)
         for (k in 0 until 4) {
             // arm k points right, up, left, down
             val ux = when (k) { 0 -> 1f; 2 -> -1f; else -> 0f }; val uy = when (k) { 1 -> -1f; 3 -> 1f; else -> 0f }
@@ -940,10 +1019,8 @@ class App(val platform: Platform) {
             g.strokeRoundRect(x0, y0, x1 - x0, y1 - y0, hw * 0.5f, if (lit) 3.5f else 2.5f, Col.alpha(Col.WHITE, (if (lit) 0.9f else 0.45f) * va))
             // the arrow near the tip
             val tx = c.x + ux * r * 0.64f; val ty = c.y + uy * r * 0.64f; val ar = hw * 0.62f
-            xs[0] = tx + ux * ar; ys[0] = ty + uy * ar
-            xs[1] = tx - ux * ar * 0.6f - uy * ar; ys[1] = ty - uy * ar * 0.6f + ux * ar
-            xs[2] = tx - ux * ar * 0.6f + uy * ar; ys[2] = ty - uy * ar * 0.6f - ux * ar
-            g.fillPoly(xs, ys, 3, Fill.solid(Col.alpha(if (lit) Col.WHITE else Col.lighten(col, 0.7f), ((if (lit) 0.95f else 0.7f) * va).coerceAtMost(0.95f))))
+            val icon = Col.alpha(if (lit) Col.WHITE else Col.lighten(col, 0.8f), (if (lit) 1f else 0.82f) * va)
+            controlArrow(g, tx, ty, ux, uy, ar, icon, Col.alpha(Col.rgb(0x07132D), 0.72f * va))
         }
         // the hub
         g.fillOval(c.x - hw, c.y - hw, hw * 2, hw * 2, Fill.radial(c.x, c.y, hw, Col.alpha(Col.darken(col, 0.2f), base * 1.3f), Col.alpha(Col.darken(col, 0.55f), base * 1.3f)))
@@ -1017,6 +1094,7 @@ class App(val platform: Platform) {
 
     // ================================================================== taps
     private fun handleTaps() {
+        if (keyPresses.isEmpty() && taps.isEmpty()) return
         val presses = ArrayList(keyPresses); keyPresses.clear()
         for (k in presses) if (k == Key.BACK) onBack()
         val list = ArrayList(taps); taps.clear()
@@ -1160,6 +1238,7 @@ class App(val platform: Platform) {
 
     private fun beginLevel(idx: Int) {
         val s = session ?: return
+        clearQueuedActions()
         s.startLevel(idx)
         lastGems = 0L; earned.fill(0)
         var ghosts = 0L
@@ -1167,7 +1246,6 @@ class App(val platform: Platform) {
         renderer.ghostGems = ghosts
         renderer.resetVisuals()
         view3.reset()
-        lookers.clear(); pinchD = 0f
         // the tips, once each (one per level start)
         if (s.mode == Session.LOCAL && platform.prefGet("hintBot") != "1") {
             platform.prefPut("hintBot", "1")
@@ -1992,7 +2070,11 @@ class App(val platform: Platform) {
                 val x2 = g.width - topBar * 0.15f - bw; val x1 = x2 - bw - topBar * 0.12f
                 val other = bot.hero
                 button(g, x1, by, bw, bh, "⇄ " + Skins.name(other, s.skins[other]), if (other == ION) Col.rgb(0x2A5AA8) else Col.rgb(0x3E8A3A), small = true) {
-                    if (s.swap()) { toastMsg("Теперь вы — ${Skins.name(s.me, s.skins[s.me])}, напарник ждёт"); sfx(Sfx.KEY, 0.5f) }
+                    if (s.swap()) {
+                        clearQueuedActions()
+                        toastMsg("Теперь вы — ${Skins.name(s.me, s.skins[s.me])}, напарник ждёт")
+                        sfx(Sfx.KEY, 0.5f)
+                    }
                 }
                 val follow = bot.mode == Bot.FOLLOW
                 button(g, x2, by, bw, bh, if (follow) "Жди" else "За мной", Col.rgb(0x6A4BC4), small = true) { if (follow) bot.stay(sim) else bot.follow() }
@@ -2012,7 +2094,7 @@ class App(val platform: Platform) {
 
         // controls
         layoutControls(g)
-        drawControls(g, if (s.localIdx == ION) Pal.ION else Pal.SPORE, false)
+        drawControls(g, if (s.localIdx == ION) Pal.ION else Pal.SPORE, false, dt)
 
         // death overlay
         if (sim.phase == Sim.DEAD) {
