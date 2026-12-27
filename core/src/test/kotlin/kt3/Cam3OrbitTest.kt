@@ -21,7 +21,7 @@ class Cam3OrbitTest {
 
     @Test
     fun startsBroadsideAndKeepsTheManualOrbitThroughTurnsAndJumps() {
-        val pitch = Math.toRadians(12.0).toFloat()
+        val pitch = Math.toRadians(18.0).toFloat()
         for (facing in intArrayOf(-1, 1)) {
             val cam = Cam3().apply { level = Levels.all.first() }
             cam.update(0f, 4.5f, -15.77f, -Band.WALK, 0f, facing, 0f, false)

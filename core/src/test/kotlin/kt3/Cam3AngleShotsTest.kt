@@ -33,7 +33,8 @@ class Cam3AngleShotsTest {
                 }
                 assertTrue(sim.px[ION] < sim.px[SPORE])
                 val angle = Math.toRadians(degrees.toDouble()).toFloat()
-                cam.drag(0f, (angle - cam.pitch) / 2.2f)
+                // Render the chosen default without any input. The others simulate a drag.
+                if (degrees != 18) cam.drag(0f, (angle - cam.pitch) / 2.2f)
                 view.update(sim, 0f, time, SPORE)
                 renderer.draw(view, sim, w, h, time, 0f, intArrayOf(0, 0), SPORE)
 

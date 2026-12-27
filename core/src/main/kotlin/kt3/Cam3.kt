@@ -42,7 +42,7 @@ class Cam3 {
         private const val PAD = 0.18f
         private const val FRONT = H + 2f + PAD
         private const val PI_F = Math.PI.toFloat()
-        private const val FREE_PITCH = PI_F * 12f / 180f
+        private const val FREE_PITCH = PI_F * 18f / 180f
         private const val FREE_DISTANCE = 10f
         // Where the arm starts following the upper arc along the back cliff.
         private const val RISE = 0.4f
