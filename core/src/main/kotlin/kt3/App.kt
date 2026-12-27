@@ -1256,7 +1256,7 @@ class App(val platform: Platform) {
         } else if (draw3d && platform.prefGet("hint3dF") != "1") {
             platform.prefPut("hint3dF", "1")
             toastMsg(if (ctl3d == 1) "3D: стрелки в углу — идти, палец по экрану — вращать камеру, щипок — приблизить"
-            else if (cam3dStyle == Cam3.FREE) "Вид сбоку. Джойстиком идите, пальцем поверните камеру, щипком меняйте масштаб"
+            else if (cam3dStyle == Cam3.FREE) "Двигайтесь джойстиком. Вид сбоку можно повернуть пальцем и приблизить щипком"
             else "3D: джойстик — идти куда смотрит камера; проведите по свободной части экрана — осмотреться")
         } else if (draw3d && platform.prefGet("hint3dTraps") != "1" && Levels.all[idx].let { l ->
                 l.mines.isNotEmpty() || l.sentries.isNotEmpty() || l.rockets.isNotEmpty() || (l.drones.isNotEmpty() && s.diff != Diff.NORMAL) }) {

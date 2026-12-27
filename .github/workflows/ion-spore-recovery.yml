@@ -54,15 +54,15 @@ jobs:
         if: contains(github.event.head_commit.message, '[apk]')
         run: |
           bash gradlew --no-daemon --max-workers=2 :app:assemblePreview
-          cp app/build/outputs/apk/preview/app-preview.apk Svyaz-1.0-preview.apk
-          python3 tools/check_apk.py --preview Svyaz-1.0-preview.apk
-          sha256sum Svyaz-1.0-preview.apk > SHA256SUMS.txt
+          cp app/build/outputs/apk/preview/app-preview.apk Svyaz-1.0-camera.apk
+          python3 tools/check_apk.py --preview Svyaz-1.0-camera.apk
+          sha256sum Svyaz-1.0-camera.apk > SHA256SUMS.txt
       - uses: actions/upload-artifact@v5
         if: contains(github.event.head_commit.message, '[apk]')
         with:
           name: ion-spore-apk
           path: |
-            Svyaz-1.0-preview.apk
+            Svyaz-1.0-camera.apk
             SHA256SUMS.txt
           if-no-files-found: error
       - name: Run game tests
@@ -103,7 +103,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum --check SHA256SUMS.txt
-          gh release create "svyaz-preview-${GITHUB_SHA:0:8}" Svyaz-1.0-preview.apk SHA256SUMS.txt \
+          gh release create "svyaz-camera-${GITHUB_SHA:0:8}" Svyaz-1.0-camera.apk SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-            --title "Связь: Ион и Спора — камера, физика и отрисовка воды" \
-            --notes "Версия 1.0-preview для Android 7 и новее, ARM. Камера скользит вдоль скал и учитывает тряску. Исправлены приземления и подъём напарника под потолком. Сокращены повторные вычисления при отрисовке волн. Устанавливается рядом с основной игрой и Recovery. Сохранения раздельные. Не удаляйте прежнюю игру. Подпись отладочная, только для этой сборки."
+            --title "Связь: Ион и Спора — свободная камера сбоку" \
+            --notes "Версия 1.0-camera для Android 7 и новее, ARM. Свободная камера начинает сбоку в 10 м от героя с наклоном 12° вниз. Поверните камеру одним пальцем и измените дистанцию двумя. Ракурс сохраняется при движении. Устанавливается рядом с основной игрой, Recovery и Preview. Прогресс хранится отдельно. Не удаляйте прежнюю игру. Подпись отладочная."

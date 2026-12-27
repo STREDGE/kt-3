@@ -48,11 +48,11 @@ android {
             versionNameSuffix = "-recovery"
             signingConfig = signingConfigs.getByName("debug")
         }
-        // The Actions runner uses a fresh debug certificate. Keep installed recovery saves.
+        // The Actions runner uses a fresh debug certificate. Keep installed Recovery and Preview saves.
         create("preview") {
             initWith(getByName("recovery"))
-            applicationIdSuffix = ".preview"
-            versionNameSuffix = "-preview"
+            applicationIdSuffix = ".preview.camera"
+            versionNameSuffix = "-camera"
         }
     }
 
