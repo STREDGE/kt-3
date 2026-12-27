@@ -173,6 +173,51 @@ class Particles {
 
 class Ping(val x: Float, val y: Float, val who: Int, var t: Float = 0f, val z: Float = 0f)
 
+/** Expanding rings. All pools on the same row share the wave fronts for this frame. */
+internal class RippleField {
+    // Keep the last 25 splashes, adding oldest first to preserve floating-point summation.
+    private val events = Array(25) { FloatArray(4) } // x, row, birth time, strength
+    private var next = 0
+    private var count = 0
+    private val origin = FloatArray(events.size)
+    private val front = FloatArray(events.size)
+    private val amplitude = FloatArray(events.size)
+    var activeCount = 0
+        private set
+
+    fun add(x: Float, row: Int, time: Float, strength: Float) {
+        val r = events[next]
+        r[0] = x; r[1] = row.toFloat(); r[2] = time; r[3] = strength
+        next = (next + 1) % events.size
+        if (count < events.size) count++
+    }
+
+    fun prepare(row: Int, time: Float) {
+        activeCount = 0
+        val start = if (count == events.size) next else 0
+        for (i in 0 until count) {
+            val r = events[(start + i) % events.size]
+            if (r[1].toInt() != row) continue
+            val age = time - r[2]
+            if (age < 0f || age > 2.5f) continue
+            origin[activeCount] = r[0]
+            front[activeCount] = age * 1.6f
+            amplitude[activeCount] = r[3] * 0.06f * exp(-age * 1.8f)
+            activeCount++
+        }
+    }
+
+    fun sample(x: Float): Float {
+        var h = 0f
+        for (i in 0 until activeCount) {
+            val d = abs(x - origin[i])
+            if (d > front[i] + 0.3f) continue
+            h += amplitude[i] * exp(-d * 1.4f) * sin((d - front[i]) * 18f)
+        }
+        return h
+    }
+}
+
 /** Playable characters: three looks for each element team. */
 object Skins {
     const val COUNT = 4
@@ -1207,29 +1252,13 @@ class Renderer {
     }
 
     /** Surface height offset of a liquid at x (several overlapping waves). */
-    /** Expanding rings on liquid surfaces: x, row, birth time, strength. */
-    private val ripples = ArrayList<FloatArray>()
+    private val ripples = RippleField()
 
     fun ripple(x: Float, row: Int, time: Float, strength: Float) {
-        if (ripples.size > 24) ripples.removeAt(0)
-        ripples.add(floatArrayOf(x, row.toFloat(), time, strength))
+        ripples.add(x, row, time, strength)
     }
 
-    private fun rippleAt(x: Float, row: Int, time: Float): Float {
-        var h = 0f
-        for (r in ripples) {
-            if (r[1].toInt() != row) continue
-            val age = time - r[2]
-            if (age < 0f || age > 2.5f) continue
-            val d = abs(x - r[0])
-            val front = age * 1.6f
-            if (d > front + 0.3f) continue
-            h += r[3] * 0.06f * exp(-age * 1.8f) * exp(-d * 1.4f) * sin((d - front) * 18f)
-        }
-        return h
-    }
-
-    private fun wave(t: Int, x: Float, time: Float, row: Int = -1): Float = (if (row >= 0) rippleAt(x, row, time) else 0f) + when (t) {
+    private fun wave(t: Int, x: Float, time: Float): Float = ripples.sample(x) + when (t) {
         T.GOO -> 0.03f * sin(x * 1.6f + time * 1.1f) + 0.014f * sin(x * 3.7f - time * 1.6f)
         T.PLASMA -> 0.028f * sin(x * 2.3f + time * 2.4f) + 0.016f * sin(x * 5.1f - time * 3.3f) + 0.008f * sin(x * 11f + time * 6f)
         else -> 0.02f * sin(x * 1.3f + time * 0.7f) + 0.01f * sin(x * 2.9f - time * 0.9f)
@@ -1240,9 +1269,11 @@ class Renderer {
         if (liquidLevel !== lv) { liquidBufs.clear(); liquidLevel = lv }
         for (cy in vy0..vy1) {
             var cx = vx0
+            var prepared = false
             while (cx <= vx1) {
                 val t = lv.tiles[cy * lv.cols + cx]
                 if (!T.isPool(t)) { cx++; continue }
+                if (!prepared) { ripples.prepare(cy, time); prepared = true }
                 var ex = cx
                 while (ex + 1 < lv.cols && lv.tiles[cy * lv.cols + ex + 1] == t) ex++
                 drawLiquid(g, sim, t, cx.toFloat(), ex + 1f, cy, time)
@@ -1251,11 +1282,21 @@ class Renderer {
         }
     }
 
+    // Gfx consumes each path synchronously. Share scratch space across every pool in view.
+    private class PoolLines(tiles: Int) {
+        val x = FloatArray(tiles * 24 + 1)
+        val y = FloatArray(x.size)
+        val glowX = FloatArray(tiles * 6 + 1)
+        val glowY = Array(3) { FloatArray(glowX.size) }
+    }
+    private var poolLines = PoolLines(Level.W)
+
     private fun drawLiquid(g: Gfx, sim: Sim, t: Int, x0: Float, x1: Float, cy: Int, time: Float) {
-        val (top, mid, deep) = when (t) {
-            T.PLASMA -> Triple(Pal.PLASMA_TOP, Pal.PLASMA, Pal.PLASMA_DEEP)
-            T.GOO -> Triple(Pal.GOO_TOP, Pal.GOO, Pal.GOO_DEEP)
-            else -> Triple(Pal.VOID_TOP, Pal.VOID, Pal.VOID_DEEP)
+        val top: Int; val mid: Int; val deep: Int
+        when (t) {
+            T.PLASMA -> { top = Pal.PLASMA_TOP; mid = Pal.PLASMA; deep = Pal.PLASMA_DEEP }
+            T.GOO -> { top = Pal.GOO_TOP; mid = Pal.GOO; deep = Pal.GOO_DEEP }
+            else -> { top = Pal.VOID_TOP; mid = Pal.VOID; deep = Pal.VOID_DEEP }
         }
         val base = cy + Phys.POOL_TOP - 0.03f
         val bottom = cy + 0.97f
@@ -1265,15 +1306,15 @@ class Renderer {
         // the 2.5D liquid, shaded per pixel every frame
         val lb = liquidBuf(g, x0, cy, w)
         val imgTop = base - LiquidShader.SHEET - 0.1f
-        for (k in 0 until lb.w) { val x = x0 + (k + 0.5f) / LPPT; lb.near[k] = base + wave(t, x, time, cy) - (if (k == 0 || k == lb.w - 1) 0.03f else 0f) }
+        for (k in 0 until lb.w) { val x = x0 + (k + 0.5f) / LPPT; lb.near[k] = base + wave(t, x, time) - (if (k == 0 || k == lb.w - 1) 0.03f else 0f) }
         LiquidShader.render(lb.px, lb.w, lb.h, LPPT, x0, imgTop, lb.near, bottom, t, time, top, mid, deep)
         g.updateImage(lb.img, lb.px)
         val n = (w * 24).toInt().coerceAtLeast(4)
-        val sx = FloatArray(n + 3); val sy = FloatArray(n + 3)
-        for (k in 0..n) { val x = x0 + w * k / n; sx[k] = x; sy[k] = base + wave(t, x, time, cy) }
+        if (n >= poolLines.x.size) poolLines = PoolLines(ceil(w).toInt())
+        val sx = poolLines.x; val sy = poolLines.y
+        for (k in 0..n) { val x = x0 + w * k / n; sx[k] = x; sy[k] = base + wave(t, x, time) }
         // meniscus: liquid climbs a little at the walls
         sy[0] -= 0.035f; sy[n] -= 0.035f
-        sx[n + 1] = x1; sy[n + 1] = bottom; sx[n + 2] = x0; sy[n + 2] = bottom
         // reflections of characters standing above
         g.save(); g.clipRect(x0, base - 0.05f, w, bottom - base + 0.05f)
         for (p in 0..1) {
@@ -1312,7 +1353,7 @@ class Renderer {
                     val ax = x0 + 0.1f + hash(a, seed, 3) * (w - 0.2f)
                     val ay = base + 0.12f + hash(a, seed, 4) * (bottom - base - 0.25f)
                     val m = 9
-                    val axs = FloatArray(m); val ays = FloatArray(m)
+                    val axs = xs; val ays = ys
                     var px2 = ax; var py2 = ay
                     val dirA = hash(a, seed, 6) * 6.28f
                     for (k in 0 until m) {
@@ -1350,14 +1391,18 @@ class Renderer {
             }
         }
         // light dancing on the rock above, reflected off the moving surface
-        for (b in 0 until 3) {
-            val m = (w * 6).toInt().coerceAtLeast(3)
-            val cxs = FloatArray(m + 1); val cys = FloatArray(m + 1)
-            for (k in 0..m) {
-                val x = x0 + w * k / m
-                cxs[k] = x; cys[k] = base - 0.35f - b * 0.28f + 0.05f * sin(x * (4f + b) - time * speed * (1.6f + b * 0.5f)) + 0.03f * sin(x * 9f + time * speed * 2.3f)
+        val m = (w * 6).toInt().coerceAtLeast(3)
+        val cxs = poolLines.glowX; val cys = poolLines.glowY
+        for (k in 0..m) {
+            val x = x0 + w * k / m
+            cxs[k] = x
+            val shimmer = 0.03f * sin(x * 9f + time * speed * 2.3f)
+            for (b in cys.indices) {
+                cys[b][k] = base - 0.35f - b * 0.28f + 0.05f * sin(x * (4f + b) - time * speed * (1.6f + b * 0.5f)) + shimmer
             }
-            g.strokePoly(cxs, cys, m + 1, false, 0.08f, Col.alpha(Col.lighten(top, 0.3f), 0.045f - b * 0.012f))
+        }
+        for (b in cys.indices) {
+            g.strokePoly(cxs, cys[b], m + 1, false, 0.08f, Col.alpha(Col.lighten(top, 0.3f), 0.045f - b * 0.012f))
         }
         // the near lip of the surface catches the light
         g.strokePoly(sx, sy, n + 1, false, 0.07f, Col.alpha(top, 0.18f))
@@ -1371,10 +1416,13 @@ class Renderer {
             }
         }
         // meniscus: bright where the liquid climbs the basin walls
-        for (ex in floatArrayOf(x0 + 0.03f, x1 - 0.03f)) g.fillOval(ex - 0.05f, base - 0.06f, 0.1f, 0.1f, Fill.radial(ex, base - 0.02f, 0.06f, Col.argb(200, 255, 255, 255), Col.argb(0, 255, 255, 255)))
+        for (side in 0..1) {
+            val ex = if (side == 0) x0 + 0.03f else x1 - 0.03f
+            g.fillOval(ex - 0.05f, base - 0.06f, 0.1f, 0.1f, Fill.radial(ex, base - 0.02f, 0.06f, Col.argb(200, 255, 255, 255), Col.argb(0, 255, 255, 255)))
+        }
         for (k in 0 until (w * 1.5f).toInt().coerceAtLeast(1)) {
             val gx = x0 + ((time * (0.15f + 0.1f * hash(k, cy, 13)) + hash(k, cy, 14)) % 1f) * w
-            val gy = base + wave(t, gx, time, cy) + 0.02f
+            val gy = base + wave(t, gx, time) + 0.02f
             g.line(gx - 0.12f, gy, gx + 0.12f, gy, 0.03f, Col.argb(180, 255, 255, 255))
         }
         // soft glow over the surface

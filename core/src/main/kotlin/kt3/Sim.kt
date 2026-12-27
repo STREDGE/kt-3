@@ -504,8 +504,9 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
     /** el: element of the mover (ION/SPORE), or -1 for boxes. self: body id. */
     private fun collect(x0: Float, y0: Float, x1: Float, y1: Float, self: Int, el: Int, excludeRef: Int = -999) {
         rn = 0
-        val cx0 = (x0 - 1).toInt().coerceAtLeast(0); val cx1 = (x1 + 1).toInt().coerceAtMost(level.cols - 1)
-        val cy0 = (y0 - 1).toInt().coerceAtLeast(0); val cy1 = (y1 + 1).toInt().coerceAtMost(level.rows - 1)
+        // Tile colliders never extend outside their cell. Keep a contact tolerance at tile seams.
+        val cx0 = (x0 - Phys.EPS).toInt().coerceAtLeast(0); val cx1 = (x1 + Phys.EPS).toInt().coerceAtMost(level.cols - 1)
+        val cy0 = (y0 - Phys.EPS).toInt().coerceAtLeast(0); val cy1 = (y1 + Phys.EPS).toInt().coerceAtMost(level.rows - 1)
         for (cy in cy0..cy1) for (cx in cx0..cx1) {
             val cell = cy * level.cols + cx
             val t = level.tiles[cell]
@@ -525,9 +526,9 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         for (i in level.doors.indices) if (doorRect(i, tmp)) add(tmp[0], tmp[1], tmp[2], tmp[3], 4000 + i)
         for (i in level.platforms.indices) { val ref = 1000 + i; if (ref != excludeRef) add(platX(i), platY(i), level.platforms[i].w, level.platforms[i].h, ref) }
         for (i in 0 until nb) { val id = 10 + i; if (id != self && 2000 + i != excludeRef) add(bx[i], by[i], level.boxes[i].w, level.boxes[i].h, 2000 + i) }
-        for (o in level.lasers) add(o.x, o.y, 1f, 1f, 5000)
-        for (o in level.receivers) add(o.x + 0.1f, o.y + 0.1f, 0.8f, 0.8f, 5001)
-        for (o in level.fans) add(o.x, o.y + 0.6f, 1f, 0.4f, 5002)
+        for (i in level.lasers.indices) { val o = level.lasers[i]; add(o.x, o.y, 1f, 1f, 5000) }
+        for (i in level.receivers.indices) { val o = level.receivers[i]; add(o.x + 0.1f, o.y + 0.1f, 0.8f, 0.8f, 5001) }
+        for (i in level.fans.indices) { val o = level.fans[i]; add(o.x, o.y + 0.6f, 1f, 0.4f, 5002) }
         // other players are one-way platforms (you can stand on a partner's head)
         if (self < 2) {
             val o = 1 - self
@@ -623,6 +624,16 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
             if (!push(id, dx, dy, ref, depth)) clear = false
         }
         return clear
+    }
+
+    /** Limit a rise by the headroom of the partner we would carry, after any horizontal slide. */
+    private fun riderRise(p: Int, dy: Float, dx: Float = 0f): Float {
+        val rider = 1 - p
+        val ref = 3000 + p
+        if (pground[rider] != ref) return dy
+        val x = px[rider]; val y = py[rider]
+        val slide = sweepX(x, y, Phys.PW, Phys.PH, dx, rider, rider, ref)
+        return sweepY(x + slide, y, Phys.PW, Phys.PH, dy, rider, rider, ref)
     }
 
     // ------------------------------------------------------------ step
@@ -1130,6 +1141,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
             }
             ppush[p] = true
         }
+        var lifted = 0f
         // step up small ledges (pool edges, springs, fan bases) without jumping
         if (ax != dx && !ppush[p] && grounded && dir != 0 && hitRef !in 2000 until 4000) {
             val up = sweepY(px[p], py[p], Phys.PW, Phys.PH, -Phys.STEP, p, p)
@@ -1137,7 +1149,10 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
                 val ax2 = sweepX(px[p], py[p] + up, Phys.PW, Phys.PH, dx, p, p)
                 if (abs(ax2) > abs(ax) + 0.005f) {
                     val down = sweepY(px[p] + ax2, py[p] + up, Phys.PW, Phys.PH, -up, p, p)
-                    if (down < -up - 0.001f) { py[p] += up + down; ax = ax2 }
+                    val rise = up + down
+                    if (rise < -Phys.EPS && riderRise(p, rise, ax2) <= rise + Phys.EPS) {
+                        lifted = rise; py[p] += lifted; ax = ax2
+                    }
                 }
             }
         }
@@ -1145,7 +1160,6 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         // that falls a hair short still lands (never onto spikes, a deadly pool or a live floor)
         // (only when the jump would really fall short — one that clears the ledge by itself is left alone —
         // and it puts the hero down on the top, never higher: no extra height; a fan's wind lifts by itself)
-        var lifted = 0f
         if (ax != dx && !ppush[p] && !grounded && dir != 0 && (dx > 0f) == (dir > 0) && hitRef !in 3000 until 4000 && !inWind(p)) {
             val up = sweepY(px[p], py[p], Phys.PW, Phys.PH, -ledgeReach(p), p, p)
             if (up < -0.005f) {
@@ -1157,7 +1171,8 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
                     if (down < -up - 0.001f && need > riseLeft) {
                         val ax3 = sweepX(px[p], py[p] - need, Phys.PW, Phys.PH, dx, p, p)
                         // (safe where it lands and half a step on, where it is heading)
-                        if (abs(ax3) > abs(ax) + 0.005f && safeSpot(p, px[p] + ax3, py[p] - need) && safeSpot(p, px[p] + ax3 + dir * 0.5f, py[p] - need)) {
+                        if (abs(ax3) > abs(ax) + 0.005f && safeSpot(p, px[p] + ax3, py[p] - need) &&
+                            safeSpot(p, px[p] + ax3 + dir * 0.5f, py[p] - need) && riderRise(p, -need, ax3) <= -need + Phys.EPS) {
                             lifted = -need; py[p] -= need; ax = ax3
                             if (pvy[p] < 0f) pvy[p] = 0f
                         }
@@ -1169,33 +1184,37 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         px[p] += ax
         if (ax != 0f || lifted != 0f) carryRiders(3000 + p, ax, lifted, 1)
 
-        // move Y
+        // Include the existing floor probe in the downward sweep. Only travel the extra
+        // distance on contact, so a landing cannot leave the feet hovering with fall velocity.
         val dy = pvy[p] * Phys.DT
         val wasGround = pground[p] != 0
-        val ay = sweepY(px[p], py[p], Phys.PW, Phys.PH, dy, p, p)
-        py[p] += ay
-        if (ay < 0f) carryRiders(3000 + p, 0f, ay, 1)
-        if (ay != dy) {
-            if (dy > 0) {
+        if (dy >= 0f) {
+            val reach = dy + FLOOR_PROBE
+            val ay = sweepY(px[p], py[p], Phys.PW, Phys.PH, reach, p, p)
+            if (ay < reach) {
                 val ref = hitRef
+                py[p] += ay
                 if (!wasGround && pvy[p] > 4f) emit(Ev.LAND, px[p] + Phys.PW / 2, py[p] + Phys.PH, p)
                 pground[p] = ref
                 pvy[p] = 0f
                 pair[p] = 0
                 onLand(p, ref)
-            } else if (!cornerSlip(p, dy - ay)) {
-                // a ceiling right over the head: it bumps and the jump ends
-                pvy[p] = 0f; pjump[p] = false
+            } else {
+                py[p] += dy
+                pground[p] = 0
+                if (dy > 0f && boardCatch(p)) onLand(p, pground[p])
+                if (pground[p] == 0) pair[p]++
             }
         } else {
-            // still standing? (walking off edges)
-            if (dy >= 0f) {
-                val probe = sweepY(px[p], py[p], Phys.PW, Phys.PH, 0.02f, p, p)
-                pground[p] = if (probe < 0.02f) hitRef else 0
-                if (pground[p] == 0 && dy > 0f) boardCatch(p)
-                if (pground[p] != 0) onLand(p, pground[p])
-            } else pground[p] = 0
-            if (pground[p] == 0) pair[p]++
+            val ownRise = sweepY(px[p], py[p], Phys.PW, Phys.PH, dy, p, p)
+            val ay = riderRise(p, ownRise)
+            py[p] += ay
+            if (ay < 0f) carryRiders(3000 + p, 0f, ay, 1)
+            pground[p] = 0
+            if (ay == dy) pair[p]++
+            else if (ay != ownRise || !cornerSlip(p, dy - ay)) {
+                pvy[p] = 0f; pjump[p] = false
+            }
         }
         if (pground[p] != 0) pjump[p] = false
     }
@@ -1248,7 +1267,8 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         }
         if (!any) return false
         val first = if (needR <= needL) 1 else -1
-        for (side in intArrayOf(first, -first)) {
+        for (attempt in 0..1) {
+            val side = if (attempt == 0) first else -first
             if (side > 0 && pvx[p] < -1.5f || side < 0 && pvx[p] > 1.5f) continue
             val need = (if (side > 0) needR else needL) + 0.002f
             if (need > Phys.CORNER) continue
@@ -1256,6 +1276,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
             if (abs(sx - side * need) > 1e-4f) continue
             val sy = sweepY(x + sx, y, Phys.PW, Phys.PH, rem, p, p)
             if (sy > rem + 1e-4f) continue
+            if (riderRise(p, sy, sx) > sy + Phys.EPS) continue
             // not up into ceiling spikes the bump would have kept the hero from
             if (!safeSpot(p, x + sx, y + sy, pvy[p] * pvy[p] / (2f * Phys.GRAV))) continue
             px[p] = x + sx; py[p] = y + sy
@@ -1279,6 +1300,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
             val ny = r - Phys.PH
             if (overlapsAny(px[p], ny, Phys.PW, Phys.PH, p, p) || !safeSpot(p, px[p], ny)) return false
             val dyUp = ny - py[p]
+            if (riderRise(p, dyUp) > dyUp + Phys.EPS) return false
             py[p] = ny
             carryRiders(3000 + p, 0f, dyUp, 1)
             pground[p] = TILE_REF + r * level.cols + cx
@@ -1352,16 +1374,17 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
                 if (ax != 0f) carryRiders(2000 + b, ax, 0f, 1)
             }
             val dy = bvy[b] * Phys.DT
-            val ay = sweepY(bx[b], by[b], o.w, o.h, dy, 10 + b, -1)
-            by[b] += ay
-            if (ay != dy) {
-                if (dy > 0) {
+            val reach = if (dy >= 0f) dy + FLOOR_PROBE else dy
+            val ay = sweepY(bx[b], by[b], o.w, o.h, reach, 10 + b, -1)
+            if (ay != reach) {
+                by[b] += ay
+                if (dy >= 0f) {
                     if (bground[b] == 0 && bvy[b] > 5f) emit(Ev.LAND, bx[b] + o.w / 2, by[b] + o.h, -1)
                     bground[b] = hitRef; bvy[b] = 0f; onLand(10 + b, hitRef)
                 } else bvy[b] = 0f
             } else {
-                val probe = sweepY(bx[b], by[b], o.w, o.h, 0.02f, 10 + b, -1)
-                bground[b] = if (probe < 0.02f) hitRef else 0
+                by[b] += dy
+                bground[b] = 0
             }
         }
     }
@@ -1963,6 +1986,7 @@ class Sim(val level: Level, val diff: Int = Diff.HARD, val perks: Perks = Perks(
         const val DEAD = 1
         const val WIN = 2
         const val TILE_REF = 100000
+        private const val FLOOR_PROBE = 0.02f
         /** Bullets in flight per aimed gun. */
         const val SB = 3
         /** How long a raised shield lasts. */

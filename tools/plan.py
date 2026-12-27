@@ -10,7 +10,7 @@ PROFILES = {
     "smoke": "LevelsTest.allLevelsParse PhysicsTest.jumpHeightAndDistance MechanicsTest.poolsAreElemental",
     "levels": "LevelsTest.allLevelsParse ReachabilityTest StrictReachabilityTest CheckpointSafetyTest "
               "CounterweightTest GunsTest.bigLevelsScrollAndHaveGuns HintsTest SweepGapTest",
-    "physics": "MovementPrecisionTest ReloadConsistencyTest PhysicsTest MechanicsTest DepthTest TrapsTest Traps3DTest GunsTest",
+    "physics": "ContactPhysicsTest MovementPrecisionTest ReloadConsistencyTest PhysicsTest MechanicsTest DepthTest TrapsTest Traps3DTest GunsTest",
     "chain-bot": "ChainTest ChainFeelTest HaulTest CounterweightTest BotCommandTest BotTest DepthTest",
     "controls": "ResponsiveControlsTest ActionQueueTest ControlsTest App3DTest DepthTest.inputPacking",
     "ui": "UiShotsTest App3DTest ControlsTest",
@@ -18,11 +18,11 @@ PROFILES = {
     "netcode": "NetTest.hostAndClientStayInSync NetTest.secondPlayersShieldOverTheNetwork "
                "App3DTest.hostChoiceHoldsForTheSession LevelsTest.allLevelsParse",
     "connectivity": "NetTest.discoveryBeacon NetTest.hostAndClientStayInSync",
-    "render-2d": "UiShotsTest LevelsTest.screenshots LevelsTest.bigLevelShots LiquidShotTest LiquidLifeTest",
+    "render-2d": "RippleFieldTest UiShotsTest LevelsTest.screenshots LevelsTest.bigLevelShots LiquidShotTest LiquidLifeTest",
     "render-3d": "Frustum3Test Cam3CliffTest Cam3Test VisualPhysicsTest App3DTest Shots3DTest FrameGenTest",
     "assets": "SkinShotsTest CharPosesTest LightmapLoadTest WorldBudgetTest",
     "audio": "SoundTest",
-    "performance": "BakeTimingTest HintsSpeedTest LiquidSpeedTest WorldBudgetTest",
+    "performance": "RippleFieldTest BakeTimingTest HintsSpeedTest LiquidSpeedTest WorldBudgetTest",
 }
 
 
