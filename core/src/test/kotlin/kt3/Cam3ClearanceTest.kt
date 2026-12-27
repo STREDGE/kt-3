@@ -51,6 +51,18 @@ class Cam3ClearanceTest {
     }
 
     @Test
+    fun tightSpawnKeepsTheLensOnTheRequestedSide() {
+        val sim = Sim(Levels.all[21]).apply { depth = true }
+        val view = View3D()
+        repeat(60) { k ->
+            frame(view, sim, ION, if (k == 0) 0f else Phys.DT, k * Phys.DT)
+            val cam = view.cam
+            assertTrue(cam.ez < cam.tz && cam.ex < cam.tx, "Camera changed sides at frame $k")
+            assertTrue(cam.distTo(cam.tx, cam.ty, cam.tz) in 0.55f..1.5f)
+        }
+    }
+
+    @Test
     fun stickFollowsTheVisibleDirectionWhenBackedAgainstAWall() {
         val cam = Cam3().apply { level = Levels.all.first() }
         repeat(180) { k ->

@@ -385,6 +385,13 @@ class Cam3 {
         return lo
     }
 
+    /** Slide around the target in depth instead of crossing it when the character
+     * overtakes the lens. Close to the ground leave more room. */
+    private fun keepTargetClear(behind: Boolean) {
+        val gap = (1.5f - abs(ey - ty - jy)).coerceIn(0.12f, 0.9f) - abs(ex - tx - jx)
+        if (abs(ez - tz) < gap) ez = if (behind) max(-H + PAD, tz - gap) else tz + gap
+    }
+
     /** Resolve the actual lens after smoothing and shake. The shader may fade scenery
      * between eye and target, but the lens itself always needs an air pocket. */
     private fun placeEye(x: Float, y: Float, z: Float, dt: Float, len: Float) {
@@ -410,13 +417,7 @@ class Cam3 {
                 ey += (ny - ey) * slide(ex, ey, plane, 0f, ny - ey)
                 ez = if (clearEye(ex, ey, nz)) nz else FRONT
             }
-            // Slide around the target in depth instead of jumping to a new ray when
-            // the character overtakes the lens. Close to the ground leave more room.
-            val gap = (1.5f - abs(ey - ty - jy)).coerceIn(0.12f, 0.9f) - abs(ex - tx - jx)
-            if (abs(ez - tz) < gap) {
-                val side = if (pz < tz && tz - gap >= -H + PAD) -1f else 1f
-                ez = tz + side * gap
-            }
+            keepTargetClear(pz < tz)
             if (dt > 0f) limitContactMotion(px, py, pz, dt)
             return
         }
@@ -430,8 +431,19 @@ class Cam3 {
             if (clearEye(ex, ey, ez)) return
             r -= 0.1f
         }
-        // A shared target or a teleport can put the entire ray in solid cells.
-        ex = tx + jx; ey = ty + jy; ez = FRONT
+        // A short ray can still hit a side wall at spawn. Project it onto that wall
+        // and keep the original viewing side, avoiding a long swing across the valley.
+        ex = tx + jx; ey = ty + jy; ez = tz
+        if (clearEye(ex, ey, ez)) {
+            val sx = dirT[0] * 0.9f; val sy = dirT[1] * 0.9f
+            ex += sx * slide(ex, ey, ez, sx, 0f)
+            ey += sy * slide(ex, ey, ez, 0f, sy)
+            ez = max(-H + PAD, tz + dirT[2] * 0.9f)
+            keepTargetClear(dirT[2] < 0f)
+        } else {
+            // A shared target or teleport can place even the pivot inside rock.
+            ez = FRONT
+        }
     }
 
     /** The arm and the wall correction can both retract on the same tick. Limit
