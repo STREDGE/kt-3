@@ -105,15 +105,29 @@ float shadowAt(float ndl) {
     if (s.x <= 0.001 || s.x >= 0.999 || s.y <= 0.001 || s.y >= 0.999 || s.z >= 1.0) return 1.0;
     highp float z = s.z - uShadowP.z * (1.0 + 3.0 * (1.0 - ndl));
     if (uShadowP.w < 2.0) return texture(uShadow, vec3(s.xy, z));
-    highp float t = uShadowP.y * 0.75;
-    float r = texture(uShadow, vec3(s.xy + vec2(-t, -t), z));
-    r += texture(uShadow, vec3(s.xy + vec2(t, -t), z));
-    r += texture(uShadow, vec3(s.xy + vec2(-t, t), z));
-    r += texture(uShadow, vec3(s.xy + vec2(t, t), z));
+    // Rotated PCF footprint, four bilinear comparisons covering both axes.
+    highp vec2 a = uShadowP.y * vec2(0.96, 0.36);
+    highp vec2 b = vec2(-a.y, a.x);
+    float r = texture(uShadow, vec3(s.xy + a, z));
+    r += texture(uShadow, vec3(s.xy - a, z));
+    r += texture(uShadow, vec3(s.xy + b, z));
+    r += texture(uShadow, vec3(s.xy - b, z));
     return r * 0.25;
 }
 
+// GGX with Schlick-Smith visibility. The view term is shared by every light.
+// At grazing angles a rough surface has a wide, dim reflection rather than a white edge.
+float specular(vec3 n, vec3 v, vec3 l, float nl, float a2, float k, float viewVis) {
+    vec3 h = v + l;
+    float nh = max(dot(n, h), 0.0) * inversesqrt(max(dot(h, h), 0.0001));
+    float d = 1.0 - nh * nh * (1.0 - a2);
+    return min(12.0, a2 * viewVis / max(d * d * mix(nl, 1.0, k), 0.0001));
+}
+
 void main() {
+    // Capture gradients before any non-uniform discard or material branch.
+    highp vec2 ux = dFdx(vUv), uy = dFdy(vUv);
+    highp vec3 px = dFdx(vPos), py = dFdy(vPos);
     // whatever stands between the camera and the hero dissolves in a fine dither
     // (floors below the hero's middle never hide it from a camera above)
     if (uFade.w > 0.0 && vPos.z > -3.85 && !(vNor.y > 0.6 && vPos.y < uFade.y)) {
@@ -140,45 +154,67 @@ void main() {
     float mode = floor(fl / 16.0);
     float metal = (fl - mode * 16.0) / 15.0;
     float lay = floor(vMat.r * 255.0 + 0.5);
-    highp vec3 tc = vec3(vUv, lay);
-    vec4 al = texture(uAlb, tc);
-    vec4 sf = texture(uSurf, tc);
     highp vec3 Vh = uCam - vPos;
     highp float dist = length(Vh);
-    vec2 nxy = (sf.xy * 2.0 - 1.0) * uBump;
-    if (uDetail > 0.0) {
-        // close up, a second layer of grit at four times the density keeps every surface sharp
-        // where the material texture alone would be magnified into mush
-        highp vec3 dc = vec3(vUv * 4.31 + vec2(0.37, 0.71), 13.0);
-        vec4 da = texture(uAlb, dc);
-        vec4 ds = texture(uSurf, dc);
-        float dk = uDetail * uDetK[int(lay)] * (1.0 - smoothstep(2.5, 11.0, dist));
-        nxy += (ds.xy * 2.0 - 1.0) * dk;
-        al.rgb *= 1.0 + (da.r * 2.0 - 1.0) * dk * 0.7;
-        sf.w *= 1.0 - (1.0 - ds.w) * dk * 0.6;
-    }
-    vec3 N = normalize(vNor);
-    if (!gl_FrontFacing) N = -N;
+    vec3 V = Vh / max(dist, 0.001);
+    vec3 N = normalize(vNor) * (gl_FrontFacing ? 1.0 : -1.0);
     vec3 T = abs(N.y) > 0.9 ? vec3(1.0, 0.0, 0.0) : normalize(cross(vec3(0.0, 1.0, 0.0), N));
     vec3 B = cross(N, T);
+    bool fine = uDetail > 1.0;
+    float detail = uDetail * uDetK[int(lay)] * (1.0 - smoothstep(5.5, fine ? 20.0 : 14.0, dist));
+    highp vec2 uv = vUv;
+    if (fine && detail > 0.02) {
+        // Follow each triangle's UV axes, including mirrored sides, rotated machines
+        // and curved stone. Flat-colour meshes may have a degenerate UV chart.
+        highp vec3 a = cross(py, N), b = cross(N, px);
+        highp vec3 tu = a * ux.x + b * uy.x;
+        highp vec3 tv = a * ux.y + b * uy.y;
+        if (min(dot(tu, tu), dot(tv, tv)) > 1e-14) {
+            T = normalize(tu);
+            B = cross(N, T);
+            if (dot(B, tv) < 0.0) B = -B;
+            // One bounded height lookup, in texture units. The silhouette stays fixed.
+            if (lay != 5.0 && lay != 9.0 && mode != 2.0 && mode < 7.0) {
+                float height = textureGrad(uAlb, vec3(uv, lay), ux, uy).a - 0.5;
+                vec2 slope = vec2(dot(V, T), dot(V, B)) / max(dot(N, V), 0.4);
+                uv += slope * (height * 0.016 * detail);
+            }
+        }
+    }
+    highp vec3 tc = vec3(uv, lay);
+    vec4 al = textureGrad(uAlb, tc, ux, uy);
+    vec4 sf = textureGrad(uSurf, tc, ux, uy);
+    vec2 nxy = (sf.xy * 2.0 - 1.0) * uBump;
+    if (detail > 0.01) {
+        // A lower frequency on distant shelves keeps the grain above pixel size.
+        highp vec3 dc = vec3(uv * 3.17 + vec2(0.37, 0.71), 13.0);
+        vec4 ds = textureGrad(uSurf, dc, ux * 3.17, uy * 3.17);
+        float grit = textureGrad(uAlb, dc, ux * 3.17, uy * 3.17).r * 2.0 - 1.0;
+        nxy += (ds.xy * 2.0 - 1.0) * detail * 0.76;
+        al.rgb *= 1.0 + grit * detail * 0.48;
+        sf.w *= 1.0 - (1.0 - ds.w) * detail * 0.55;
+    }
     vec3 n = normalize(N + T * nxy.x + B * nxy.y);
-    float rough = clamp(vMat.g * (0.55 + 0.6 * sf.z), 0.04, 1.0);
+    // Mip-filtered normal maps have smaller slopes. Widen distant highlights to
+    // prevent glitter when the camera or a light moves.
+    float footprint = clamp(max(dot(ux, ux), dot(uy, uy)) * 2048.0, 0.0, 1.0);
+    float rough = clamp(vMat.g * (0.50 + 0.64 * sf.z), 0.18 + footprint * 0.16, 1.0);
     vec3 base = al.rgb * vCol.rgb * uTint.rgb;
     float ao = vCol.a * mix(1.0, sf.w, 0.85);
-    vec3 V = normalize(Vh);
-    float NdV = max(dot(n, V), 0.0);
+    float NdV = clamp(dot(n, V), 0.0, 1.0);
     vec3 F0 = mix(vec3(0.04), base, metal);
     vec3 dif = base * (1.0 - metal);
-    float shin = exp2(11.0 * (1.0 - rough) + 1.0);
-    float sn = (shin + 8.0) * 0.0398;
-    float fr = pow(1.0 - NdV, 5.0);
+    float alpha = max(0.09, rough * rough);
+    float a2 = alpha * alpha;
+    float kVis = (rough + 1.0) * (rough + 1.0) * 0.125;
+    float viewVis = 0.07958 / mix(NdV, 1.0, kVis);
+    float rim = 1.0 - NdV;
+    float fr = rim * rim * rim * rim * rim;
     vec3 Fr = F0 + (1.0 - F0) * fr * (1.0 - rough * 0.7);
-    // key light
-    float ndl = dot(n, uSunDir);
-    float sh = ndl > 0.0 ? shadowAt(ndl) : 0.0;
-    vec3 H = normalize(uSunDir + V);
-    float spec = pow(max(dot(n, H), 0.0), shin) * sn;
-    vec3 col = (dif * max(ndl, 0.0) + Fr * spec * max(ndl, 0.0)) * uSunCol * sh;
+    float ndl = max(dot(n, uSunDir), 0.0);
+    float sh = ndl > 0.0 ? shadowAt(max(dot(N, uSunDir), 0.0)) : 0.0;
+    float spec = specular(n, V, uSunDir, ndl, a2, kVis, viewVis);
+    vec3 col = (dif + Fr * spec) * ndl * uSunCol * sh;
     // sky and bounce light
     float occ = 1.0;
     if (uLM > 0.5) {
@@ -203,6 +239,17 @@ void main() {
     }
     vec3 R = reflect(-V, n);
     vec3 env = mix(uGround, uSky * 1.6, R.y * 0.5 + 0.5);
+    if (fine && rough < 0.84 && uPrb.z > 0.0) {
+        // Sample the baked radiance in the reflected direction. This keeps polished
+        // metal and ice in the palette of their surroundings without a cube-map pass.
+        highp vec2 probeUV = (vec2(vPos.x, -vPos.y) - uPrb.xy) * uPrb.zw;
+        probeUV += vec2(R.x, -R.y) * uPrb.zw * (2.8 - 1.8 * rough);
+        vec3 local = textureLod(uProbe, probeUV, 0.0).rgb * 2.0;
+        env *= mix(vec3(1.0), local, (1.0 - rough) * 0.85);
+    }
+    // A broad sky reflection and a narrow horizon band give hard edges definition.
+    float band = max(0.0, 1.0 - abs(R.y - 0.22) * 3.2);
+    env += uSunCol * (band * band * (1.0 - rough) * (0.13 + metal * 0.4));
     col += Fr * env * ao * (1.0 - rough * 0.8);
     // point lights
     for (int i = 0; i < 8; i++) {
@@ -214,11 +261,21 @@ void main() {
         float f = 1.0 - d2 / (r * r);
         if (f <= 0.0) continue;
         f = f * f / (1.0 + d2 * 0.3);
-        vec3 l = vec3(d * inversesqrt(d2));
-        float nl = max(dot(n, l), 0.0);
-        float sp = pow(max(dot(n, normalize(l + V)), 0.0), shin) * sn;
+        vec3 l = vec3(d * inversesqrt(max(d2, 0.0001)));
+        float nl = dot(n, l);
+        if (nl <= 0.0) continue;
+        float sp = specular(n, V, l, nl, a2, kVis, viewVis);
         // (w = 0: a lamp already in the baked light, only its highlight is added)
         col += (dif * nl * uLCol[i].w + Fr * sp * nl) * uLCol[i].rgb * f;
+    }
+    if (fine && mode < 7.0 && mode != 3.0) {
+        // Deep crevices absorb more indirect light. Keep glowing surfaces legible.
+        col *= mix(1.0, sf.w * sf.w, min(0.34, detail * 0.32));
+        if (uFade.w < 0.0) {
+            // Soft wrap on character silhouettes. Preserve facial markings.
+            float wrap = max(0.0, 0.45 - dot(N, uSunDir));
+            col += base * (uSky + uGround) * (0.22 * wrap + 0.52 * rim * rim);
+        }
     }
     float em = vMat.b * 4.0;
     if (mode == 1.0) {
@@ -405,6 +462,7 @@ void main() {
     const val REPRO_FS = """#version 300 es
 precision mediump float;
 uniform highp sampler2D uStatic;
+uniform highp vec2 uExactOffset;
 uniform highp vec2 uSize;
 uniform highp vec3 uCam;
 uniform highp vec4 uFade;
@@ -438,7 +496,13 @@ void main() {
         float keep = 1.0 - smoothstep(uFar.x, uFar.y, length(vPos - uCam));
         if (keep < 1.0 && bayer(mod(floor(gl_FragCoord.xy), 4.0)) > keep) discard;
     }
-    // Catmull-Rom from five bilinear taps: exact on a texel centre (a real frame), sharp between
+    // A real frame already lines up with the cached centre, including the MSAA
+    // resolve. Preserve it exactly; only interpolated frames need reconstruction.
+    if (uExactOffset.x >= 0.0) {
+        o = texelFetch(uStatic, ivec2(gl_FragCoord.xy + uExactOffset), 0);
+        return;
+    }
+    // Catmull-Rom from five bilinear taps for the intermediate frame.
     highp vec2 sp = (vSrc.xy / vSrc.w * 0.5 + 0.5) * uSize;
     highp vec2 t1 = floor(sp - 0.5) + 0.5;
     highp vec2 f = sp - t1;
@@ -465,8 +529,10 @@ layout(location=2) in vec2 aUv;
 layout(location=3) in vec4 aCol;
 layout(location=4) in vec4 aMat;
 uniform mat4 uVP;
+uniform mat4 uShadowVP;
 uniform float uTime;
 out vec3 vPos;
+out vec3 vShadow;
 out mediump vec3 vNor;
 out mediump vec2 vUv;
 out mediump vec4 vCol;
@@ -483,6 +549,8 @@ void main() {
     // the surface (and the top edge of the front face) moves with the waves
     if (aNor.y > 0.5 || aUv.y < 0.001) p.y += wave(p.xz, t, amp);
     vPos = p; vNor = aNor; vUv = aUv; vCol = aCol; vMat = aMat;
+    // The light projection is orthographic. Keep the wave identical to REPRO_VS.
+    vShadow = (uShadowVP * vec4(p, 1.0)).xyz * 0.5 + 0.5;
     gl_Position = uVP * vec4(p, 1.0);
 }
 """
@@ -491,6 +559,13 @@ void main() {
 precision mediump float;
 uniform mediump sampler2DArray uAlb;
 uniform mediump sampler2DArray uSurf;
+uniform highp sampler2DShadow uShadow;
+uniform mediump sampler2D uProbe;
+uniform highp vec4 uPrb;
+uniform vec4 uCliff;
+uniform float uShadows;
+uniform float uDetail;
+in highp vec3 vShadow;
 uniform highp vec3 uCam;
 uniform highp float uTime;
 uniform vec3 uSunDir;
@@ -512,6 +587,31 @@ vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59
 highp float hsh(highp vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 const float WL = 14.0; // Lay.WAVES
 
+// One filtered shadow comparison, using the same light-space coordinates as the rock.
+float sunlight() {
+    if (uShadows < 0.5 || any(lessThanEqual(vShadow, vec3(0.001))) ||
+        any(greaterThanEqual(vShadow, vec3(0.999)))) return 1.0;
+    return texture(uShadow, vShadow - vec3(0.0, 0.0, 0.0016));
+}
+
+// The back wall spans the entire band. Intersect the reflected ray with its mean
+// plane and use backCell's material coordinates and the level's baked light grid.
+vec3 reflectedRoom(vec3 r, float gloss) {
+    vec3 env = mix(uGround * 0.7, uSky * 1.7, smoothstep(-0.15, 0.55, r.y));
+    if (uDetail < 0.5) return env;
+    float back = smoothstep(0.25, 0.65, -r.z) * smoothstep(-0.12, 0.1, r.y);
+    highp vec2 hit = vPos.xy + r.xy * (max(vPos.z + 4.1, 0.0) / max(-r.z, 0.25));
+    // A rough surface scatters the reflected texture over a wider patch.
+    vec3 albedo = textureLod(uAlb, vec3(hit * 0.3, uCliff.w), 4.5 - 2.5 * gloss).rgb;
+    vec3 light = uSky;
+    if (uPrb.z > 0.0) {
+        highp vec2 uv = (vec2(hit.x, -hit.y) - uPrb.xy) * uPrb.zw;
+        light *= texture(uProbe, uv).rgb * 2.0;
+    }
+    vec3 wall = uCliff.rgb * albedo * (light + 0.5 * uSunCol);
+    return mix(env, wall, back);
+}
+
 /** Stars seen [depth] under the surface (they shift with the view: the pool looks bottomless). */
 float stars(highp vec2 q, vec3 V, float depth, float dens, highp float t) {
     highp vec2 sp = (q + V.xz / max(V.y, 0.2) * depth) * dens;
@@ -519,7 +619,7 @@ float stars(highp vec2 q, vec3 V, float depth, float dens, highp float t) {
     float h = hsh(g);
     vec2 c = vec2(hsh(g + 7.13), hsh(g + 3.71)) * 0.6 + 0.2;
     float d = length(vec2(fract(sp)) - c);
-    return step(0.8, h) * smoothstep(0.09, 0.0, d) * (0.55 + 0.45 * sin(t * 3.0 + h * 60.0));
+    return step(0.8, h) * (1.0 - smoothstep(0.0, 0.09, d)) * (0.55 + 0.45 * sin(t * 3.0 + h * 60.0));
 }
 
 void main() {
@@ -535,9 +635,10 @@ void main() {
     vec3 deep = mid * 0.18;
     highp vec3 Vh = uCam - vPos;
     highp float dist = length(Vh);
-    vec3 V = vec3(Vh / dist);
+    vec3 V = vec3(Vh / max(dist, 0.001));
     vec3 col;
     float glow = vMat.b * 4.0;
+    vec3 sun = uSunCol * sunlight();
     if (vNor.y > 0.5) {
         highp vec2 q = vPos.xz;
         // the swell: the same travelling waves that lift the vertices
@@ -547,12 +648,17 @@ void main() {
         float gz = (0.0385 * c1 - 0.0575 * c2 + 0.0732 * c3) * amp;
         // ripples: two layers of the wave map drifting across each other at two scales and
         // angles (no tiling, no lattice), calmer far away so they never shimmer
-        float calm = 1.0 - smoothstep(12.0, 45.0, dist) * 0.75;
+        vec2 footprint = fwidth(q);
+        float resolved = 1.0 - smoothstep(0.035, 0.18, max(footprint.x, footprint.y));
+        float calm = (0.35 + resolved * 0.65) * (1.0 - smoothstep(12.0, 45.0, dist) * 0.75);
         highp vec2 u1 = q * 0.21 + fract(vec2(0.031, 0.017) * t);
-        highp vec2 u2 = mat2(0.8, 0.6, -0.6, 0.8) * q * 0.43 + fract(vec2(-0.022, 0.035) * t);
         vec4 s1 = texture(uSurf, vec3(u1, WL));
-        vec4 s2 = texture(uSurf, vec3(u2, WL));
-        vec2 rg = (s1.xy * 2.0 - 1.0) * 0.55 + (mat2(0.8, -0.6, 0.6, 0.8) * (s2.xy * 2.0 - 1.0)) * 0.45;
+        vec2 rg = (s1.xy * 2.0 - 1.0) * 0.65;
+        if (uDetail > 0.5) {
+            highp vec2 u2 = mat2(0.8, 0.6, -0.6, 0.8) * q * 0.43 + fract(vec2(-0.022, 0.035) * t);
+            vec2 fine = texture(uSurf, vec3(u2, WL)).xy * 2.0 - 1.0;
+            rg += (mat2(0.8, -0.6, 0.6, 0.8) * fine) * 0.42;
+        }
         rg *= (kind == 1.0 ? 0.2 : (kind == 2.0 ? 0.28 : 0.38)) * calm;
         vec3 n = normalize(vec3(-gx + rg.x, 1.0, -gz + rg.y));
         // goo: bubbles swell into glossy domes and pop into spreading rings
@@ -577,29 +683,35 @@ void main() {
                 }
             }
         }
-        float ndv = max(dot(n, V), 0.0);
-        float fres = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
+        // A viscous film broadens the highlights. Filter subpixel glints at grazing angles.
+        float gloss = (kind == 1.0 ? 0.48 : (kind == 2.0 ? 1.0 : 0.82)) * calm;
+        float ndv = clamp(dot(n, V), 0.0, 1.0);
+        float fres = 0.025 + 0.975 * pow(1.0 - ndv, 5.0);
         vec3 r = reflect(-V, n);
-        // what it mirrors: the open sky beyond, the dark of the rock and the cave above
-        vec3 env = mix(uGround * 0.7, uSky * 1.7, smoothstep(-0.15, 0.55, r.y));
-        // sun glints: a tight core where ripples face the sun (sparkles), a softer sheen round it
-        float sd = max(dot(r, uSunDir), 0.0);
-        vec3 spec = uSunCol * (pow(sd, 700.0) * 7.0 + pow(sd, 50.0) * 0.22);
+        vec3 env = reflectedRoom(r, gloss);
+        float sd = clamp(dot(r, uSunDir), 0.0, 1.0);
+        float glint = 1.0 / (1.0 + (1.0 - sd) * (24.0 + 240.0 * gloss));
+        vec3 spec = sun * glint * (0.32 + glint * (0.5 + 4.5 * gloss));
+        vec3 irradiance = sun * max(dot(n, uSunDir), 0.0);
         for (int i = 0; i < 8; i++) {
             if (i >= uLN) break;
             highp vec3 d = uLPos[i].xyz - vPos;
             float d2 = dot(d, d); float rr = uLPos[i].w;
             float f = 1.0 - d2 / (rr * rr);
             if (f <= 0.0) continue;
-            vec3 l = vec3(d * inversesqrt(d2));
-            float rl = max(dot(r, l), 0.0);
-            spec += uLCol[i].rgb * (pow(rl, 160.0) * 3.5 + pow(rl, 14.0) * 0.12) * f * f;
+            vec3 l = vec3(d * inversesqrt(max(d2, 0.0001)));
+            float nl = max(dot(n, l), 0.0);
+            vec3 incident = uLCol[i].rgb * (f * f * nl);
+            irradiance += incident / (1.0 + 0.3 * d2);
+            float rl = clamp(dot(r, l), 0.0, 1.0);
+            float spot = 1.0 / (1.0 + (1.0 - rl) * (14.0 + 88.0 * gloss));
+            spec += incident * spot * (0.4 + spot * (0.5 + 3.2 * gloss));
         }
         // the body: looking down you see into it, at a glance you see the mirror
         float far = clamp(-vPos.z * 0.12 + 0.5, 0.0, 1.0);
         vec3 body = mix(mid * 0.8, deep * 1.8, far * 0.6);
         // slow currents warped by the ripples: darker eddies, thin veins of the bright colour
-        highp vec2 wq = q * 0.16 + rg * 0.5 + fract(vec2(0.011, -0.019) * t);
+        highp vec2 wq = q * 0.16 + rg * 0.32 + (n.xz - V.xz) * 0.08 + fract(vec2(0.011, -0.019) * t);
         vec4 a1 = texture(uAlb, vec3(wq, WL));
         float vein = a1.r * a1.r;
         body = mix(body, deep * 1.2, smoothstep(0.35, 0.8, a1.a) * 0.5);
@@ -619,10 +731,13 @@ void main() {
             body += vec3(0.85, 0.72, 1.0) * st * 1.4;
             body += top * vein * 0.12;
         }
-        col = body * (1.0 - fres) + env * fres * 1.1 + spec * (0.6 + 0.4 * fres);
+        // Preserve the identifying colour even in shadow. Light gathers under the crests.
+        float crest = smoothstep(0.45, 0.78, a1.a);
+        body *= 0.80 + 0.18 * uSky + irradiance * (0.28 + 0.32 * crest);
+        col = mix(body, env, fres * 0.9) + spec * (0.6 + 0.4 * fres);
         col += top * glow * (0.25 + 0.2 * c1);
         // the bright line where the surface meets the glass front and the rock
-        col += top * (smoothstep(3.7, 3.97, vPos.z) * 0.55 + smoothstep(-3.7, -4.15, vPos.z) * 0.3);
+        col += top * (smoothstep(3.86, 3.99, vPos.z) * 0.55 + (1.0 - smoothstep(-4.15, -3.7, vPos.z)) * 0.3);
     } else {
         // the volume seen through its glassy front: absorbs light with depth
         float d = vUv.y;
@@ -630,10 +745,19 @@ void main() {
         col = mix(mid * 0.85, deep, k);
         col += top * exp(-d * 14.0) * 0.75;
         highp float x = vPos.x;
-        float ca1 = sin(x * 7.1 + t * 1.3 + 1.8 * sin(x * 2.9 - t * 0.9 + d * 4.0));
-        float ca2 = sin(x * 5.3 - t * 1.1 + d * 7.0 + 1.4 * sin(x * 3.7 + t * 0.7));
-        float caus = pow(ca1 * ca2, 4.0) * exp(-d * 3.0);
-        col += top * caus * 1.1;
+        // Continue the ripple across the lip and bend the caustics below it.
+        vec2 film = vec2(0.0);
+        if (uDetail > 0.5) {
+            highp vec2 uv = (vPos.xz + vec2(0.0, d * 0.65)) * 0.21 + fract(vec2(0.031, 0.017) * t);
+            film = (texture(uSurf, vec3(uv, WL)).xy * 2.0 - 1.0) * amp;
+            col += top * max(film.y, 0.0) * (1.0 - k) * (0.18 * uSky + 0.25 * sun);
+        }
+        float ca1 = sin(x * 7.1 + t * 1.3 + 1.8 * sin(x * 2.9 - t * 0.9 + d * 4.0) + film.x * 0.55);
+        float ca2 = sin(x * 5.3 - t * 1.1 + d * 7.0 + 1.4 * sin(x * 3.7 + t * 0.7) + film.y * 0.55);
+        float beam = ca1 * ca2;
+        beam *= beam;
+        float caus = beam * beam * exp(-d * 3.0);
+        col += top * caus * (0.44 + 0.85 * sun);
         float shaft = pow(0.5 + 0.5 * sin(x * 2.2 + d * 1.6 + t * 0.35), 3.0) * exp(-d * 1.8) * 0.2;
         col += top * shaft;
         if (kind == 0.0) {
@@ -863,11 +987,12 @@ void main() {
         c = clamp((c + (n + s + e + w) * wt) / (1.0 + 4.0 * wt), 0.0, 1.0);
     }
     vec3 b = texture(uBloom, vUv).rgb * 0.7 + texture(uBloom2, vUv).rgb * 0.8;
-    c += b * uBloomK;
+    // Roll bloom off bright materials instead of clipping the hue to white.
+    c += b * uBloomK * (1.0 - 0.54 * c);
     // grade: lift the shadows a little towards the world's tint, keep highlights clean
     float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
     c = mix(c, c * uGrade * 1.15, (1.0 - l) * 0.35);
-    c = mix(vec3(l), c, 1.12);
+    c = mix(vec3(l), c, 1.08);
     vec2 q = vUv - 0.5;
     c *= 1.0 - dot(q, q) * uVignette;
     c = mix(c, uFlash.rgb, uFlash.a);

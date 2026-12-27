@@ -556,7 +556,7 @@ class Cam3 {
     fun up(out: FloatArray) { out[0] = view[1]; out[1] = view[5]; out[2] = view[9] }
 
     private val frustum = Frustum3()
-    fun extractPlanes() = frustum.set(vp)
+    fun extractPlanes(matrix: FloatArray = vp) = frustum.set(matrix)
     fun visible(x0: Float, y0: Float, z0: Float, x1: Float, y1: Float, z1: Float) =
         frustum.visible(x0, y0, z0, x1, y1, z1)
 

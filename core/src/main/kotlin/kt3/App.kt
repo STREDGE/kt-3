@@ -1485,7 +1485,7 @@ class App(val platform: Platform) {
         if (can3d) {
             row("3D-графика", Quality3.NAMES[quality3d]) {
                 quality3d = (quality3d + 1) % 4; platform.prefPut("q3d", "$quality3d")
-                toastMsg(when (quality3d) { 0 -> "Авто: качество подстраивается под телефон"; 1 -> "Низкая: без теней от солнца — для слабых телефонов"; 2 -> "Средняя: тени и свечение"; else -> "Высокая: мягкие тени и полное разрешение" })
+                toastMsg(when (quality3d) { 0 -> "Авто: качество подстраивается под телефон"; 1 -> "Низкая: без теней от солнца — для слабых телефонов"; 2 -> "Средняя: тени и свечение"; else -> "Высокая — рельеф, отражения и мягкие тени" })
             }
             row("3D-камера", when (cam3dStyle) { Cam3.FREE -> "Свободная"; Cam3.SIDE -> "Сбоку"; else -> "Сама за спиной" }) {
                 cam3dStyle = when (cam3dStyle) { Cam3.FREE -> Cam3.BEHIND; Cam3.BEHIND -> Cam3.SIDE; else -> Cam3.FREE }; platform.prefPut("cam3d", "$cam3dStyle")
@@ -1503,7 +1503,7 @@ class App(val platform: Platform) {
             row("Генерация кадров", when (frameGen3d) { 1 -> "Вкл"; 2 -> "Выкл"; else -> "Авто" }) {
                 frameGen3d = (frameGen3d + 1) % 3; platform.prefPut("fg3d", "$frameGen3d")
                 toastMsg(when (frameGen3d) {
-                    1 -> "Всегда: мир рисуется через кадр, промежуточные кадры строятся по геометрии — 120 к/с даже на средних телефонах"
+                    1 -> "Промежуточные кадры по геометрии. При резком повороте рисуется полный кадр"
                     2 -> "Выкл: каждый кадр рисуется целиком"
                     else -> "Авто: включается сама, если телефон не держит частоту экрана в полном качестве"
                 })

@@ -488,6 +488,14 @@ object TileBaker {
         }
         val r = 0.24f
         val lightTop = Col.argb(255, 255, 250, 240)
+        // Pick the floor tint once for all pixels in the map.
+        val (floorTint, floorMix) = when (world) {
+            0 -> Col.rgb(0x2E5A48) to 0.45f
+            1 -> Col.rgb(0x3E3632) to 0.55f
+            3 -> Col.rgb(0x3E7034) to 0.75f
+            4 -> Col.rgb(0x3A2E52) to 0.4f
+            else -> Col.rgb(0x5A6E78) to 0.15f
+        }
         // rows of tiles are independent: bake them on all cores
         java.util.stream.IntStream.range(0, level.rows).parallel().forEach { cy -> for (cx in 0 until level.cols) {
             val isSolid = solid(cx, cy)
@@ -564,8 +572,7 @@ object TileBaker {
                         c = if (big > 0.5f) Col.lighten(c, (big - 0.5f) * 0.25f) else Col.darken(c, (0.5f - big) * 0.35f)
                         // what lies on the floor: moss and damp in the caves, ash in the forge, grass in the garden…
                         val cov = Noise.value(wx * 3.1f, dep * 3f + cy * 7.3f, 4096, 507) * 0.6f + Noise.value(wx * 9f, dep * 7f + cy * 3.1f, 4096, 508) * 0.4f
-                        val (cc, ck) = when (world) { 0 -> Col.rgb(0x2E5A48) to 0.45f; 1 -> Col.rgb(0x3E3632) to 0.55f; 3 -> Col.rgb(0x3E7034) to 0.75f; 4 -> Col.rgb(0x3A2E52) to 0.4f; else -> Col.rgb(0x5A6E78) to 0.15f }
-                        c = Col.mix(c, cc, ss(0.35f, 0.75f, cov) * ck)
+                        c = Col.mix(c, floorTint, ss(0.35f, 0.75f, cov) * floorMix)
                         // grit and pebbles
                         val hsh = hash(gx / 2, gy / 2, 509)
                         if (hsh > 0.994f) c = Col.lighten(c, 0.35f) else if (hsh < 0.006f) c = Col.darken(c, 0.4f)
@@ -607,8 +614,96 @@ object TileBaker {
                 // behind a solid face the back wall is never seen; behind edges it is the wall's own colour
                 if (a >= 255) px[gy * W + gx] = if (back != 0) back else Col.withA(fog, 175)
             }
+            if (isSolid && up) {
+                val tile = level.tiles[cy * level.cols + cx]
+                if (tile == T.SOLID || tile == T.FAKE) dressLedge(rk, W, ppt, cx, cy, world)
+            }
         } }
         return arrayOf(px, rk)
+    }
+
+    /** Weathering below exposed lips. Only touch opaque pixels in this worker's own tile. */
+    internal fun dressLedge(rock: IntArray, stride: Int, ppt: Int, cx: Int, cy: Int, world: Int) {
+        val metal = world == 1 || world == 2
+        if (hash(cx, cy, 510) < (if (metal) 0.6f else 0.42f)) return
+        val seed = hash(cx, cy, 511)
+        val centre = if (world == 2) 0.5f else 0.36f + 0.28f * hash(cx, cy, 512)
+        val flip = if (seed < 0.5f) -1f else 1f
+        val left = ((centre - 0.34f) * ppt).toInt()
+        val right = ((centre + 0.34f) * ppt).toInt()
+        for (py in max(1, ppt / 16)..ppt / 2) {
+            val row = (cy * ppt + py) * stride + cx * ppt
+            val y = (py + 0.5f) / ppt
+            for (px in left..right) {
+                val c = rock[row + px]
+                if (Col.a(c) != 255) continue
+                val x = ((px + 0.5f) / ppt - centre) * flip
+                rock[row + px] = when (world) {
+                    1, 2 -> metalInset(c, x, y, world == 2, ppt)
+                    3 -> ivy(c, x, y, seed, ppt)
+                    else -> mineralSeam(c, x, y, seed, world == 4, ppt)
+                }
+            }
+        }
+    }
+
+    /** Positive distance inside a shape. Fade its boundary over one output pixel. */
+    private fun ink(c: Int, rgb: Int, d: Float, ppt: Int, opacity: Float): Int {
+        val coverage = d * ppt + 0.5f
+        return if (coverage <= 0f) c else Col.mix(c, Col.rgb(rgb), opacity * min(1f, coverage))
+    }
+
+    private fun mineralSeam(c: Int, x: Float, y: Float, seed: Float, dark: Boolean, ppt: Int): Int {
+        if (dark) {
+            // A fork in the volcanic glass, with an amethyst core.
+            val fork = 0.17f + 0.12f * seed
+            val u = x + (0.4f + 0.6f * seed) * abs(y - fork) - 0.06f
+            val branch = max(abs(u - 1.4f * (y - fork)), abs(y - fork - 0.06f) - 0.06f)
+            val d = min(abs(u), branch) + 0.12f * abs(y - 0.22f)
+            val edge = min(y - 0.06f, 0.45f - y)
+            val rim = ink(c, 0x693393, min(edge, 0.045f - d), ppt, 0.6f)
+            return ink(rim, 0xC799F9, min(edge, 0.024f - d), ppt, 0.7f)
+        }
+        // Two tapering quartz layers along a fault in the cave rock.
+        val v = y - 0.19f - seed * 0.1f + 0.18f * x - 0.42f * abs(x + 0.06f)
+        val thickness = 0.032f - abs(x) * 0.12f
+        val shade = ink(c, 0x172D47, min(0.29f - abs(x), thickness + 0.02f - abs(v - 0.025f)), ppt, 0.62f)
+        val vein = ink(shade, 0x88C4C8, min(0.27f - abs(x), thickness - abs(v)), ppt, 0.65f)
+        return ink(vein, 0xBCE7DF, min(0.17f - abs(x), thickness * 0.5f - abs(v + 0.055f)), ppt, 0.52f)
+    }
+
+    private fun metalInset(c: Int, x: Float, y: Float, lab: Boolean, ppt: Int): Int {
+        val v = y - 0.25f
+        val d = min(min(0.25f - abs(x), 0.12f - abs(v)), 0.31f - abs(x) - abs(v))
+        if (d < -0.012f - 0.5f / ppt) return c
+        val rim = ink(c, 0x12171C, d + 0.012f, ppt, 0.8f)
+        val edge = if (lab) 0x98B7BD else 0xCC945D
+        val plate = ink(rim, edge, min(d, -v), ppt, 0.72f)
+        val body = ink(plate, if (lab) 0x445C65 else 0x65402D, d - 0.024f, ppt, 0.95f)
+        if (lab) {
+            // Slanted louvres with light on the lower bevel.
+            val slot = abs(x + v * 0.35f) * 14f
+            val dist = min(0.065f - abs(v), (0.25f - abs(slot - kotlin.math.round(slot))) / 14f)
+            val bevel = ink(body, 0xABDFE3, min(d - 0.05f, dist + 0.014f), ppt, 0.5f)
+            return ink(bevel, 0x0B2229, min(d - 0.055f, dist), ppt, 0.95f)
+        }
+        // A forged tie with two domed copper rivets.
+        val u = abs(x) - 0.14f
+        val radius = sqrt(u * u + v * v)
+        val ring = ink(body, 0x251810, 0.067f - radius, ppt, 0.9f)
+        return ink(ring, if (v + u * 0.4f < 0f) 0xE7B97D else 0xA9693C, 0.046f - radius, ppt, 0.9f)
+    }
+
+    private fun ivy(c: Int, x: Float, y: Float, seed: Float, ppt: Int): Int {
+        val u = x + (0.25f + seed * 0.25f) * (abs(y - 0.24f) - 0.09f)
+        val stalk = ink(c, 0x365735, min(0.014f - abs(u), 0.43f - y), ppt, 0.95f)
+        val v = y - 0.45f * abs(u) - (if (u < 0f) 0.05f else 0f)
+        val lower = v > 0.225f
+        val midrib = v - (if (lower) 0.31f else 0.14f)
+        val along = abs(u) / (if (lower) 0.15f else 0.21f)
+        val blade = 0.21f * along * (1f - along) - abs(midrib)
+        val leaf = ink(stalk, if (midrib > 0f) 0x35623D else 0x6C9F49, blade, ppt, 0.92f)
+        return ink(leaf, 0xAFCD74, min(blade, 0.009f - abs(midrib)), ppt, 0.8f)
     }
 
     private fun fieldAt(f: IntArray, fx: Float, fy: Float, outside: Float, cols: Int, rows: Int): Float {

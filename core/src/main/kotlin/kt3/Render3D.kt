@@ -46,8 +46,8 @@ class Quality3(val maxScale: Float, val minScale: Float, val shadow: Int, val pc
     companion object {
         /** For weak phones: no shadow map (soft blob shadows instead), fewer lights, lighter anti-aliasing. */
         val LOW = Quality3(0.85f, 0.72f, 0, 1, 4, 0.8f, false, 2, 0f)
-        val MEDIUM = Quality3(1f, 0.8f, 1024, 1, 6, 1f, true, 4, 1f)
-        val HIGH = Quality3(1f, 0.9f, 2048, 4, 8, 1f, true, 4, 1f)
+        val MEDIUM = Quality3(1f, 0.8f, 1024, 1, 6, 1f, true, 4, 0.9f)
+        val HIGH = Quality3(1f, 0.9f, 2048, 4, 8, 1.05f, true, 4, 1.18f)
         /** Settings index: 0 auto, 1 low, 2 medium, 3 high. */
         val NAMES = arrayOf("Авто", "Низкая", "Средняя", "Высокая")
     }
@@ -55,7 +55,7 @@ class Quality3(val maxScale: Float, val minScale: Float, val shadow: Int, val pc
 
 /**
  * The 3D renderer: draws the same level, machines and heroes as the 2D renderer, in real 3D
- * behind the hero's shoulder. Forward lighting (sun + sky + up to 8 point lights), a shadow
+ * from an adjustable side view. Forward lighting (sun + sky + up to 8 point lights), a shadow
  * map, glows and particles, a quarter-resolution bloom and a final grade. Everything runs at
  * a dynamic resolution so weak phones keep their frame rate.
  */
@@ -123,7 +123,7 @@ class Render3D(private val gl: Gl) {
     /** Auto starts at the top and steps down only if the phone cannot keep up. */
     private var autoLevel = 3
     var scale = 1f
-    private var slowT = 0f; private var fastT = 0f
+    private val pacing = FramePacing3()
     /**
      * The phone cannot hold the screen's 120/144 Hz even at the sharpness floor: draw on every
      * other refresh instead (a steady 60/72) and keep the picture crisp. Kept for the session.
@@ -160,7 +160,7 @@ class Render3D(private val gl: Gl) {
         gl.texParameteri(GL.TEXTURE_2D_ARRAY, GL.TEXTURE_MAG_FILTER, GL.LINEAR)
         gl.texParameteri(GL.TEXTURE_2D_ARRAY, GL.TEXTURE_WRAP_S, GL.REPEAT)
         gl.texParameteri(GL.TEXTURE_2D_ARRAY, GL.TEXTURE_WRAP_T, GL.REPEAT)
-        // floors seen at a glance from behind the shoulder stay sharp instead of melting into mush
+        // Keep the floor sharp at shallow viewing angles.
         if (anisotropy > 1) { gl.texParameteri(GL.TEXTURE_2D_ARRAY, GL.TEXTURE_MAX_ANISOTROPY, anisotropy); while (gl.getError() != 0) { } }
         return t
     }
@@ -221,7 +221,8 @@ class Render3D(private val gl: Gl) {
         val lv = sim.level
         if (lv === level && sim.diff == levelDiff) return
         dropLevel()
-        warmT = 0f
+        pacing.reset()
+        frameSource.clear()
         val w = World3(lv, sim.diff)
         world = w
         chunks = Array(w.chunks.size) { i -> val b = w.chunks[i]; if (b.verts == 0) null else b.upload(gl) }
@@ -392,7 +393,7 @@ class Render3D(private val gl: Gl) {
             gl.framebufferTexture2D(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, bloomTex[i], 0)
         }
         gl.bindFramebuffer(GL.FRAMEBUFFER, 0)
-        fgValid = false
+        frameSource.clear()
     }
 
     private fun freeShadow() {
@@ -419,36 +420,22 @@ class Render3D(private val gl: Gl) {
 
     /** The frame rate to hold (the screen's refresh rate, or 60 when capped): the resolution follows it. */
     var targetHz = 60f
-
-    /**
-     * Keeps the frame rate without smearing the picture. When frames take too long: first a
-     * slightly lower render scale (never below the preset's floor), then (auto) high -> medium,
-     * then every other refresh on a 120/144 Hz screen, and only then (auto) the low preset.
-     * When there is room the scale climbs back.
-     */
-    /** Seconds since the level was built: its first frames (shaders, uploads) say nothing about the phone. */
-    private var warmT = 0f
+        set(value) {
+            if (abs(value - field) > 1f) { pacing.reset(); frameSource.clear() }
+            field = value
+        }
 
     private fun adapt(dt: Float, q: Quality3) {
-        if (dt <= 0f || dt > 0.25f) return
-        warmT += dt
-        if (warmT < 1.5f) { slowT = 0f; fastT = 0f; return }
-        val period = 1f / targetHz.coerceIn(30f, 165f)
-        if (dt > period * 1.4f) { slowT += dt; fastT = 0f } else if (dt < period * 1.06f) { fastT += dt; slowT = 0f } else { slowT = max(0f, slowT - dt); fastT = max(0f, fastT - dt) }
-        if (slowT > 0.6f) {
-            slowT = 0f; fastT = 0f
-            when {
-                // first frame generation: the screen keeps its full rate and the picture its sharpness
-                frameGen == 0 && !fgAuto && !halfRate && targetHz > 80f -> { fgAuto = true; scale = q.maxScale }
+        if (dt <= 0f) return
+        when (pacing.update(dt, targetHz, frameGen)) {
+            FramePacing3.Change.REDUCE -> when {
                 scale > q.minScale + 0.01f -> scale = max(q.minScale, scale - 0.05f)
                 quality == 0 && autoLevel > 2 -> { autoLevel--; scale = preset().maxScale }
                 frameGen == 2 && !halfRate && targetHz > 100f -> { halfRate = true; scale = q.maxScale }
                 quality == 0 && autoLevel > 1 -> { autoLevel--; scale = preset().maxScale }
             }
-        }
-        if (fastT > 2.5f) {
-            fastT = 0f
-            if (scale < q.maxScale - 0.01f) scale = min(q.maxScale, scale + 0.05f)
+            FramePacing3.Change.RESTORE -> if (scale < q.maxScale - 0.01f) scale = min(q.maxScale, scale + 0.05f)
+            FramePacing3.Change.HOLD -> Unit
         }
         val p = preset()
         scale = scale.coerceIn(p.minScale, p.maxScale)
@@ -457,6 +444,9 @@ class Render3D(private val gl: Gl) {
     // ================================================================ frame
     private val shadowVP = FloatArray(16)
     private val shadowFrustum = Frustum3()
+    private var shadowTexel = 0f
+    /** Tests can render the same scene with all moving casters as a reference. */
+    internal var cullDynamicShadows = true
     private val lightView = FloatArray(16); private val lightProj = FloatArray(16)
     private val ident = M4.identity()
     private val mModel = FloatArray(16); private val mNorm = FloatArray(9)
@@ -477,24 +467,21 @@ class Render3D(private val gl: Gl) {
     // ---- frame generation
     /** Frame generation: 0 auto (once the phone cannot hold the screen's rate at full sharpness), 1 on, 2 off. */
     var frameGen = 0
-        set(v) { if (v != field && v != 2) halfRate = false; field = v }
-    private var fgAuto = false
+        set(v) {
+            if (v == field) return
+            pacing.reset()
+            frameSource.clear()
+            halfRate = false
+            field = v
+        }
     /** Frame generation runs: the static world is drawn on every other refresh and re-projected on the others. */
     var fgOn = false
         private set
     /** Frames generated so far (tests, overlay). */
     var generated = 0
         private set
-    private var fgValid = false
-    /** Frames generated since the last real one. */
-    private var fgSince = 0
-    private val wideVP = FloatArray(16)
-    /** The camera of the static frame: its view-projection (with the margin), eye and forward. */
-    private val fgVP = FloatArray(16)
-    private val fgE = FloatArray(6)
-    private var fgTime = 0f
-    private var fgLevel: Level? = null
-    private var fgDark = false
+    private val frameSource = FrameSource3()
+    private val wideVP = frameSource.vp
 
     /** How much close-up grit ([Lay.DETAIL]) each material takes, indexed by [Lay]: rough stone most, skin and glass hardly any. */
     private val DETAIL_K = floatArrayOf(1f, 0.9f, 0.3f, 0.55f, 0.2f, 0.15f, 0.5f, 0.9f, 1f, 0.1f, 0.3f, 0.8f, 1f, 0f, 0f, 0f)
@@ -526,7 +513,7 @@ class Render3D(private val gl: Gl) {
         // ---- frame generation: the static world is drawn on every other refresh only; the frames
         // between re-project it (by its geometry, so depth stays exact), heroes and machines are
         // drawn fresh every time
-        fgOn = (frameGen == 1 && targetHz >= 50f) || (frameGen == 0 && fgAuto && targetHz > 80f)
+        fgOn = pacing.enabled(frameGen, targetHz)
         val fg = fgOn
         val tw = max(16, (w * scale).toInt()); val th = max(16, (h * scale).toInt())
         ensureTargets(tw, th, q.msaa)
@@ -535,16 +522,10 @@ class Render3D(private val gl: Gl) {
         val mx = if (fg) (max(8, tw / 25) + 3) and 3.inv() else 0; val my = if (fg) (max(8, th / 25) + 3) and 3.inv() else 0
         var real = true
         if (fg) {
-            if (stat.ensure(tw + 2 * mx, th + 2 * my, q.msaa)) fgValid = false
-            val fX = -cam.view[2]; val fY = -cam.view[6]; val fZ = -cam.view[10]
-            // the turn the margin allows: the angle it adds at the edge of the view (the tighter axis)
-            val ty = kotlin.math.tan(Cam3.FOV / 2f); val tx = ty * cam.aspect
-            val room = min(kotlin.math.atan(tx * (tw + 2f * mx) / tw) - kotlin.math.atan(tx), kotlin.math.atan(ty * (th + 2f * my) / th) - kotlin.math.atan(ty))
-            val turn = kotlin.math.acos((fX * fgE[3] + fY * fgE[4] + fZ * fgE[5]).coerceIn(-1f, 1f))
-            val moved = abs(cam.ex - fgE[0]) + abs(cam.ey - fgE[1]) + abs(cam.ez - fgE[2])
-            real = !fgValid || fgSince >= 1 || turn > room * 0.75f || moved > 0.6f || fgLevel !== sim.level || fgDark != dark
-            if (real) fgSince = 0 else { fgSince++; generated++ }
-        } else if (stat.fbo != 0) { stat.free(); fgValid = false }
+            if (stat.ensure(tw + 2 * mx, th + 2 * my, q.msaa)) frameSource.clear()
+            real = !frameSource.take(sim, cam, q, local, dark, time, targetHz)
+            if (!real) generated++
+        } else if (stat.fbo != 0) { stat.free(); frameSource.clear() }
 
         // ---- shadow map (generated frames keep the last one)
         val shadowsOn = q.shadow > 0 && !dark
@@ -583,7 +564,7 @@ class Render3D(private val gl: Gl) {
         fadeX = fx; fadeY = fy; fadeZ = fz; fadeR = fr
         gl.uniform4f(lit.u("uFade"), fx, fy, fz, fr)
         gl.uniform4f(lit.u("uTint"), 1f, 1f, 1f, 0f)
-        shP[0] = if (shadowsOn) 1f else 0f; shP[1] = if (shadowSize > 0) 1f / shadowSize else 0f; shP[2] = 0.0009f; shP[3] = q.pcf.toFloat()
+        shP[0] = if (shadowsOn) 1f else 0f; shP[1] = if (shadowSize > 0) 1f / shadowSize else 0f; shP[2] = if (q.pcf > 1) 0.00043f else 0.0009f; shP[3] = q.pcf.toFloat()
         gl.uniform4f(lit.u("uShadowP"), shP[0], shP[1], shP[2], shP[3])
         gl.uniform1f(lit.u("uExposure"), if (dark) 1.25f else 1.05f)
         gl.uniform1f(lit.u("uBump"), q.bump)
@@ -598,23 +579,22 @@ class Render3D(private val gl: Gl) {
 
         if (fg && real) {
             // the static world into its own target, wider than the screen by the margin
-            val sx = tw / (tw + 2f * mx); val sy = th / (th + 2f * my)
-            cam.vp.copyInto(wideVP)
-            for (k in 0..3) { wideVP[k * 4] *= sx; wideVP[k * 4 + 1] *= sy }
+            frameSource.prepare(cam, tw, th, mx, my)
             gl.bindFramebuffer(GL.FRAMEBUFFER, stat.drawFbo)
             gl.viewport(0, 0, stat.w, stat.h)
             gl.clearColor(r(fogC), g(fogC), b(fogC), 0f)
             gl.clear(GL.COLOR_BUFFER_BIT or GL.DEPTH_BUFFER_BIT)
             gl.uniformMatrix4fv(lit.u("uVP"), wideVP)
-            drawStatic(cam, lmOn, 4f)
+            // Cull against the actual overscan instead of growing every box by four metres.
+            cam.extractPlanes(wideVP)
+            drawStatic(cam, lmOn, 0.1f)
             drawFar()
-            drawLiquids(wideVP, cam, time, st, sunK, amb, fogC, fogD, dark, 4f)
+            drawLiquids(wideVP, cam, time, st, sunK, amb, fogC, fogD, dark, 0f)
+            cam.extractPlanes()
             gl.useProgram(lit.id)
             gl.invalidateFramebuffer(GL.FRAMEBUFFER, GL.DEPTH_ATTACHMENT)
             stat.resolve()
-            wideVP.copyInto(fgVP); fgTime = time % 1000f
-            fgE[0] = cam.ex; fgE[1] = cam.ey; fgE[2] = cam.ez; fgE[3] = -cam.view[2]; fgE[4] = -cam.view[6]; fgE[5] = -cam.view[10]
-            fgValid = true; fgLevel = sim.level; fgDark = dark
+            frameSource.save(sim, cam, q, local, dark, time)
         }
 
         // ---- the scene
@@ -623,7 +603,7 @@ class Render3D(private val gl: Gl) {
         gl.clearColor(r(fogC), g(fogC), b(fogC), 0f)
         gl.clear(GL.COLOR_BUFFER_BIT or GL.DEPTH_BUFFER_BIT)
         if (fg) {
-            drawRepro(cam, time)
+            drawRepro(cam, time, if (real) mx else -1, my)
             gl.useProgram(lit.id)
         }
         gl.uniformMatrix4fv(lit.u("uVP"), cam.vp)
@@ -665,7 +645,7 @@ class Render3D(private val gl: Gl) {
 
         // glows, sparks, smoke
         glows.begin(cam)
-        if (q.shadow == 0 || dark) blobShadows(view, sim)
+        blobShadows(view, sim, shadowsOn)
         view.particles.emit(glows, false)
         val alphaEnd = glows.count
         addGlows(view, sim, time, t, q, dark, local)
@@ -787,6 +767,16 @@ class Render3D(private val gl: Gl) {
         if (!cam.visible(lq.minX - grow, lq.minY - 0.3f - grow, lq.minZ - grow, lq.maxX + grow, lq.maxY + 0.3f + grow, lq.maxZ + grow)) return
         gl.useProgram(liqP.id)
         gl.uniformMatrix4fv(liqP.u("uVP"), vp)
+        // The lit pass has already bound the shadow map and the level's probe grid.
+        gl.uniformMatrix4fv(liqP.u("uShadowVP"), if (shP[0] > 0f) shadowVP else ident)
+        gl.uniform1i(liqP.u("uShadow"), 2)
+        gl.uniform1f(liqP.u("uShadows"), shP[0])
+        gl.uniform1i(liqP.u("uProbe"), 4)
+        val lm = lmap
+        if (lm != null && !dark) gl.uniform4f(liqP.u("uPrb"), lm.px0, lm.py0, 1f / lm.pw, 1f / lm.ph)
+        else gl.uniform4f(liqP.u("uPrb"), 0f, 0f, -1f, 0f)
+        gl.uniform4f(liqP.u("uCliff"), r(st.backCol), g(st.backCol), b(st.backCol), st.backLayer.toFloat())
+        gl.uniform1f(liqP.u("uDetail"), preset().detail)
         gl.uniform1f(liqP.u("uTime"), time % 1000f)
         gl.uniform3f(liqP.u("uCam"), cam.ex, cam.ey, cam.ez)
         gl.uniform3f(liqP.u("uSunDir"), sun[0], sun[1], sun[2])
@@ -812,12 +802,13 @@ class Render3D(private val gl: Gl) {
      * each point's colour from where the point was on the last real frame. Depth is exact, so
      * heroes and machines drawn after it sit in the world as on a real frame.
      */
-    private fun drawRepro(cam: Cam3, time: Float) {
+    private fun drawRepro(cam: Cam3, time: Float, sourceX: Int, sourceY: Int) {
         gl.useProgram(reproP.id)
+        gl.uniform2f(reproP.u("uExactOffset"), sourceX.toFloat(), sourceY.toFloat())
         gl.uniformMatrix4fv(reproP.u("uVP"), cam.vp)
-        gl.uniformMatrix4fv(reproP.u("uVP0"), fgVP)
+        gl.uniformMatrix4fv(reproP.u("uVP0"), frameSource.vp)
         gl.uniform1f(reproP.u("uTime"), time % 1000f)
-        gl.uniform1f(reproP.u("uTime0"), fgTime)
+        gl.uniform1f(reproP.u("uTime0"), frameSource.shaderTime)
         gl.uniform3f(reproP.u("uCam"), cam.ex, cam.ey, cam.ez)
         gl.uniform4f(reproP.u("uFade"), fadeX, fadeY, fadeZ, fadeR)
         gl.uniform1f(reproP.u("uLiq"), 0f)
@@ -846,6 +837,7 @@ class Render3D(private val gl: Gl) {
             it.draw(gl); drawCalls++; triangles += it.count / 3
         }
         liquid?.let {
+            if (!cam.visible(it.minX, it.minY - 0.3f, it.minZ, it.maxX, it.maxY + 0.3f, it.maxZ)) return@let
             gl.uniform1f(reproP.u("uLiq"), 1f)
             gl.disable(GL.CULL_FACE)
             it.draw(gl); drawCalls++
@@ -881,6 +873,7 @@ class Render3D(private val gl: Gl) {
         // A caster outside the camera view can still shadow a visible surface.
         // Cull against the light instead, with a texel of padding for edge precision.
         shadowFrustum.set(shadowVP)
+        shadowTexel = texel
         fun drawCasters(meshes: Array<Mesh3?>, fine: Boolean) {
             for (m in meshes) {
                 if (m == null || (fine && !near(cam, m, FINE_NEAR))) continue
@@ -987,7 +980,7 @@ class Render3D(private val gl: Gl) {
     private fun litMode(baked: Boolean, probe: Boolean) {
         gl.uniform1f(lit.u("uLM"), if (baked) 1f else 0f)
         val lm = lmap
-        if (probe && lm != null) gl.uniform4f(lit.u("uPrb"), lm.px0, lm.py0, 1f / lm.pw, 1f / lm.ph)
+        if ((probe || baked) && lm != null) gl.uniform4f(lit.u("uPrb"), lm.px0, lm.py0, 1f / lm.pw, 1f / lm.ph)
         else gl.uniform4f(lit.u("uPrb"), 0f, 0f, -1f, 0f)
         for (i in 0 until lN) lCol[i * 4 + 3] = if (baked && lampSel[i]) 0f else 1f
         gl.uniform4fv(lit.u("uLCol"), 8, lCol)
@@ -1015,6 +1008,8 @@ class Render3D(private val gl: Gl) {
     private fun noTint() = tint(1f, 1f, 1f, 0f)
 
     private fun mesh(m: Mesh3, model: FloatArray) {
+        // DEPTH_VS uses only the final model matrix, with no vertex displacement.
+        if (depthPass && cullDynamicShadows && !shadowFrustum.visibleCaster(m, model, shadowTexel)) return
         setModel(model)
         m.draw(gl); drawCalls++; triangles += m.count / 3
     }
@@ -1362,7 +1357,7 @@ class Render3D(private val gl: Gl) {
     }
 
     // ================================================================ glows
-    private fun blobShadows(view: View3D, sim: Sim) {
+    private fun blobShadows(view: View3D, sim: Sim, contactOnly: Boolean) {
         val lv = sim.level
         for (p in 0..1) {
             val a = view.anim[p]
@@ -1370,10 +1365,14 @@ class Render3D(private val gl: Gl) {
             val x = a.rx + Phys.PW / 2; val feet = a.ry + Phys.PH
             val fy = floorBelow(lv, x, feet)
             val hgt = fy - feet
-            if (hgt > 5f) continue
-            val k = (1f - hgt / 5f)
-            glows.flat(x, -fy + 0.015f, a.rz, 0.42f * (1f + hgt * 0.1f), 0.36f * (1f + hgt * 0.1f), 0x000000, 0.55f * k, Gl3Fx.BLOB, 0f)
+            if (hgt < -0.02f || hgt > 5f) continue
+            // Soft contact under the feet is independent of the direction of the sun.
+            // It uses the existing translucent batch and fades during a jump.
+            val k = if (contactOnly) 0.34f * (1f - hgt / 1.6f) else 0.55f * (1f - hgt / 5f)
+            if (k <= 0f) continue
+            glows.flat(x, -fy + 0.015f, a.rz, 0.42f * (1f + hgt * 0.1f), 0.36f * (1f + hgt * 0.1f), 0x000000, k, Gl3Fx.BLOB, 0f)
         }
+        if (contactOnly) return
         lv.boxes.forEachIndexed { i, bx ->
             val x = sim.bx[i] + bx.w / 2; val y = sim.by[i] + bx.h
             val fy = floorBelow(lv, x, y)

@@ -18,9 +18,9 @@ PROFILES = {
     "netcode": "NetTest.hostAndClientStayInSync NetTest.secondPlayersShieldOverTheNetwork "
                "App3DTest.hostChoiceHoldsForTheSession LevelsTest.allLevelsParse",
     "connectivity": "NetTest.discoveryBeacon NetTest.hostAndClientStayInSync",
-    "render-2d": "RippleFieldTest UiShotsTest LevelsTest.screenshots LevelsTest.bigLevelShots LiquidShotTest LiquidLifeTest",
+    "render-2d": "LedgeDetailTest RippleFieldTest UiShotsTest LevelsTest.screenshots LevelsTest.bigLevelShots LiquidShotTest LiquidLifeTest",
     "camera": "Cam3OrbitTest Cam3AngleShotsTest Cam3ClearanceTest Cam3CliffTest Cam3Test App3DTest Frustum3Test",
-    "render-3d": "Frustum3Test Cam3ClearanceTest Cam3CliffTest Cam3Test VisualPhysicsTest App3DTest Shots3DTest FrameGenTest",
+    "render-3d": "Frustum3Test Cam3ClearanceTest Cam3CliffTest Cam3Test VisualPhysicsTest App3DTest Shots3DTest FrameGenTest FrameGeneration3Test GraphicsProfileTest ShadowCaster3Test",
     "assets": "SkinShotsTest CharPosesTest LightmapLoadTest WorldBudgetTest",
     "audio": "SoundTest",
     "performance": "RippleFieldTest BakeTimingTest HintsSpeedTest LiquidSpeedTest WorldBudgetTest",
