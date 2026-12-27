@@ -48,6 +48,12 @@ android {
             versionNameSuffix = "-recovery"
             signingConfig = signingConfigs.getByName("debug")
         }
+        // The Actions runner uses a fresh debug certificate. Keep installed recovery saves.
+        create("preview") {
+            initWith(getByName("recovery"))
+            applicationIdSuffix = ".preview"
+            versionNameSuffix = "-preview"
+        }
     }
 
     compileOptions {

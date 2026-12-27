@@ -1,4 +1,4 @@
-"""Verify the locally built game package, signing certificate and bundled resources."""
+"""Verify the game package, signing certificate and bundled resources."""
 import argparse
 import hashlib
 import os
@@ -34,7 +34,9 @@ def check_content(apk):
 def main():
     parser = argparse.ArgumentParser(description="Сверить APK с текущим проектом без установки.")
     parser.add_argument("apk", type=Path)
-    parser.add_argument("--recovery", action="store_true", help="Проверить сборку для параллельной установки")
+    variant = parser.add_mutually_exclusive_group()
+    variant.add_argument("--preview", action="store_true", help="Проверить отдельную сборку Preview")
+    variant.add_argument("--recovery", action="store_true", help="Проверить сборку для параллельной установки")
     sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
     parser.add_argument("--tools", type=Path, default=Path(sdk) / "build-tools/35.0.0" if sdk else None)
     args = parser.parse_args()
@@ -43,7 +45,8 @@ def main():
     apk = args.apk.resolve(strict=True)
     subprocess.run([args.tools / "apksigner", "verify", "--verbose", "--print-certs", apk], check=True)
     data = subprocess.check_output([args.tools / "aapt", "dump", "badging", apk], text=True)
-    package = "io.kt3.svyaz.recovery" if args.recovery else "io.kt3.svyaz"
+    suffix = ".preview" if args.preview else ".recovery" if args.recovery else ""
+    package = "io.kt3.svyaz" + suffix
     for prefix in (f"package: name='{package}' ", "launchable-activity: name='io.kt3.game.MainActivity'",
                    "sdkVersion:'24'", "targetSdkVersion:'35'"):
         line = next((s for s in data.splitlines() if s.startswith(prefix)), None)

@@ -45,21 +45,33 @@ jobs:
       - name: Assemble and verify the side-by-side APK
         if: contains(github.event.head_commit.message, '[apk]')
         run: |
-          bash gradlew --no-daemon --max-workers=2 :app:assembleRecovery
-          cp app/build/outputs/apk/recovery/app-recovery.apk Svyaz-1.0-recovery.apk
-          python3 tools/check_apk.py --recovery Svyaz-1.0-recovery.apk
-          sha256sum Svyaz-1.0-recovery.apk > SHA256SUMS.txt
+          bash gradlew --no-daemon --max-workers=2 :app:assemblePreview
+          cp app/build/outputs/apk/preview/app-preview.apk Svyaz-1.0-preview.apk
+          python3 tools/check_apk.py --preview Svyaz-1.0-preview.apk
+          sha256sum Svyaz-1.0-preview.apk > SHA256SUMS.txt
       - uses: actions/upload-artifact@v5
         if: contains(github.event.head_commit.message, '[apk]')
         with:
           name: ion-spore-apk
           path: |
-            Svyaz-1.0-recovery.apk
+            Svyaz-1.0-preview.apk
             SHA256SUMS.txt
           if-no-files-found: error
       - name: Run game tests
         if: contains(github.event.head_commit.message, '[apk]')
         run: bash gradlew --no-daemon --max-workers=2 :core:test
+      - name: Summarize the test run
+        if: always()
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree
+          suites = [ElementTree.parse(path).getroot() for path in Path('core/build/test-results/test').glob('TEST-*.xml')]
+          for attr in ('tests', 'failures', 'errors', 'skipped'):
+              print(f'{attr} = {sum(int(suite.get(attr, 0)) for suite in suites)}')
+          if not suites:
+              raise SystemExit("No Gradle test reports")
+          PY
       - uses: actions/upload-artifact@v5
         if: always()
         with:
@@ -83,7 +95,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum --check SHA256SUMS.txt
-          gh release create "svyaz-recovery-${GITHUB_SHA:0:8}" Svyaz-1.0-recovery.apk SHA256SUMS.txt \
+          gh release create "svyaz-preview-${GITHUB_SHA:0:8}" Svyaz-1.0-preview.apk SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-            --title "Связь: Ион и Спора — восстановленная сборка" \
-            --notes "Отдельная тестовая сборка для Android 7 и новее, ARM. Изменены прыжки, лифты, натяжение цепи, отклик кнопок, выбор цели напарником и 3D-камера. Устанавливается рядом с основной игрой, прогресс хранится раздельно. Не удаляйте прежнюю игру. Подписана отладочным сертификатом этой сборки."
+            --title "Связь: Ион и Спора — камера, физика и отрисовка воды" \
+            --notes "Версия 1.0-preview для Android 7 и новее, ARM. Камера скользит вдоль скал и учитывает тряску. Исправлены приземления и подъём напарника под потолком. Сокращены повторные вычисления при отрисовке волн. Устанавливается рядом с основной игрой и Recovery. Сохранения раздельные. Не удаляйте прежнюю игру. Подпись отладочная, только для этой сборки."
