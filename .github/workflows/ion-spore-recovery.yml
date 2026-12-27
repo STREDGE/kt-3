@@ -1,0 +1,65 @@
+name: Verify Ion and Spore recovery
+on:
+  push:
+    branches: [ccr-e6d44175-tcn6ih]
+    paths: [.github/workflows/ion-spore-recovery.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Prepare Android SDK and headless 3D rendering
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libegl1 libgles2 libgl1-mesa-dri
+      - name: Assemble and verify the side-by-side APK
+        run: |
+          ./gradlew --no-daemon --max-workers=2 :app:assembleRecovery
+          cp app/build/outputs/apk/recovery/app-recovery.apk Svyaz-1.0-recovery.apk
+          python3 tools/check_apk.py --recovery Svyaz-1.0-recovery.apk
+          sha256sum Svyaz-1.0-recovery.apk > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ion-spore-apk
+          path: |
+            Svyaz-1.0-recovery.apk
+            SHA256SUMS.txt
+          if-no-files-found: error
+      - name: Run game tests
+        run: ./gradlew --no-daemon --max-workers=2 :core:test
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: game-tests
+          path: core/build/reports/tests/test/
+  release:
+    needs: verify
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ion-spore-apk
+      - name: Publish the verified build for separate installation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --check SHA256SUMS.txt
+          gh release create "svyaz-recovery-${GITHUB_SHA:0:8}" Svyaz-1.0-recovery.apk SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "Связь: Ион и Спора — восстановленная сборка" \
+            --notes "Отдельная тестовая сборка для Android 7 и новее, ARM. Изменены прыжки, лифты, натяжение цепи, отклик кнопок, выбор цели напарником и 3D-камера. Устанавливается рядом с основной игрой, прогресс хранится раздельно. Не удаляйте прежнюю игру. Подписана отладочным сертификатом этой сборки."
