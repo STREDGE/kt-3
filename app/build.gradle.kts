@@ -51,8 +51,8 @@ android {
         // The Actions runner uses a fresh debug certificate. Keep installed Recovery and Preview saves.
         create("preview") {
             initWith(getByName("recovery"))
-            applicationIdSuffix = ".preview.camera"
-            versionNameSuffix = "-camera"
+            applicationIdSuffix = ".preview.graphics"
+            versionNameSuffix = "-graphics"
         }
     }
 

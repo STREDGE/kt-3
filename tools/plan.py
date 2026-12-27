@@ -20,10 +20,10 @@ PROFILES = {
     "connectivity": "NetTest.discoveryBeacon NetTest.hostAndClientStayInSync",
     "render-2d": "LedgeDetailTest RippleFieldTest UiShotsTest LevelsTest.screenshots LevelsTest.bigLevelShots LiquidShotTest LiquidLifeTest",
     "camera": "Cam3OrbitTest Cam3AngleShotsTest Cam3ClearanceTest Cam3CliffTest Cam3Test App3DTest Frustum3Test",
-    "render-3d": "Frustum3Test Cam3ClearanceTest Cam3CliffTest Cam3Test VisualPhysicsTest App3DTest Shots3DTest FrameGenTest FrameGeneration3Test GraphicsProfileTest ShadowCaster3Test",
+    "render-3d": "Frustum3Test Cam3ClearanceTest Cam3CliffTest Cam3Test VisualPhysicsTest App3DTest Shots3DTest FrameGenTest FrameGeneration3Test GraphicsProfileTest ShadowCaster3Test FarRanges3Test",
     "assets": "SkinShotsTest CharPosesTest LightmapLoadTest WorldBudgetTest",
     "audio": "SoundTest",
-    "performance": "FrameCadenceTest FrameGeneration3Test GraphicsProfileTest ShadowCaster3Test RippleFieldTest BakeTimingTest HintsSpeedTest LiquidSpeedTest WorldBudgetTest",
+    "performance": "FrameCadenceTest FrameGeneration3Test GraphicsProfileTest ShadowCaster3Test FarRanges3Test RippleFieldTest BakeTimingTest HintsSpeedTest LiquidSpeedTest WorldBudgetTest",
 }
 
 

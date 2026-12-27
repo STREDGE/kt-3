@@ -41,7 +41,7 @@ jobs:
             --tests 'kt3.WorldBudgetTest' --tests 'kt3.GraphicsProfileTest' --tests 'kt3.Cam3*' --tests 'kt3.Frustum3Test' --tests 'kt3.PhysicsTest' \
             --tests 'kt3.MovementPrecisionTest' --tests 'kt3.ReloadConsistencyTest' \
             --tests 'kt3.ContactPhysicsTest' --tests 'kt3.RippleFieldTest' \
-            --tests 'kt3.ResponsiveControlsTest' --tests 'kt3.ChainFeelTest' --tests 'kt3.FrameGen*' --tests 'kt3.FrameCadenceTest' --tests 'kt3.ShadowCaster3Test' --tests 'kt3.LedgeDetailTest' \
+            --tests 'kt3.ResponsiveControlsTest' --tests 'kt3.ChainFeelTest' --tests 'kt3.FrameGen*' --tests 'kt3.FrameCadenceTest' --tests 'kt3.FarRanges3Test' --tests 'kt3.ShadowCaster3Test' --tests 'kt3.LedgeDetailTest' \
             --tests 'kt3.App3DTest.freeCameraKeepsTheChosenViewWhileWalkingAndPinchingNeverPings'
       - name: Save side-view reference frames
         if: always()
@@ -65,20 +65,32 @@ jobs:
         if: contains(github.event.head_commit.message, '[apk]')
         run: |
           bash gradlew --no-daemon --max-workers=2 :app:assemblePreview
-          cp app/build/outputs/apk/preview/app-preview.apk Svyaz-1.0-camera.apk
-          python3 tools/check_apk.py --preview Svyaz-1.0-camera.apk
-          sha256sum Svyaz-1.0-camera.apk > SHA256SUMS.txt
+          cp app/build/outputs/apk/preview/app-preview.apk Svyaz-1.0-graphics.apk
+          python3 tools/check_apk.py --preview Svyaz-1.0-graphics.apk
+          sha256sum Svyaz-1.0-graphics.apk > SHA256SUMS.txt
       - uses: actions/upload-artifact@v5
         if: contains(github.event.head_commit.message, '[apk]')
         with:
           name: ion-spore-apk
           path: |
-            Svyaz-1.0-camera.apk
+            Svyaz-1.0-graphics.apk
             SHA256SUMS.txt
           if-no-files-found: error
       - name: Run game tests
         if: contains(github.event.head_commit.message, '[apk]')
         run: bash gradlew --no-daemon --max-workers=2 :core:test
+      - name: Save 2D gameplay in both chapters
+        if: contains(github.event.head_commit.message, '[apk]')
+        uses: actions/upload-artifact@v5
+        with:
+          name: gameplay-2d
+          path: |
+            build/shots/level_01.png
+            build/shots/level_12.png
+            build/shots/level_27.png
+            build/shots/big_45_cam.png
+            build/shots/big_51_cam.png
+            build/shots/biome_ledges.png
       - name: Summarize the test run
         if: always()
         run: |
@@ -114,7 +126,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum --check SHA256SUMS.txt
-          gh release create "svyaz-camera-${GITHUB_SHA:0:8}" Svyaz-1.0-camera.apk SHA256SUMS.txt \
+          gh release create "svyaz-graphics-${GITHUB_SHA:0:8}" Svyaz-1.0-graphics.apk SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-            --title "Связь: Ион и Спора — свободная камера сбоку" \
-            --notes "Версия 1.0-camera для Android 7 и новее, ARM. Свободная камера начинает сбоку в 10 м от героя с наклоном 18° вниз. Поверните камеру одним пальцем и измените дистанцию двумя. Ракурс сохраняется при движении. Устанавливается рядом с основной игрой, Recovery и Preview. Прогресс хранится отдельно. Не удаляйте прежнюю игру. Подпись отладочная."
+            --title "Ион и Спора · Графика пяти миров" \
+            --notes "Версия 1.0-graphics для Android 7 и новее, ARM. В обеих главах обновлены материалы, свет, тени, отражения скал в жидкостях и детали платформ. Свободная камера сохраняет боковой вид с наклоном 18° и дистанцией 10 м. Игра учитывает фактическую частоту дисплея и подстраивает генерацию кадров. Для максимальной детализации выберите высокое качество 3D. Устанавливается рядом с прежними версиями, включая «Камеру». Прогресс хранится отдельно. Не удаляйте прежнюю игру. Подпись отладочная."

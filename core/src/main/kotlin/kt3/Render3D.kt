@@ -92,6 +92,8 @@ class Render3D(private val gl: Gl) {
     private var fineOn = BooleanArray(0)
     private var liquid: Mesh3? = null
     private var farMesh: Mesh3? = null
+    private var farRanges: FarRanges3? = null
+    internal var cullFar = true
     private var extraMesh: Mesh3? = null
     private var lvModels: LevelModels3? = null
     /** The light baked in Blender for this level (null: lit live, as on levels without a bake). */
@@ -204,6 +206,7 @@ class Render3D(private val gl: Gl) {
         fines = emptyArray(); fineOn = BooleanArray(0)
         liquid?.free(gl); liquid = null
         farMesh?.free(gl); farMesh = null
+        farRanges = null
         extraMesh?.free(gl); extraMesh = null
         lvModels?.free(gl); lvModels = null
         for (b in lmVbo) gl.deleteBuffer(b)
@@ -232,6 +235,7 @@ class Render3D(private val gl: Gl) {
         val lb = w.liquids()
         liquid = if (lb.verts > 0) lb.upload(gl) else null
         farMesh = if (w.far.verts > 0) w.far.upload(gl) else null
+        farRanges = if (farMesh != null) FarRanges3(w.far) else null
         extraMesh = if (w.extra.verts > 0) w.extra.upload(gl) else null
         Lightmap.load(w)?.let { lm ->
             // the atlas coordinates ride in a buffer of their own, attribute 5 of each chunk
@@ -518,7 +522,7 @@ class Render3D(private val gl: Gl) {
         val dark = sim.dark && !noDark
         val t = view.t(sim)
 
-        gatherLights(view, sim, time, q.lights, dark, local)
+        gatherLights(view, sim, time, q.lights, dark, local, skins)
 
         // ---- frame generation: the static world is drawn on every other refresh only; the frames
         // between re-project it (by its geometry, so depth stays exact), heroes and machines are
@@ -608,7 +612,7 @@ class Render3D(private val gl: Gl) {
             // Cull against the actual overscan instead of growing every box by four metres.
             cam.extractPlanes(wideVP)
             drawStatic(cam, lmOn, 0.1f)
-            drawFar()
+            drawFar(cam, wideVP)
             drawLiquids(wideVP, cam, time, st, sunK, amb, fogC, fogD, dark, 0f)
             cam.extractPlanes()
             gl.useProgram(lit.id)
@@ -636,7 +640,7 @@ class Render3D(private val gl: Gl) {
         gl.uniform4f(lit.u("uFade"), fx, fy, fz, fr)
         if (!fg) {
             // the view: valley, ridge, mountains — far away, lit by the sun and the sky only
-            drawFar()
+            drawFar(cam)
             drawLiquids(cam.vp, cam, time, st, sunK, amb, fogC, fogD, dark, 0f)
         }
 
@@ -768,14 +772,24 @@ class Render3D(private val gl: Gl) {
     }
 
     /** Valley, ridge, mountains: far away, lit by the sun and the sky only. */
-    private fun drawFar() {
-        val it = farMesh ?: return
-        litMode(false, false)
-        gl.uniform1i(lit.u("uLN"), 0)
-        gl.uniform4f(lit.u("uShadowP"), 0f, 0f, 0.0009f, 1f)
-        gl.uniform4f(lit.u("uFade"), 0f, 0f, 0f, 0f)
-        setModel(ident); noTint()
-        it.draw(gl); drawCalls++; triangles += it.count / 3
+    private fun drawFar(cam: Cam3, vp: FloatArray = cam.vp, reproject: Boolean = false) {
+        val mesh = farMesh ?: return
+        val ranges = if (cullFar) farRanges else null
+        val count = if (ranges != null) ranges.select(cam, vp) else mesh.count
+        if (count == 0) return
+        if (!reproject) {
+            litMode(false, false)
+            gl.uniform1i(lit.u("uLN"), 0)
+            gl.uniform4f(lit.u("uShadowP"), 0f, 0f, 0.0009f, 1f)
+            gl.uniform4f(lit.u("uFade"), 0f, 0f, 0f, 0f)
+            setModel(ident); noTint()
+        }
+        if (ranges == null) mesh.draw(gl) else {
+            gl.bindVertexArray(mesh.vao)
+            gl.drawElements(GL.TRIANGLES, count, GL.UNSIGNED_INT, ranges.offsetBytes)
+        }
+        drawCalls++; triangles += count / 3
+        if (reproject) return
         gl.uniform1i(lit.u("uLN"), lN)
         gl.uniform4f(lit.u("uShadowP"), shP[0], shP[1], shP[2], shP[3])
         gl.uniform4f(lit.u("uFade"), fadeX, fadeY, fadeZ, fadeR)
@@ -852,10 +866,8 @@ class Render3D(private val gl: Gl) {
             m.draw(gl); drawCalls++; triangles += m.count / 3
         }
         gl.uniform2f(reproP.u("uFar"), 0f, 0f)
-        farMesh?.let {
-            gl.uniform4f(reproP.u("uFade"), 0f, 0f, 0f, 0f)
-            it.draw(gl); drawCalls++; triangles += it.count / 3
-        }
+        gl.uniform4f(reproP.u("uFade"), 0f, 0f, 0f, 0f)
+        drawFar(cam, reproject = true)
         liquid?.let {
             if (!cam.visible(it.minX, it.minY - 0.3f, it.minZ, it.maxX, it.maxY + 0.3f, it.maxZ)) return@let
             gl.uniform1f(reproP.u("uLiq"), 1f)
@@ -934,7 +946,7 @@ class Render3D(private val gl: Gl) {
     /** Which candidate / which of this frame's lights is each hero's own glow (-1: none). */
     private val heroCand = IntArray(2); private val heroLight = intArrayOf(-1, -1)
 
-    private fun gatherLights(view: View3D, sim: Sim, time: Float, max: Int, dark: Boolean, local: Int) {
+    private fun gatherLights(view: View3D, sim: Sim, time: Float, max: Int, dark: Boolean, local: Int, skins: IntArray) {
         candN = 0
         val cam = view.cam
         val wd = world!!
@@ -948,7 +960,7 @@ class Render3D(private val gl: Gl) {
             val a = view.anim[p]
             val x = (if (a.rx.isNaN()) sim.px[p] else a.rx) + Phys.PW / 2; val y = -((if (a.ry.isNaN()) sim.py[p] else a.ry) + Phys.PH * 0.55f)
             val z = if (a.rx.isNaN()) sim.pz[p] else a.rz
-            val ch = models.chars[p][0]
+            val ch = models.chars[p][skins[p].coerceIn(0, Skins.COUNT - 1)]
             val own = local < 0 || p == local
             val before = candN
             if (dark) cand(x, y + 0.4f, z + 0.3f, if (p == ION) 0xBFEFFF else 0xE8FFC0, if (own) 2.6f else 1.6f, if (own) 7f else 4.5f, 4f)

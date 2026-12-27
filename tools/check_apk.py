@@ -45,7 +45,7 @@ def main():
     apk = args.apk.resolve(strict=True)
     subprocess.run([args.tools / "apksigner", "verify", "--verbose", "--print-certs", apk], check=True)
     data = subprocess.check_output([args.tools / "aapt", "dump", "badging", apk], text=True)
-    suffix = ".preview.camera" if args.preview else ".recovery" if args.recovery else ""
+    suffix = ".preview.graphics" if args.preview else ".recovery" if args.recovery else ""
     package = "io.kt3.svyaz" + suffix
     for prefix in (f"package: name='{package}' ", "launchable-activity: name='io.kt3.game.MainActivity'",
                    "sdkVersion:'24'", "targetSdkVersion:'35'"):

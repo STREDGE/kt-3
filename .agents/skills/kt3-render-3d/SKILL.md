@@ -11,7 +11,7 @@ description: "Используй для исправлений и оптимиз
 
 ## Проверки
 
-Сборки и тесты запускай только в GitHub Actions. Профиль `render-3d` в `tools/plan.py` включает `Frustum3Test`, `Cam3CliffTest`, `Cam3Test`, `VisualPhysicsTest`, `App3DTest`, `Shots3DTest` и `FrameGenTest`.
+Сборки и тесты запускай только в GitHub Actions. Профиль `render-3d` в `tools/plan.py` включает `Frustum3Test`, `Cam3CliffTest`, `Cam3Test`, `VisualPhysicsTest`, `App3DTest`, `Shots3DTest` и `FrameGenTest`. Для проверки адаптации и качества запусти также `FrameGeneration3Test`, `GraphicsProfileTest`, `ShadowCaster3Test` и `FarRanges3Test`. Сверь артефакт `graphics` на пяти мирах под углом 18°.
 
 - Проверь журнал и результаты тестов на сообщения `skipped` при недоступном EGL. Считай проверку GL выполненной только при фактической отрисовке и `gl.getError() == 0`.
 - Для генерации кадров сохрани пороги `FrameGenTest`. У реального кадра средняя ошибка ниже 1,5 и доля плохих пикселей ниже 0,004. Для сгенерированного кадра эти показатели ниже 60 % и 50 % соответствующих ошибок повтора кадра.
