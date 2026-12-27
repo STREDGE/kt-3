@@ -38,6 +38,9 @@ class Cam3 {
         const val NEAR = 0.1f
         const val FAR = 420f
         private const val H = Band.HALF
+        // Enclose the near-plane corners as well as the lens, even on a wide phone.
+        private const val PAD = 0.18f
+        private const val FRONT = H + 2f + PAD
         private const val PI_F = Math.PI.toFloat()
         // Where the arm starts following the upper arc along the back cliff.
         private const val RISE = 0.4f
@@ -70,6 +73,10 @@ class Cam3 {
     private var drop = 0f; private var pull = 0f
     private var wantDrop = 0f; private var wantPull = 0f
 
+    // Last requested position, before the final contact constraint. ex/ey/ez hold the
+    // resolved position. Keeping them separate lets the eye slide and ease off a wall.
+    private var lastLevel: Level? = null
+    private var requestX = 0f; private var requestY = 0f; private var requestZ = 0f
     var ex = 0f; var ey = 0f; var ez = 0f
     /** Shake (world units), added to both the eye and the target. */
     var jx = 0f; var jy = 0f
@@ -91,7 +98,7 @@ class Cam3 {
     private var avoidK = 0
     private val avoidLen = FloatArray(5)
 
-    fun reset() { init = false; userYaw = 0f; userPitch = 0f; userHold = 0f; against = 0f; avoid = 0f; avoidK = 0; drop = 0f; pull = 0f; wantDrop = 0f; wantPull = 0f }
+    fun reset() { lastLevel = null; init = false; userYaw = 0f; userPitch = 0f; userHold = 0f; against = 0f; avoid = 0f; avoidK = 0; drop = 0f; pull = 0f; wantDrop = 0f; wantPull = 0f }
 
     /**
      * Follows the point ([fx], [fy], [fz]) in world space (on the hero's body). [vx] is the
@@ -165,7 +172,7 @@ class Cam3 {
         // (never faster than a calm swing: 1.5 radians, 6 metres a second)
         drop += ((wantDrop - drop) * (1f - exp(-d * (if (wantDrop > drop) give else 1.6f)))).coerceIn(-1.5f * d, 1.5f * d)
         pull += ((wantPull - pull) * (1f - exp(-d * (if (wantPull > pull) give else 1.6f)))).coerceIn(-6f * d, 6f * d)
-        compute()
+        compute(d)
     }
 
     /** The pitch you asked for (the drag, the style). */
@@ -198,7 +205,7 @@ class Cam3 {
         // closer, at your pitch
         val maxPull = (dist - 0.9f).coerceAtLeast(0f)
         var pl = 0.2f
-        while (pl <= maxPull + 1e-4f) { if (tryIt(0f, pl)) break; pl += 0.2f }
+        while (pl < bc && pl <= maxPull + 1e-4f) { if (tryIt(0f, pl)) break; pl += 0.2f }
         // both
         if (bd < 0f) {
             val dr2 = min(0.35f, (p0 + 0.12f).coerceAtLeast(0f))
@@ -273,8 +280,9 @@ class Cam3 {
     private fun ceilingOver(x: Float, y: Float): Float {
         level ?: return 1e9f
         var best = 1e9f
-        for (dx in floatArrayOf(-0.3f, 0.3f)) {
-            val cx = floor(x + dx).toInt()
+        val left = floor(x - 0.3f).toInt()
+        val right = floor(x + 0.3f).toInt()
+        for (cx in left..right) {
             // from about the hero's middle upwards
             var cy = floor(-(y - 0.75f)).toInt() - 1
             val top = floor(-(y + 0.6f)).toInt()
@@ -352,14 +360,77 @@ class Cam3 {
         return if (y0 < 0f) -a else a
     }
 
-    /** Builds the matrices from the current state. */
-    fun compute() {
+    /** Exact footprint, including a possible diagonal contact missed by the arm probes. */
+    private fun clearEye(x: Float, y: Float, z: Float): Boolean {
+        if (z < -H + PAD) return false
+        if (z >= FRONT) return true
+        for (cy in floor(-y - PAD).toInt()..floor(-y + PAD).toInt())
+            for (cx in floor(x - PAD).toInt()..floor(x + PAD).toInt())
+                if (rockCell(cx, cy)) return false
+        return true
+    }
+
+    /** Move along one axis from a clear point. A small step can reach at most one wall. */
+    private fun slide(x: Float, y: Float, z: Float, dx: Float, dy: Float): Float {
+        if (clearEye(x + dx, y + dy, z)) return 1f
+        var lo = 0f; var hi = 1f
+        repeat(9) {
+            val t = (lo + hi) * 0.5f
+            if (clearEye(x + dx * t, y + dy * t, z)) lo = t else hi = t
+        }
+        return lo
+    }
+
+    /** Resolve the actual lens after smoothing and shake. The shader may fade scenery
+     * between eye and target, but the lens itself always needs an air pocket. */
+    private fun placeEye(x: Float, y: Float, z: Float, dt: Float, len: Float) {
+        val dx = x - requestX; val dy = y - requestY; val dz = z - requestZ
+        val continuous = level != null && level === lastLevel && dx * dx + dy * dy + dz * dz < 0.64f
+        lastLevel = level
+        if (continuous && dt == 0f && dx == 0f && dy == 0f && dz == 0f) return
+        val ox = ex - requestX; val oy = ey - requestY; val oz = ez - requestZ
+        requestX = x; requestY = y; requestZ = z
+        if (level == null) { ex = x; ey = y; ez = z; return }
+        if (continuous) {
+            // Recover at most 2 m/s of accumulated displacement. Unobstructed motion
+            // and player input pass through immediately, without a second camera lag.
+            val remaining = sqrt(ox * ox + oy * oy + oz * oz)
+            val k = if (remaining > 2f * dt) 1f - 2f * dt / remaining else 0f
+            val nx = x + ox * k; val ny = y + oy * k; val nz = max(z + oz * k, -H + PAD)
+            if (clearEye(nx, ny, nz)) {
+                ex = nx; ey = ny; ez = nz
+            } else {
+                val plane = max(ez, nz)
+                ex += (nx - ex) * slide(ex, ey, plane, nx - ex, 0f)
+                ey += (ny - ey) * slide(ex, ey, plane, 0f, ny - ey)
+                ez = if (clearEye(ex, ey, nz)) nz else FRONT
+            }
+            val rx = ex - tx - jx; val rz = ez - tz
+            // A corner must not trap the camera as the hero moves past it.
+            if (rx * rx + rz * rz > 0.01f && distTo(tx + jx, ty + jy, tz) > 0.55f) return
+        }
+        // First frame, a large turn, or a discontinuity. Search back along the
+        // requested view ray. Never interpolate from a different level or spawn.
+        ex = x; ey = y; ez = max(z, -H + PAD)
+        if (clearEye(ex, ey, ez)) return
+        var r = len - 0.1f
+        while (r >= 0.6f) {
+            ex = tx + jx + dirT[0] * r; ey = ty + jy + dirT[1] * r; ez = tz + dirT[2] * r
+            if (clearEye(ex, ey, ez)) return
+            r -= 0.1f
+        }
+        // A shared target or a teleport can put the entire ray in solid cells.
+        ex = tx + jx; ey = ty + jy; ez = FRONT
+    }
+
+    /** A draw pass can change the aspect ratio but must not advance camera recovery. */
+    fun compute() = compute(0f)
+
+    private fun compute(dt: Float) {
         val p = armPitch()
         val len = if (init) armLen() else dist
         armDir(yaw + avoid + userYaw, p, len, dirT)
-        ex = tx + jx + len * dirT[0]
-        ey = ty + jy + len * dirT[1]
-        ez = tz + len * dirT[2]
+        placeEye(tx + jx + len * dirT[0], ty + jy + len * dirT[1], tz + len * dirT[2], dt, len)
         M4.lookAt(view, ex, ey, ez, tx + jx, ty + jy, tz, 0f, 1f, 0f)
         M4.perspective(proj, FOV, aspect, NEAR, FAR)
         M4.mul(vp, proj, view)

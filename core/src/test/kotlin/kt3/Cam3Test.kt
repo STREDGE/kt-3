@@ -70,11 +70,8 @@ class Cam3Test {
         }
         println("camera: $frames frames, eye in rock $eyeIn, look-at in rock $lookIn (low spots $lowSpots, there $lowLookIn), jumps $jumps, pumps $pumps")
         if (worst.isNotEmpty()) println("camera: eye in rock most on " + worst.entries.sortedByDescending { it.value }.take(6).joinToString { "L%02d %d".format(it.key, it.value) })
-        // (the old camera: eye in rock 4.7% of the frames, looked into rock 1680 times, jumped 1664
-        // times and pumped 8861 times; the eye still slips into rock for a moment in tight spots,
-        // where the rock round it is not drawn and the hero stays in sight)
         assertTrue(lookIn == 0, "the camera looked at a point inside rock $lookIn times")
-        assertTrue(eyeIn < frames / 30, "the camera's eye was in rock in $eyeIn of $frames frames")
+        assertTrue(eyeIn == 0, "the camera's eye was in rock in $eyeIn of $frames frames")
         assertTrue(jumps < frames / 2000, "the camera jumped $jumps times in $frames frames")
         assertTrue(pumps < frames / 1000, "the camera pumped in and out $pumps times in $frames frames")
     }
