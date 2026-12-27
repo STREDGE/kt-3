@@ -75,7 +75,14 @@ class FrameGenTest {
 
             r.frameGen = 1
             r.draw(view, sim, w, h, time, 0f, skins, 0) // the real frame again (the static target was rebuilt)
+            val cam = view.cam
+            val previous = cam.view.copyOf()
+            val x = cam.ex; val y = cam.ey; val z = cam.ez
             advance(1f)
+            val dot = previous[2] * cam.view[2] + previous[6] * cam.view[6] + previous[10] * cam.view[10]
+            val turn = kotlin.math.acos(dot.coerceIn(-1f, 1f))
+            val travel = abs(cam.ex - x) + abs(cam.ey - y) + abs(cam.ez - z)
+            println("FG camera L$lv: turn=$turn travel=$travel from=($x,$y,$z) to=(${cam.ex},${cam.ey},${cam.ez}) target=(${cam.tx},${cam.ty},${cam.tz})")
             val t0 = System.nanoTime()
             r.draw(view, sim, w, h, time, 0f, skins, 0)
             val genMs = (System.nanoTime() - t0) / 1e6
