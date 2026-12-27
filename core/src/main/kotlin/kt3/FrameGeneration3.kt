@@ -9,7 +9,12 @@ private fun maxSourceAge(hz: Float) = min(0.036f, 2.2f / hz)
 /** Vsync may alternate a late frame with an on-time one. Judge the pair together,
  * ignoring shader warm-up and limiting how much a single hitch can count. */
 internal class FramePacing3 {
-    enum class Change { HOLD, REDUCE, RESTORE }
+    enum class Change { HOLD, REDUCE, RESTORE, PROMOTE }
+
+    private companion object {
+        const val SCALE_WINDOWS = 8      // at least 2.8 s of stable pacing
+        const val PROFILE_WINDOWS = 16   // at least 5.6 s at this profile's full scale
+    }
 
     private var warm = 0f
     private var elapsed = 0f
@@ -17,15 +22,27 @@ internal class FramePacing3 {
     private var slow = 0
     private var fast = 0
     private var automatic = false
+    private var retryGeneration = 0
+    private var selection = 0
+    private var trial = 0
+    private var promoteAfter = PROFILE_WINDOWS
+
+    private fun resetWindows() {
+        elapsed = 0f; frames = 0; slow = 0; fast = 0
+        trial = 0; promoteAfter = PROFILE_WINDOWS
+    }
 
     fun reset() {
-        warm = 0f; elapsed = 0f; frames = 0; slow = 0; fast = 0; automatic = false
+        resetWindows()
+        warm = 0f; automatic = false; retryGeneration = 0
     }
 
     fun enabled(mode: Int, hz: Float) = hz >= 50f && (mode == 1 || mode == 0 && automatic)
 
-    fun update(dt: Float, hz: Float, mode: Int): Change {
+    fun update(dt: Float, hz: Float, mode: Int, quality: Int = 0,
+               preset: Quality3 = Quality3.HIGH, scale: Float = preset.maxScale): Change {
         if (dt <= 0f || dt > 0.25f || !dt.isFinite()) return Change.HOLD
+        if (selection != quality) { selection = quality; resetWindows() }
         if (warm < 1.5f) { warm += dt; return Change.HOLD }
         val rate = hz.coerceIn(30f, 165f)
         elapsed += min(dt, 3f / rate)
@@ -35,15 +52,37 @@ internal class FramePacing3 {
         elapsed = 0f; frames = 0
         slow = if (load > 1.18f) slow + 1 else 0
         fast = if (load < 1.06f) fast + 1 else 0
+        if (retryGeneration > 0) retryGeneration--
+        // A vsync-limited phone may look fast right up to a profile it cannot sustain.
+        // Back off after each failed promotion, up to 22.4 s before another attempt.
+        if (trial > 0) {
+            trial--
+            if (slow >= 2) {
+                trial = 0
+                promoteAfter = min(PROFILE_WINDOWS * 4, promoteAfter * 2)
+            } else if (trial == 0) promoteAfter = PROFILE_WINDOWS
+        }
         if (slow >= 2) {
             slow = 0
             // Avoid the extra target if even the next refresh will be too late to use it.
             if (mode == 0 && hz >= 50f && load <= rate * maxSourceAge(hz)) {
-                if (!automatic) { automatic = true; return Change.HOLD }
-            } else automatic = false
+                if (!automatic && retryGeneration == 0) { automatic = true; return Change.HOLD }
+            } else if (automatic) {
+                automatic = false
+                retryGeneration = PROFILE_WINDOWS
+            }
             return Change.REDUCE
         }
-        if (fast >= 8) { fast = 0; return Change.RESTORE }
+        if (fast >= SCALE_WINDOWS) {
+            if (quality == 0 && preset !== Quality3.HIGH && scale >= preset.maxScale - 0.01f) {
+                if (fast < promoteAfter) return Change.HOLD
+                fast = 0
+                trial = PROFILE_WINDOWS
+                return Change.PROMOTE
+            }
+            fast = 0
+            return Change.RESTORE
+        }
         return Change.HOLD
     }
 }

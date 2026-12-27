@@ -163,7 +163,7 @@ void main() {
     bool fine = uDetail > 1.0;
     float detail = uDetail * uDetK[int(lay)] * (1.0 - smoothstep(5.5, fine ? 20.0 : 14.0, dist));
     highp vec2 uv = vUv;
-    if (fine && detail > 0.02) {
+    if (fine && uDetK[int(lay)] > 0.0) {
         // Follow each triangle's UV axes, including mirrored sides, rotated machines
         // and curved stone. Flat-colour meshes may have a degenerate UV chart.
         highp vec3 a = cross(py, N), b = cross(N, px);
@@ -174,7 +174,7 @@ void main() {
             B = cross(N, T);
             if (dot(B, tv) < 0.0) B = -B;
             // One bounded height lookup, in texture units. The silhouette stays fixed.
-            if (lay != 5.0 && lay != 9.0 && mode != 2.0 && mode < 7.0) {
+            if (detail > 0.005 && lay != 5.0 && lay != 9.0 && mode != 2.0 && mode < 7.0) {
                 float height = textureGrad(uAlb, vec3(uv, lay), ux, uy).a - 0.5;
                 vec2 slope = vec2(dot(V, T), dot(V, B)) / max(dot(N, V), 0.4);
                 uv += slope * (height * 0.016 * detail);
@@ -190,8 +190,8 @@ void main() {
         highp vec3 dc = vec3(uv * 3.17 + vec2(0.37, 0.71), 13.0);
         vec4 ds = textureGrad(uSurf, dc, ux * 3.17, uy * 3.17);
         float grit = textureGrad(uAlb, dc, ux * 3.17, uy * 3.17).r * 2.0 - 1.0;
-        nxy += (ds.xy * 2.0 - 1.0) * detail * 0.76;
-        al.rgb *= 1.0 + grit * detail * 0.48;
+        nxy += (ds.xy * 2.0 - 1.0) * detail * 0.53;
+        al.rgb *= 1.0 + grit * detail * 0.33;
         sf.w *= 1.0 - (1.0 - ds.w) * detail * 0.55;
     }
     vec3 n = normalize(N + T * nxy.x + B * nxy.y);
@@ -387,14 +387,14 @@ void main() {
     vec2 p = vUv * 2.0 - 1.0;
     float a;
     if (shape < 0.5) { float d = dot(p, p); a = max(exp(-d * 4.0) - 0.018, 0.0); }
-    else if (shape < 1.5) { a = exp(-p.y * p.y * 7.0) * smoothstep(1.0, 0.75, abs(p.x)); }
+    else if (shape < 1.5) { a = exp(-p.y * p.y * 7.0) * (1.0 - smoothstep(0.75, 1.0, abs(p.x))); }
     else if (shape < 2.5) { float d = length(p); float q = (d - 0.72) * 7.0; a = exp(-q * q); }
     else if (shape < 3.5) { a = max(1.0 - dot(p, p), 0.0); a *= a; }
-    else if (shape < 4.5) { float y2 = p.y * p.y; a = (exp(-y2 * 60.0) * 1.6 + 0.4 * exp(-y2 * 5.0)) * smoothstep(1.0, 0.9, abs(p.x)); }
-    else if (shape < 5.5) { float d = dot(p, p); a = smoothstep(1.0, 0.1, d); a *= 0.75 + 0.25 * sin(p.x * 7.0 + p.y * 5.0 + vExt.b * 40.0); }
-    else if (shape < 6.5) { float d = length(p); a = smoothstep(1.0, 0.6, d) * (0.35 + 0.65 * smoothstep(0.45, 0.95, d)); }
+    else if (shape < 4.5) { float y2 = p.y * p.y; a = (exp(-y2 * 60.0) * 1.6 + 0.4 * exp(-y2 * 5.0)) * (1.0 - smoothstep(0.9, 1.0, abs(p.x))); }
+    else if (shape < 5.5) { float d = dot(p, p); a = (1.0 - smoothstep(0.1, 1.0, d)); a *= 0.75 + 0.25 * sin(p.x * 7.0 + p.y * 5.0 + vExt.b * 40.0); }
+    else if (shape < 6.5) { float d = length(p); a = (1.0 - smoothstep(0.6, 1.0, d)) * (0.35 + 0.65 * smoothstep(0.45, 0.95, d)); }
     else if (shape < 7.5) { float d = dot(p, p); a = max(1.0 - d, 0.0); a = a * a * a; }
-    else if (shape < 8.5) { a = smoothstep(1.0, 0.8, abs(p.x)) * smoothstep(1.0, 0.7, abs(p.y)); }
+    else if (shape < 8.5) { a = (1.0 - smoothstep(0.8, 1.0, abs(p.x))) * (1.0 - smoothstep(0.7, 1.0, abs(p.y))); }
     else {
         // laser wall: 18 beams across the band over an even glow, pulses running along them;
         // where the beams get finer than the pixels they blend into the glow instead of shimmering
@@ -403,7 +403,7 @@ void main() {
         float line = exp(-c * c * 70.0);
         line = mix(line, 0.3, smoothstep(0.3, 0.7, fwidth(q)));
         float run = 0.5 + 0.5 * sin(vUv.x * 14.0 - vExt.b * 6.2831853);
-        float edge = smoothstep(0.0, 0.025, vUv.y) * smoothstep(1.0, 0.975, vUv.y) * smoothstep(0.0, 0.02, vUv.x) * smoothstep(1.0, 0.98, vUv.x);
+        float edge = smoothstep(0.0, 0.025, vUv.y) * (1.0 - smoothstep(0.975, 1.0, vUv.y)) * smoothstep(0.0, 0.02, vUv.x) * (1.0 - smoothstep(0.98, 1.0, vUv.x));
         a = (0.3 + 0.75 * line + 0.25 * run * (0.4 + line)) * edge;
     }
     a *= vCol.a * vFog;
@@ -765,14 +765,14 @@ void main() {
             float fil = 0.0;
             for (int q = 0; q < 3; q++) {
                 float fq = float(q);
-                float ph = x * (7.0 + fq * 2.3) + sin(d * (11.0 + fq * 3.0) + t * (3.0 + fq)) * 1.8 + t * (2.0 + fq * 0.7) + fq * 2.1;
+                highp float ph = x * (7.0 + fq * 2.3) + sin(d * (11.0 + fq * 3.0) + t * (3.0 + fq)) * 1.8 + t * (2.0 + fq * 0.7) + fq * 2.1;
                 float v = abs(sin(ph));
                 fil += max(1.0 - v / 0.06, 0.0) * (0.5 + 0.5 * sin(t * 9.0 + fq * 4.0 + x * 3.0));
             }
             col += vec3(0.7, 0.85, 1.0) * fil * (1.0 - k * 0.6);
         } else if (kind == 2.0) {
             // stars turning in the dark
-            vec2 g = floor(vec2(x * 9.0 + sin(t * 0.3 + d * 2.0) * 0.6, d * 9.0 + t * 0.15));
+            highp vec2 g = floor(vec2(x * 9.0 + sin(t * 0.3 + d * 2.0) * 0.6, d * 9.0 + t * 0.15));
             float h = hsh(g);
             if (h > 0.93) col += vec3(0.8, 0.6, 1.0) * (0.5 + 0.5 * sin(t * 4.0 + h * 40.0));
         } else {
@@ -837,7 +837,7 @@ void main() {
     highp vec3 d = normalize(vDir);
     float y = d.y;
     highp float az = atan(d.x, d.z);
-    vec3 col = y > 0.0 ? mix(uHor, uTop, smoothstep(0.0, 0.62, y)) : mix(uHor, uLow, smoothstep(0.0, -0.5, y));
+    vec3 col = y > 0.0 ? mix(uHor, uTop, smoothstep(0.0, 0.62, y)) : mix(uHor, uLow, (1.0 - smoothstep(-0.5, 0.0, y)));
     float bloom = 0.0;
     float sd = max(dot(d, uSunDir), 0.0);
     // the sky brightens towards the sun
@@ -865,9 +865,9 @@ void main() {
         float disc = smoothstep(0.9975, 0.9988, sd);
         col += vec3(1.0, 0.45, 0.18) * disc * 1.6 * (1.0 - smoothstep(0.5, 0.9, sm) * 0.6); bloom += disc;
         col += vec3(1.0, 0.35, 0.1) * pow(sd, 18.0) * 0.4;
-        float e = specks(vec2(az * 30.0, y * 30.0 - uTime * 1.5), 0.04, 0.12, 9.0) * smoothstep(0.45, -0.2, y);
+        float e = specks(vec2(az * 30.0, y * 30.0 - uTime * 1.5), 0.04, 0.12, 9.0) * (1.0 - smoothstep(-0.2, 0.45, y));
         col += vec3(1.0, 0.55, 0.2) * e * 1.4; bloom += e;
-        col += uLow * smoothstep(0.02, -0.3, y) * 0.6; bloom += smoothstep(0.0, -0.4, y) * 0.3;
+        col += uLow * (1.0 - smoothstep(-0.3, 0.02, y)) * 0.6; bloom += (1.0 - smoothstep(-0.4, 0.0, y)) * 0.3;
     } else if (uKind < 2.5) {
         // lab: a clear night over the city — stars, a pale moon, a glow along the horizon
         float st = specks(vec2(az * 80.0, y * 80.0), 0.05, 0.12, 2.0) * smoothstep(0.03, 0.3, y);
@@ -886,7 +886,7 @@ void main() {
     } else if (uKind < 3.5) {
         // garden: sunset — a big warm sun, clouds lit from below, lanterns drifting high
         float cl = fbm(vec2(az * 3.0 + uTime * 0.006, y * 9.0));
-        float band = smoothstep(0.06, 0.18, y) * smoothstep(0.55, 0.25, y);
+        float band = smoothstep(0.06, 0.18, y) * (1.0 - smoothstep(0.25, 0.55, y));
         float cloud = smoothstep(0.5, 0.78, cl) * band;
         vec3 lit = mix(vec3(1.0, 0.62, 0.5), vec3(1.0, 0.85, 0.65), pow(sd, 4.0));
         col = mix(col, mix(uHor * 0.9, lit, 0.35 + 0.5 * pow(sd, 3.0)), cloud * 0.8);
@@ -901,7 +901,7 @@ void main() {
         col += vec3(0.8, 0.7, 1.0) * st; bloom += st;
         float neb = fbm(vec2(az * 2.5 + y * 2.0, y * 4.0 - az));
         col += uAcc * neb * neb * neb * 0.35;
-        float ring = smoothstep(0.9978, 0.9984, sd) * smoothstep(0.9992, 0.9986, sd);
+        float ring = smoothstep(0.9978, 0.9984, sd) * (1.0 - smoothstep(0.9986, 0.9992, sd));
         float core = smoothstep(0.9984, 0.9988, sd);
         col = mix(col, vec3(0.02, 0.0, 0.04), core);
         col += mix(uAcc, vec3(1.0), 0.5) * (ring * 2.0 + pow(sd, 200.0) * 0.5); bloom += ring;

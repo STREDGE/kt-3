@@ -360,7 +360,14 @@ class Render3D(private val gl: Gl) {
                     gl.framebufferRenderbuffer(GL.FRAMEBUFFER, GL.DEPTH_ATTACHMENT, GL.RENDERBUFFER, depth)
                 }
             }
-            check(gl.checkFramebufferStatus(GL.FRAMEBUFFER) == GL.FRAMEBUFFER_COMPLETE) { "3D: render target incomplete" }
+            if (gl.checkFramebufferStatus(GL.FRAMEBUFFER) != GL.FRAMEBUFFER_COMPLETE || gl.getError() != 0) {
+                gl.bindFramebuffer(GL.FRAMEBUFFER, 0)
+                free()
+                if (this !== stat) error("3D: render target incomplete")
+                // A failed overscan allocation must not disable the entire 3D renderer.
+                for (i in 0..7) if (gl.getError() == 0) break
+                return false
+            }
             gl.bindFramebuffer(GL.FRAMEBUFFER, 0)
             return true
         }
@@ -380,6 +387,7 @@ class Render3D(private val gl: Gl) {
     private val scene = Rt()
     /** Frame generation: the static world as drawn on the last real frame, with a margin around it. */
     private val stat = Rt()
+    private var failedStaticPixels = Int.MAX_VALUE
 
     private fun ensureTargets(w: Int, h: Int, want: Int) {
         if (!scene.ensure(w, h, want) && bloomFbo[0] != 0) return
@@ -427,14 +435,16 @@ class Render3D(private val gl: Gl) {
 
     private fun adapt(dt: Float, q: Quality3) {
         if (dt <= 0f) return
-        when (pacing.update(dt, targetHz, frameGen)) {
+        when (pacing.update(dt, targetHz, frameGen, quality, q, scale)) {
             FramePacing3.Change.REDUCE -> when {
                 scale > q.minScale + 0.01f -> scale = max(q.minScale, scale - 0.05f)
-                quality == 0 && autoLevel > 2 -> { autoLevel--; scale = preset().maxScale }
+                quality == 0 && autoLevel > 2 -> autoLevel--
                 frameGen == 2 && !halfRate && targetHz > 100f -> { halfRate = true; scale = q.maxScale }
-                quality == 0 && autoLevel > 1 -> { autoLevel--; scale = preset().maxScale }
+                quality == 0 && autoLevel > 1 -> autoLevel--
             }
             FramePacing3.Change.RESTORE -> if (scale < q.maxScale - 0.01f) scale = min(q.maxScale, scale + 0.05f)
+            // Keep the existing resolution across a preset change, then ramp up separately.
+            FramePacing3.Change.PROMOTE -> autoLevel++
             FramePacing3.Change.HOLD -> Unit
         }
         val p = preset()
@@ -513,9 +523,12 @@ class Render3D(private val gl: Gl) {
         // ---- frame generation: the static world is drawn on every other refresh only; the frames
         // between re-project it (by its geometry, so depth stays exact), heroes and machines are
         // drawn fresh every time
-        fgOn = pacing.enabled(frameGen, targetHz)
-        val fg = fgOn
         val tw = max(16, (w * scale).toInt()); val th = max(16, (h * scale).toInt())
+        var fg = pacing.enabled(frameGen, targetHz) && tw * th < failedStaticPixels
+        // Release obsolete buffers before allocating a larger scene, not after.
+        if (stat.fbo != 0 && (!fg || scene.w != tw || scene.h != th || scene.want != q.msaa)) {
+            stat.free(); frameSource.clear()
+        }
         ensureTargets(tw, th, q.msaa)
         // the static frame has a margin around the screen (a multiple of the 4-pixel dither cell),
         // so a turn of the camera between two real frames stays inside it
@@ -523,9 +536,16 @@ class Render3D(private val gl: Gl) {
         var real = true
         if (fg) {
             if (stat.ensure(tw + 2 * mx, th + 2 * my, q.msaa)) frameSource.clear()
-            real = !frameSource.take(sim, cam, q, local, dark, time, targetHz)
-            if (!real) generated++
-        } else if (stat.fbo != 0) { stat.free(); frameSource.clear() }
+            if (stat.fbo == 0) {
+                failedStaticPixels = tw * th
+                fg = false
+                frameSource.clear()
+            } else {
+                real = !frameSource.take(sim, cam, q, local, dark, time, targetHz)
+                if (!real) generated++
+            }
+        }
+        fgOn = fg
 
         // ---- shadow map (generated frames keep the last one)
         val shadowsOn = q.shadow > 0 && !dark
@@ -846,18 +866,26 @@ class Render3D(private val gl: Gl) {
     }
 
     // ================================================================ shadow map
+    internal companion object {
+        /** Snap the world origin in shadow-map pixels after applying each axis's own scale. */
+        fun shadowProjection(view: FloatArray, proj: FloatArray, vp: FloatArray, size: Int): Float {
+            val hx = 16f; val hy = 12f
+            M4.ortho(proj, -hx, hx, -hy, hy, 5f, 58f)
+            M4.mul(vp, proj, view)
+            val half = size * 0.5f
+            vp[12] = floor(vp[12] * half + 0.5f) / half
+            vp[13] = floor(vp[13] * half + 0.5f) / half
+            // Caster bounds need the larger world-space texel as padding on all axes.
+            return max(hx, hy) / half
+        }
+    }
+
     private fun shadowPass(view: View3D, sim: Sim, q: Quality3, time: Float, skins: IntArray) {
         ensureShadow(q.shadow)
         val cam = view.cam
-        // a box around what the camera looks at, snapped to shadow texels so edges do not crawl
-        val hx = 16f; val hy = 12f
         val cx = cam.tx + cam.fwdX * 6f; val cy = cam.ty + 1f; val cz = (cam.tz + cam.fwdZ * 6f).coerceIn(-Z3.H, Z3.H)
         M4.lookAt(lightView, cx + sun[0] * 30f, cy + sun[1] * 30f, cz + sun[2] * 30f, cx, cy, cz, 0f, 1f, 0f)
-        val texel = 2f * hx / q.shadow
-        M4.xform(lightView, 0f, 0f, 0f, tmp4)
-        val ox = tmp4[0] - floor(tmp4[0] / texel) * texel; val oy = tmp4[1] - floor(tmp4[1] / texel) * texel
-        M4.ortho(lightProj, -hx - ox, hx - ox, -hy - oy, hy - oy, 5f, 58f)
-        M4.mul(shadowVP, lightProj, lightView)
+        val texel = shadowProjection(lightView, lightProj, shadowVP, q.shadow)
         gl.bindFramebuffer(GL.FRAMEBUFFER, shadowFbo)
         gl.viewport(0, 0, q.shadow, q.shadow)
         gl.depthMask(true)
@@ -1368,7 +1396,7 @@ class Render3D(private val gl: Gl) {
             if (hgt < -0.02f || hgt > 5f) continue
             // Soft contact under the feet is independent of the direction of the sun.
             // It uses the existing translucent batch and fades during a jump.
-            val k = if (contactOnly) 0.34f * (1f - hgt / 1.6f) else 0.55f * (1f - hgt / 5f)
+            val k = if (contactOnly) 0.47f * (1f - hgt / 1.6f) else 0.55f * (1f - hgt / 5f)
             if (k <= 0f) continue
             glows.flat(x, -fy + 0.015f, a.rz, 0.42f * (1f + hgt * 0.1f), 0.36f * (1f + hgt * 0.1f), 0x000000, k, Gl3Fx.BLOB, 0f)
         }

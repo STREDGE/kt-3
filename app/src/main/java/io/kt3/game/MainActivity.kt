@@ -7,10 +7,12 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.PixelFormat
 import android.graphics.PorterDuff
+import android.hardware.display.DisplayManager
 import android.opengl.EGL14
 import android.opengl.GLES30
 import android.os.Build
 import android.os.Bundle
+import android.view.Display
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -22,10 +24,22 @@ import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.FrameLayout
 import kt3.App
+import kt3.FrameCadence
 import kt3.Key
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.locks.LockSupport
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
-class MainActivity : Activity() {
+private fun SurfaceView.requestSurfaceRate(hz: Float) {
+    if (Build.VERSION.SDK_INT < 30) return
+    try {
+        val s = holder.surface
+        if (s.isValid) s.setFrameRate(hz, android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+    } catch (_: Exception) {} // the surface may be between generations
+}
+
+class MainActivity : Activity(), DisplayManager.DisplayListener {
     private lateinit var view: GameView
     private var world: WorldView? = null
     private lateinit var platform: AndroidPlatform
@@ -42,7 +56,7 @@ class MainActivity : Activity() {
                 kt3.Images.Image(b.width, b.height, px).also { b.recycle() }
             }
         }
-        view = GameView(this)
+        view = GameView(this) { cap60 -> runOnUiThread { requestRefreshRate(cap60) } }
         platform = AndroidPlatform(this) { r -> view.post(r) }
         view.platform = platform
         view.app = App(platform)
@@ -59,7 +73,7 @@ class MainActivity : Activity() {
             })
         } else setContentView(view)
         immersive()
-        preferHighRefreshRate()
+        requestRefreshRate(view.app?.cap60 == true)
     }
 
     @Suppress("DEPRECATION")
@@ -77,18 +91,48 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Ask for the display's fastest mode (90/120/144 Hz) at the current resolution. */
+    private val displays by lazy { getSystemService(Context.DISPLAY_SERVICE) as DisplayManager }
+
     @Suppress("DEPRECATION")
-    private fun preferHighRefreshRate() {
+    private fun gameDisplay(): Display = (if (Build.VERSION.SDK_INT >= 30) display else null)
+        ?: windowManager.defaultDisplay
+
+    override fun onStart() {
+        super.onStart()
+        displays.registerDisplayListener(this, null)
+        view.refreshHz = gameDisplay().refreshRate
+    }
+
+    override fun onStop() {
+        displays.unregisterDisplayListener(this)
+        super.onStop()
+    }
+
+    override fun onDisplayAdded(displayId: Int) {}
+    override fun onDisplayRemoved(displayId: Int) {}
+    override fun onDisplayChanged(displayId: Int) {
+        // The system can override the requested mode, e.g. for battery or thermal limits.
+        val d = gameDisplay()
+        if (d.displayId == displayId) view.refreshHz = d.refreshRate
+    }
+
+    /** Prefer a clean 60 fps cadence when available. Surface votes are hints only. */
+    private fun requestRefreshRate(cap60: Boolean) {
         try {
-            val d = if (Build.VERSION.SDK_INT >= 30) display else windowManager.defaultDisplay
-            d ?: return
+            val d = gameDisplay()
             val cur = d.mode
-            val best = d.supportedModes.filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }
-                .maxByOrNull { it.refreshRate } ?: return
-            window.attributes = window.attributes.apply { preferredDisplayModeId = best.modeId }
-            view.refreshHz = best.refreshRate
-            world?.refreshHz = best.refreshRate
+            val modes = d.supportedModes.filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }
+            val fastest = modes.maxByOrNull { it.refreshRate } ?: return
+            val preferred = if (cap60) {
+                modes.firstOrNull { abs(it.refreshRate - 60f) < 0.5f }
+                    ?: modes.firstOrNull { abs(it.refreshRate - 120f) < 0.5f } ?: fastest
+            } else fastest
+            val vote = if (cap60) minOf(60f, preferred.refreshRate) else preferred.refreshRate
+            view.requestedHz = vote
+            world?.refreshHz = vote
+            view.requestSurfaceRate(vote)
+            world?.requestSurfaceRate(vote)
+            window.attributes = window.attributes.apply { preferredDisplayModeId = preferred.modeId }
         } catch (_: Exception) {}
     }
 
@@ -149,10 +193,12 @@ class MainActivity : Activity() {
 }
 
 /** Surface with its own render thread. All App calls happen on that thread. */
-class GameView(ctx: Context) : SurfaceView(ctx), SurfaceHolder.Callback {
+class GameView(ctx: Context, private val onLimitChange: (Boolean) -> Unit) : SurfaceView(ctx), SurfaceHolder.Callback {
     @Volatile var app: App? = null
     @Volatile var platform: AndroidPlatform? = null
     @Volatile var refreshHz = 60f
+        set(value) { if (value.isFinite() && value > 0f) field = value }
+    var requestedHz = 60f
     private var post: Any? = null
     private var uiGfx: CanvasGfx? = null
     private var postBroken = false
@@ -179,9 +225,7 @@ class GameView(ctx: Context) : SurfaceView(ctx), SurfaceHolder.Callback {
     fun post(r: () -> Unit) { queue.add(r) }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
-        if (Build.VERSION.SDK_INT >= 30) {
-            try { holder.surface.setFrameRate(refreshHz, android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT) } catch (_: Exception) {}
-        }
+        requestSurfaceRate(requestedHz)
         running = true
         world?.renderAlive = true
         thread = Thread({ try { loop() } finally { release3d() } }, "kt3-render").apply { start() }
@@ -227,8 +271,7 @@ class GameView(ctx: Context) : SurfaceView(ctx), SurfaceHolder.Callback {
         syncWorld(true)
         if (egl.failed) { a.fail3d("no EGL / OpenGL ES 3 context"); return }
         if (!egl.makeCurrent()) return
-        // full refresh rate (90/120/144 Hz) unless the player capped it at 60
-        egl.interval(if ((a.cap60 || a.halfRate3d) && refreshHz > 100f) 2 else 1)
+        // EGL stays at interval one. Both surfaces share the render-loop deadline.
         egl.size(size3)
         if (size3[0] <= 0 || size3[1] <= 0) return
         val gl = gl3 ?: AndroidGl().also {
@@ -258,9 +301,26 @@ class GameView(ctx: Context) : SurfaceView(ctx), SurfaceHolder.Callback {
     private fun loop() {
         resync = true
         worldShown = false
+        val cadence = FrameCadence()
+        var capped = app?.cap60 == true
         var last = System.nanoTime()
         while (running) {
-            val now = System.nanoTime()
+            val a = app
+            val hz = refreshHz
+            a?.displayHz = hz
+            val cap = a?.cap60 == true
+            if (cap != capped) { capped = cap; onLimitChange(cap) }
+            val target = a?.renderHz ?: hz
+            // Hardware Canvas and EGL normally pace themselves. The software Canvas
+            // also needs a deadline at full refresh. Never sleep while holding a surface.
+            val limit = if (cap || target < hz || Build.VERSION.SDK_INT < 26) target else 0f
+            var now = System.nanoTime()
+            val start = cadence.startNanos(now, limit)
+            while (running && start > now) {
+                LockSupport.parkNanos(start - now)
+                now = System.nanoTime()
+            }
+            if (!running) break
             val dt = (now - last) / 1e9f
             last = now
             while (true) { val r = queue.poll() ?: break; try { r() } catch (_: Exception) {} }
@@ -273,8 +333,6 @@ class GameView(ctx: Context) : SurfaceView(ctx), SurfaceHolder.Callback {
                 val g = gfx?.also { it.canvas = c; it.width = c.width.toFloat(); it.height = c.height.toFloat() }
                     ?: CanvasGfx(c, c.width.toFloat(), c.height.toFloat()).also { gfx = it }
                 clock += dt
-                val a = app
-                a?.displayHz = refreshHz
                 val pl = platform
                 // with a 3D surface below, this layer starts see-through every frame
                 if (world != null) c.drawColor(0, PorterDuff.Mode.CLEAR)
@@ -284,10 +342,10 @@ class GameView(ctx: Context) : SurfaceView(ctx), SurfaceHolder.Callback {
                     val ug = uiGfx ?: CanvasGfx(c, c.width.toFloat(), c.height.toFloat()).also { uiGfx = it }
                     ug.width = c.width.toFloat(); ug.height = c.height.toFloat()
                     try {
-                        fx.pace(dt * 1000f, refreshHz)
+                        fx.pace(dt * 1000f, target)
                         fx.glow = pl?.glowLevel ?: 2
                         fx.frame(c, c.width, c.height, clock, a.tint) { wc, uc -> g.canvas = wc; ug.canvas = uc; a.frame(g, dt, ug) }
-                        pl?.status = "${fx.shaderMode} · ${refreshHz.toInt()} Гц · рендер ${(fx.scale * 100).toInt()}%"
+                        pl?.status = "${fx.shaderMode} · ${hz.roundToInt()} Гц · рендер ${(fx.scale * 100).toInt()}%"
                     } catch (e: Throwable) {
                         android.util.Log.e("kt3", "post-processing disabled", e)
                         postBroken = true
@@ -296,7 +354,7 @@ class GameView(ctx: Context) : SurfaceView(ctx), SurfaceHolder.Callback {
                     }
                 } else {
                     a?.frame(g, dt)
-                    pl?.status = "${refreshHz.toInt()} Гц" + when { postBroken -> " · постобработка недоступна"; ultra -> " · меню без эффектов"; else -> "" }
+                    pl?.status = "${hz.roundToInt()} Гц" + when { postBroken -> " · постобработка недоступна"; ultra -> " · меню без эффектов"; else -> "" }
                 }
                 if (a != null && world != null) {
                     if (a.active3d) {
@@ -310,10 +368,6 @@ class GameView(ctx: Context) : SurfaceView(ctx), SurfaceHolder.Callback {
                 android.util.Log.e("kt3", "frame", e)
             } finally {
                 if (c != null) try { holder.unlockCanvasAndPost(c) } catch (_: Exception) {}
-            }
-            if (Build.VERSION.SDK_INT < 26) {
-                val spent = (System.nanoTime() - now) / 1_000_000
-                if (spent < 16) Thread.sleep(16 - spent)
             }
         }
     }

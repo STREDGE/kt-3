@@ -23,7 +23,7 @@ PROFILES = {
     "render-3d": "Frustum3Test Cam3ClearanceTest Cam3CliffTest Cam3Test VisualPhysicsTest App3DTest Shots3DTest FrameGenTest FrameGeneration3Test GraphicsProfileTest ShadowCaster3Test",
     "assets": "SkinShotsTest CharPosesTest LightmapLoadTest WorldBudgetTest",
     "audio": "SoundTest",
-    "performance": "RippleFieldTest BakeTimingTest HintsSpeedTest LiquidSpeedTest WorldBudgetTest",
+    "performance": "FrameCadenceTest FrameGeneration3Test GraphicsProfileTest ShadowCaster3Test RippleFieldTest BakeTimingTest HintsSpeedTest LiquidSpeedTest WorldBudgetTest",
 }
 
 

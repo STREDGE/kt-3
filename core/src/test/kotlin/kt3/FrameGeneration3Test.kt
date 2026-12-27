@@ -55,6 +55,104 @@ class FrameGeneration3Test {
         }
     }
 
+    @Test
+    fun sustainedRecoveryRestoresScaleThenOneProfileAtATime() {
+        for (rate in rates) {
+            val hz = rate.toFloat()
+            val pace = FramePacing3()
+            var profile = Quality3.LOW
+            var scale = profile.minScale
+            repeat(rate * 2) { pace.update(1.5f / hz, hz, 0, 0, profile, scale) }
+            assertTrue(pace.enabled(0, hz))
+            var fullSince = 0
+            repeat(rate * 36) { frame ->
+                when (pace.update(1f / hz, hz, 0, 0, profile, scale)) {
+                    FramePacing3.Change.RESTORE -> if (scale < profile.maxScale) {
+                        scale = minOf(profile.maxScale, scale + 0.05f)
+                        fullSince = frame
+                    }
+                    FramePacing3.Change.PROMOTE -> {
+                        assertTrue(scale >= profile.maxScale - 0.01f)
+                        assertTrue(frame - fullSince >= rate * 5, "promoted too soon at $rate Hz")
+                        assertTrue(profile !== Quality3.HIGH)
+                        profile = if (profile === Quality3.LOW) Quality3.MEDIUM else Quality3.HIGH
+                        fullSince = frame
+                    }
+                    else -> Unit
+                }
+                assertTrue(pace.enabled(0, hz), "quality recovery should keep frame generation")
+            }
+            assertTrue(profile === Quality3.HIGH && scale == profile.maxScale)
+        }
+    }
+
+    @Test
+    fun mixedLoadAndManualProfilesNeverTriggerPromotion() {
+        for (rate in rates) {
+            val hz = rate.toFloat()
+            val pace = FramePacing3()
+            repeat(rate * 24) { frame ->
+                val dt = if (frame / rate % 2 == 0) 1f / hz else 1.12f / hz
+                assertFalse(pace.update(dt, hz, 0, 0, Quality3.MEDIUM) == FramePacing3.Change.PROMOTE)
+            }
+            for ((i, profile) in arrayOf(Quality3.LOW, Quality3.MEDIUM, Quality3.HIGH).withIndex()) {
+                repeat(rate * 14) {
+                    assertFalse(pace.update(1f / hz, hz, 0, i + 1, profile) == FramePacing3.Change.PROMOTE)
+                }
+            }
+            // Samples collected in a manual preset cannot qualify auto immediately.
+            repeat(rate * 5) {
+                assertFalse(pace.update(1f / hz, hz, 0, 0, Quality3.MEDIUM) == FramePacing3.Change.PROMOTE)
+            }
+        }
+    }
+
+    @Test
+    fun repeatedOverloadDelaysButDoesNotPreventTheNextAttempt() {
+        for (rate in rates) {
+            val hz = rate.toFloat()
+            val pace = FramePacing3()
+            fun overload() {
+                var reduced = false
+                repeat(rate / 2) {
+                    if (pace.update(3f / hz, hz, 2, 0, Quality3.HIGH) == FramePacing3.Change.REDUCE) reduced = true
+                }
+                assertTrue(reduced)
+            }
+            fun secondsToPromotion(): Float {
+                repeat(rate * 26) { i ->
+                    if (pace.update(1f / hz, hz, 2, 0, Quality3.MEDIUM) == FramePacing3.Change.PROMOTE) return (i + 1) / hz
+                }
+                error("stuck below high at $rate Hz")
+            }
+            repeat(rate * 2) { pace.update(1f / hz, hz, 2) }
+            overload()
+            assertTrue(secondsToPromotion() in 5f..7f)
+            overload()
+            assertTrue(secondsToPromotion() in 10f..13f)
+            overload()
+            assertTrue(secondsToPromotion() in 21f..25f)
+        }
+    }
+
+    @Test
+    fun unusableGenerationDoesNotRestartOnTheNextSlowPair() {
+        for (rate in rates) {
+            val hz = rate.toFloat()
+            val pace = FramePacing3()
+            repeat(rate * 2) { pace.update(1.5f / hz, hz, 0) }
+            assertTrue(pace.enabled(0, hz))
+            repeat(rate / 2) { pace.update(3f / hz, hz, 0) }
+            assertFalse(pace.enabled(0, hz))
+            repeat(rate * 2) {
+                pace.update(1.5f / hz, hz, 0)
+                assertFalse(pace.enabled(0, hz))
+            }
+            repeat(rate * 3) { pace.update(1.5f / hz, hz, 0) }
+            assertTrue(pace.enabled(0, hz))
+        }
+    }
+
     private val sim = Sim(Levels.all.first()).apply { depth = true }
     private val source = FrameSource3()
     private fun camera() = Cam3().apply {

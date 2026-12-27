@@ -10,6 +10,28 @@ import kotlin.test.assertTrue
 
 class ShadowCaster3Test {
     @Test
+    fun shadowMapSnapsBothAxesToTheirOwnTexelGrid() {
+        val view = M4.identity()
+        val proj = FloatArray(16); val vp = FloatArray(16); val point = FloatArray(4)
+        for (size in intArrayOf(Quality3.MEDIUM.shadow, Quality3.HIGH.shadow)) {
+            val dx = 32f / size; val dy = 24f / size
+            fun check(x: Float, y: Float, expectedX: Float, expectedY: Float) {
+                view[12] = x * dx; view[13] = y * dy
+                val padding = Render3D.shadowProjection(view, proj, vp, size)
+                assertEquals(maxOf(dx, dy), padding)
+                M4.xform(vp, 0f, 0f, -10f, point)
+                assertEquals(expectedX, point[0] * size * 0.5f, 1e-5f)
+                assertEquals(expectedY, point[1] * size * 0.5f, 1e-5f)
+            }
+            // The same point stays fixed under subpixel motion, then steps one texel.
+            check(2.75f, -4.75f, 3f, -5f)
+            check(3.25f, -5.25f, 3f, -5f)
+            check(3.75f, -5.25f, 4f, -5f)
+            check(3.75f, -5.75f, 4f, -6f)
+        }
+    }
+
+    @Test
     fun movingCasterKeepsOneTexelAtTheEdge() {
         val light = Frustum3()
         light.set(M4.ortho(FloatArray(16), -16f, 16f, -12f, 12f, 5f, 58f))

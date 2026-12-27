@@ -985,6 +985,93 @@ class World3(val level: Level, val diff: Int) {
     }
 
     // ---------------------------------------------------------------- decoration and level lights
+    /**
+     * Low relief along the two edges of the walk. Keep the centre clear, use the
+     * existing near mesh and probe lighting, and leave the baked atlas untouched.
+     */
+    private fun trimWalk(mb: MeshBuilder, cx: Int, cy: Int, y: Float) {
+        val x = cx + 0.5f
+        val choice = h2(cx, cy, 421)
+        if (world == 1 || world == 2) {
+            // Runs of paired copper pipes or enamel cable trays against the wall.
+            // Terminate each run in a collar, including at a step or a pool.
+            val lab = world == 2
+            val z = -H + 0.105f
+            val base = y + if (lab) 0.48f else 0.36f
+            val metal = if (lab) 0x7EA4BA else 0xD48850
+            mb.color(metal).mat(Lay.METAL, 0.31f, 0f, 0.72f)
+            if (lab) {
+                mb.box(x - 0.5f, base - 0.09f, z - 0.09f, x + 0.5f, base + 0.09f, z)
+                mb.color(0x58CAE8).mat(Lay.SMOOTH, 0.33f, 0.09f, 0f, Mode.UNLIT)
+                mb.box(x - 0.5f, base - 0.016f, z, x + 0.5f, base + 0.016f, z + 0.008f)
+            } else {
+                for (i in 0..1) {
+                    val h = base + (i * 2 - 1) * 0.075f
+                    mb.tube(floatArrayOf(x - 0.5f, h, z, x + 0.5f, h, z), if (i == 0) 0.039f else 0.063f, 8)
+                }
+            }
+            mb.color(0x465059).mat(Lay.METAL, 0.47f, 0f, 0.54f)
+            for (s in -1..1 step 2) {
+                val n = cx + s
+                if (tileAt(n, cy) == T.EMPTY && tileAt(n, cy + 1) == T.SOLID) {
+                    if (s < 0 || cx % 2 == 0) continue
+                }
+                val xx = x + s * 0.472f
+                mb.box(xx - 0.04f, base - 0.18f, z - 0.16f, xx + 0.04f, base + 0.18f, z + 0.08f)
+            }
+            // Small inset ties on the front lip, well below a character's feet.
+            val p = Z3.H
+            mb.box(x - 0.08f, y + 0.025f, p - 0.315f, x + 0.08f, y + 0.23f, p + 0.012f)
+            mb.color(metal).mat(Lay.METAL, 0.3f, 0f, 0.62f)
+            mb.box(x - 0.037f, y + 0.085f, p + 0.01f, x + 0.037f, y + 0.157f, p + 0.033f)
+            return
+        }
+
+        for (edge in 0..1) {
+            val front = edge == 1
+            if (front && choice > (if (world == 3) 0.67f else 0.41f)) continue
+            if (!front && choice < 0.21f) continue
+            val px = x + (h2(cx, cy, 422 + edge) - 0.5f) * 0.46f
+            val z = if (front) H - 0.45f else -H + 0.18f
+            val size = (if (front) 0.29f else 0.61f) * (0.65f + 0.6f * h2(cx, cy, 424 + edge))
+            if (world == 3) {
+                // A rosette of bent, ridged leaves. Only the tips move in the wind.
+                mb.mat(Lay.SMOOTH, 0.56f, 0f, 0f, Mode.SWAY)
+                for (i in 0..7) {
+                    val a = i * 2.4f + choice * 5f
+                    val dx = cos(a); val dz = sin(a)
+                    val reach = size * (0.25f + 0.075f * i)
+                    val h = size * (1f - 0.075f * i)
+                    val w = size * 0.125f
+                    mb.color(0x1B593D)
+                    val b = mb.vert(px, y - 0.016f, z, dx, 0.4f, dz, 0.5f, 0f, 0.55f)
+                    mb.color(if (i % 2 == 0) 0x61B671 else 0x4A9680)
+                    val u = px + dx * reach * 0.48f; val v = z + dz * reach * 0.48f
+                    val l = mb.vert(u - dz * w, y + h * 0.72f, v + dx * w, -dz, 1f, dx, 0f, 0.47f)
+                    val r = mb.vert(u + dz * w, y + h * 0.72f, v - dx * w, dz, 1f, -dx, 1f, 0.47f)
+                    mb.color(if (i == 0) 0xF9B8C5 else 0xBADD79)
+                    val t = mb.vert(px + dx * reach, y + h, z + dz * reach, dx, 1f, dz, 0.5f, 1f)
+                    mb.tri(b, l, t); mb.tri(b, t, r)
+                    mb.tri(t, l, b); mb.tri(r, t, b)
+                }
+            } else {
+                // A fan of short, light-catching prisms distinct from collectible gems.
+                val night = world == 4
+                for (i in -1..1) {
+                    val h = size * (if (i == 0) 1f else 0.45f + 0.32f * h2(cx, cy, 427 + i))
+                    val r = size * (if (i == 0) 0.14f else 0.1f)
+                    val tint = if (night) 0x8870D0 else 0x4187B3
+                    mb.color(mixC(tint, style.accent, h2(cx, cy, 430 + i) * 0.63f))
+                    mb.mat(Lay.ICE, 0.27f, if (night) 0.06f else 0.025f, 0.11f, Mode.CORE)
+                    mb.push().translate(px + i * r, y - 0.025f, z).rotZ(-i * 0.62f + choice * 0.25f)
+                        .rotX(if (front) -0.32f else 0.23f)
+                    mb.lathe(floatArrayOf(r, 0f, r * 0.86f, h * 0.69f, 0f, h), 5, smooth = false)
+                    mb.pop()
+                }
+            }
+        }
+    }
+
     private fun decor() {
         val lastLight = HashMap<Int, Int>()
         for (cy in 0 until rows) for (cx in 0 until cols) {
@@ -998,6 +1085,7 @@ class World3(val level: Level, val diff: Int) {
             val mf = fineOf(cx, cy)
             val x = cx + 0.5f; val yT = -cy.toFloat(); val yB = yT - 1f
             if (floor) {
+                trimWalk(mf, cx, cy, yB)
                 if (h2(cx, cy, 101) < 0.5f) floorDecor(if (world == 0 || world == 4) mb else mf, cx, cy, x + (h2(cx, cy, 6) - 0.5f) * 0.6f, yB, -H + 0.3f + h2(cx, cy, 5) * 1.0f, 1f)
                 if (h2(cx, cy, 111) < 0.3f) pebbles(mf, cx, cy, yB)
             }

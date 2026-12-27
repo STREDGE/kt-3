@@ -5,6 +5,7 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 object Key {
@@ -62,7 +63,7 @@ class App(val platform: Platform) {
     var showFps = platform.prefGet("fps") == "1"
     /** Post-processing intensity: 0 = off, 1 = soft, 2 = normal. */
     var glowLevel = (platform.prefGet("glow") ?: "2").toIntOrNull()?.coerceIn(0, 2) ?: 2
-    private var fpsEma = 60f
+    private var frameSeconds = 1f / 60f
     /** Accent colour of the current world, used by the GPU colour grade. */
     var tint = Pal.THEMES[0].top
         private set
@@ -148,6 +149,8 @@ class App(val platform: Platform) {
     var cap60 = platform.prefGet("fps60") == "1"
     /** The screen's refresh rate (set by the platform); the 3D renderer paces its resolution to it. */
     @Volatile var displayHz = 60f
+    /** The same budget for the render loop, 2D effects and the 3D quality controller. */
+    val renderHz: Float get() = FrameCadence.targetHz(displayHz, cap60, active3d && halfRate3d)
     /** Camera, particles and animation of the 3D view (drawn by [frame3d]). */
     val view3 = View3D()
     private var r3: Render3D? = null
@@ -284,7 +287,8 @@ class App(val platform: Platform) {
     /** Draws one frame. The world goes to [g]; menus, HUD and text go to [ui] (crisp, unprocessed). */
     fun frame(g: Gfx, dt: Float, ui: Gfx = g) {
         val d = dt.coerceIn(0f, 0.1f)
-        if (dt > 0f) fpsEma = fpsEma * 0.95f + (1f / dt.coerceAtLeast(0.001f)) * 0.05f
+        // Frame durations average correctly when 60 fps spans alternating ticks on a 90 Hz display.
+        if (dt > 0f) frameSeconds += (dt.coerceAtLeast(0.001f) - frameSeconds) * 0.05f
         time += d
         acc += d
         var steps = 0
@@ -1389,7 +1393,7 @@ class App(val platform: Platform) {
         }
         if (showFps) {
             val st = if (active3d) status3d() else platform.graphicsStatus()
-            val txt = "FPS ${fpsEma.toInt()}" + if (st.isNotEmpty()) " · $st" else ""
+            val txt = "FPS ${(1f / frameSeconds).roundToInt()}" + if (st.isNotEmpty()) " · $st" else ""
             g.text(txt, g.width - 8f, g.height - 10f, g.height * 0.026f, Col.argb(220, 140, 255, 140), 2, true)
         }
         if (messageT > 0f) {
@@ -1510,7 +1514,7 @@ class App(val platform: Platform) {
             }
             row("Чувствительность камеры", when (camSens) { 0 -> "Низкая"; 2 -> "Высокая"; else -> "Средняя" }) { camSens = (camSens + 1) % 3; platform.prefPut("cam_sens", "$camSens") }
         }
-        row("Частота кадров", if (cap60) "60 к/с" else "Макс · ${displayHz.toInt()} Гц") {
+        row("Частота кадров", if (cap60) "До 60 к/с" else "Макс · ${displayHz.roundToInt()} Гц") {
             cap60 = !cap60; platform.prefPut("fps60", if (cap60) "1" else "0")
             toastMsg(if (cap60) "Не больше 60 кадров в секунду — телефон греется меньше" else "Столько кадров, сколько умеет экран: 90, 120 или 144 Гц")
         }
@@ -2256,7 +2260,7 @@ class App(val platform: Platform) {
             val r = r3 ?: Render3D(gl).also { r3 = it }
             r.quality = quality3d
             r.frameGen = frameGen3d
-            r.targetHz = if ((cap60 || r.halfRate) && displayHz > 100f) displayHz / 2f else displayHz
+            r.targetHz = renderHz
             r.ghostGems = renderer.ghostGems
             r.hintStrips = hintStrips
             r.draw(view3, sim, w, h, time, if (paused && s.mode == Session.LOCAL) 0f else dt, s.skins, s.localIdx)
