@@ -672,7 +672,7 @@ class Render3D(private val gl: Gl) {
         blobShadows(view, sim, shadowsOn)
         view.particles.emit(glows, false)
         val alphaEnd = glows.count
-        addGlows(view, sim, time, t, q, dark, local)
+        addGlows(view, sim, time, t, q, dark, local, view.particles.ambientTick(dt))
         view.particles.emit(glows, true)
         glows.upload()
         gl.useProgram(glowP.id)
@@ -1434,7 +1434,7 @@ class Render3D(private val gl: Gl) {
         return y + 99f
     }
 
-    private fun addGlows(view: View3D, sim: Sim, time: Float, t: Float, q: Quality3, dark: Boolean, local: Int) {
+    private fun addGlows(view: View3D, sim: Sim, time: Float, t: Float, q: Quality3, dark: Boolean, local: Int, emit: Boolean) {
         val lv = sim.level
         val gb = glows
         val cam = view.cam
@@ -1520,14 +1520,14 @@ class Render3D(private val gl: Gl) {
             val sx = o.x + 0.5f + ddx * 0.5f; val sy = o.y + 0.5f + ddy * 0.5f
             val ex = sx + ddx * len; val ey = sy + ddy * len
             if (!vis((sx + ex) / 2, -(sy + ey) / 2, len / 2 + 0.5f)) return@forEachIndexed
-            laserFence(view.particles, sx, sy, ex, ey, time, i)
+            laserFence(if (emit) view.particles else null, sx, sy, ex, ey, time, i)
         }
         lv.spinLasers.forEach { o ->
             val a0 = sim.spinAngle(o, t)
             for (bm in 0 until o.need) {
                 val a = a0 + bm * 6.2831855f / o.need; val ax = cos(a); val ay = sin(a)
                 val len = sim.beamLen(o, a)
-                laserFence(view.particles, o.x + ax * 0.46f, o.y + ay * 0.46f, o.x + ax * len, o.y + ay * len, time, bm)
+                laserFence(if (emit) view.particles else null, o.x + ax * 0.46f, o.y + ay * 0.46f, o.x + ax * len, o.y + ay * len, time, bm)
             }
         }
         // receivers that see their beam
@@ -1705,7 +1705,7 @@ class Render3D(private val gl: Gl) {
                         gb.blob(x, -y, z, 0.42f * fl, 0xFF781E, 0.55f, Gl3Fx.BLOB)
                         gb.blob(x, -y, z + 0.02f, 0.18f, 0xFFF4C8, 1f, Gl3Fx.SPARK)
                     }
-                    if (view.particles.rnd() < 0.08f) view.particles.add(x, y, (view.particles.rnd() * 2f - 1f) * (H - 0.4f), (view.particles.rnd() - 0.5f) * 0.8f, -0.8f - view.particles.rnd(), 0f, 0.6f, 0.035f, 0xFFB040, -0.5f)
+                    if (emit && view.particles.rnd() < 0.08f) view.particles.add(x, y, (view.particles.rnd() * 2f - 1f) * (H - 0.4f), (view.particles.rnd() - 0.5f) * 0.8f, -0.8f - view.particles.rnd(), 0f, 0.6f, 0.035f, 0xFFB040, -0.5f)
                     rr += 0.5f; qn++
                 }
             }
@@ -1783,7 +1783,7 @@ class Render3D(private val gl: Gl) {
             }
         }
         // dust in the air around the focus, catching the light
-        if (q.glowHalos && view.particles.rnd() < 0.35f) {
+        if (emit && q.glowHalos && view.particles.rnd() < 0.35f) {
             val pt = view.particles
             pt.add(cam.tx + cam.fwdX * 4f + (pt.rnd() - 0.5f) * 16f, -(cam.ty + (pt.rnd() - 0.5f) * 8f), (pt.rnd() * 2f - 1f) * H, (pt.rnd() - 0.5f) * 0.1f, -0.05f - pt.rnd() * 0.06f, (pt.rnd() - 0.5f) * 0.1f, 4f, 0.025f, world?.style?.accent ?: 0xFFFFFF, 0f, 0, 0.35f)
         }
@@ -1818,19 +1818,20 @@ class Render3D(private val gl: Gl) {
      * look that way): a dense curtain of beams, hot edges marking where the wall ends, a burning
      * line and sparks where it hits.
      */
-    private fun laserFence(pt: Particles3, sx: Float, sy: Float, ex: Float, ey: Float, time: Float, i: Int) {
+    private fun laserFence(pt: Particles3?, sx: Float, sy: Float, ex: Float, ey: Float, time: Float, i: Int) {
         val z0 = -Z3.ZW; val z1 = Z3.ZW
         val fl = 0.9f + 0.1f * sin(time * 30f + i)
         glows.sheet(sx, -sy, ex, -ey, z0, z1, 0xFF3B5C, 0.5f * fl, Gl3Fx.CURTAIN, 0.6f, (time * 0.9f + i * 0.37f) % 1f)
         glows.sheet(sx, -sy, ex, -ey, z0 - 0.15f, z1 + 0.15f, 0xFF3B5C, 0.12f, Gl3Fx.SHEET, 0.4f)
-        for (z in floatArrayOf(z0 + 0.04f, z1 - 0.04f)) {
+        for (side in 0..1) {
+            val z = if (side == 0) z0 + 0.04f else z1 - 0.04f
             glows.beam(sx, -sy, z, ex, -ey, z, 0.3f, 0xFF3B5C, 0.45f, Gl3Fx.BEAM)
             glows.beam(sx, -sy, z, ex, -ey, z, 0.09f, 0xFFB0C0, 1f, Gl3Fx.HARD_BEAM)
         }
         // where it hits: a burning seam across the band
         glows.beam(ex, -ey, z0, ex, -ey, z1, 0.22f * fl, 0xFFD0DA, 0.85f, Gl3Fx.HARD_BEAM)
         glows.beam(ex, -ey, z0, ex, -ey, z1, 0.6f, 0xFF3B5C, 0.35f, Gl3Fx.BEAM)
-        if (pt.rnd() < 0.6f) pt.add(ex, ey, (pt.rnd() * 2f - 1f) * (Z3.ZW - 0.2f), (pt.rnd() - 0.5f) * 3f, (pt.rnd() - 0.5f) * 3f, (pt.rnd() - 0.5f) * 2f, 0.3f, 0.05f, 0xFF3B5C)
+        if (pt != null && pt.rnd() < 0.6f) pt.add(ex, ey, (pt.rnd() * 2f - 1f) * (Z3.ZW - 0.2f), (pt.rnd() - 0.5f) * 3f, (pt.rnd() - 0.5f) * 3f, (pt.rnd() - 0.5f) * 2f, 0.3f, 0.05f, 0xFF3B5C)
     }
 
     // ================================================================ colour helpers

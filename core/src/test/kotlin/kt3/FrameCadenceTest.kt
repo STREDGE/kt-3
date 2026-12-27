@@ -6,6 +6,23 @@ import kotlin.test.assertTrue
 
 class FrameCadenceTest {
     @Test
+    fun ambientEffectsKeepTheSameRateOnFastScreensAndStopWhilePaused() {
+        for (rate in listOf(60, 90, 120, 144)) {
+            val p = Particles3()
+            var ticks = 0
+            repeat(rate * 10) {
+                if (p.ambientTick(1f / rate)) ticks++
+                assertTrue(!p.ambientTick(0f))
+            }
+            assertEquals(600, ticks, "$rate Hz")
+            assertTrue(p.ambientTick(0.5f))
+            assertTrue(!p.ambientTick(1f / 144f))
+            p.clear()
+            assertTrue(!p.ambientTick(1f / 90f))
+        }
+    }
+
+    @Test
     fun appDefaultsToMaxAndLoadsTheExistingCapPreference() {
         val app = App(FakePlatform())
         app.displayHz = 144f

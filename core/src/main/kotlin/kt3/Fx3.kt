@@ -177,6 +177,17 @@ class Particles3 {
     val alpha = FloatArray(n)
     private var next = 0
     private var seed = 4242
+    private var ambientPhase = 0.0
+
+    /** One chance to emit ambient particles per 60 Hz tick. Drop missed ticks
+     * after a stall. A paused or repeated draw never consumes random numbers. */
+    internal fun ambientTick(dt: Float): Boolean {
+        if (dt <= 0f || !dt.isFinite()) return false
+        ambientPhase += dt * 60.0
+        if (ambientPhase < 1.0) return false
+        ambientPhase %= 1.0
+        return true
+    }
 
     fun rnd(): Float { seed = seed * 1103515245 + 12345; return ((seed ushr 8) and 0xFFFF) / 65536f }
 
@@ -279,7 +290,7 @@ class Particles3 {
         return true
     }
 
-    fun clear() { life.fill(0f) }
+    fun clear() { life.fill(0f); ambientPhase = 0.0 }
 
     /** Adds the live particles of [which] kinds to a glow batch. */
     fun emit(b: GlowBatch, sparks: Boolean) {
