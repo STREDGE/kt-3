@@ -41,6 +41,16 @@ class Cam3ClearanceTest {
     }
 
     @Test
+    fun spawnByTheLeftWallKeepsTheHeroFacingForward() {
+        val sim = Sim(Levels.all.first()).apply { depth = true }
+        val view = View3D()
+        repeat(180) { k ->
+            frame(view, sim, ION, Phys.DT, k * Phys.DT)
+            assertTrue(view.cam.fwdX > 0.9f, "Left wall reversed the initial view at frame $k")
+        }
+    }
+
+    @Test
     fun stickFollowsTheVisibleDirectionWhenBackedAgainstAWall() {
         val cam = Cam3().apply { level = Levels.all.first() }
         repeat(180) { k ->

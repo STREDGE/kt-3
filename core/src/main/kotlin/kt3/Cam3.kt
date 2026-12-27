@@ -167,6 +167,9 @@ class Cam3 {
         // the eye gives way to rock only as much as it must: quickly while it is in the rock,
         // gently otherwise, and back to where you put it slowly
         solveEye()
+        // On spawn there is no previous shot to blend from. Start with the arm
+        // already adjusted so the lens does not retract twice and pass the hero.
+        if (level !== lastLevel) { drop = wantDrop; pull = wantPull }
         val inRock = !eyeAt(yaw + avoid + userYaw, armPitch(), armLen(), 0.05f)
         // Once inside, close the last gap in about 50 ms per time constant.
         val give = if (inRock) 20f else 5f
