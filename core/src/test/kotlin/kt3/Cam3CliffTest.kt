@@ -4,10 +4,16 @@ import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertTrue
 
+/** Replay the original six-metre, over-the-shoulder setup for the rock regressions. */
+internal fun Cam3.aimTowardCliff() {
+    zoom = 10f / 6f
+    drag((yaw + Math.PI.toFloat() / 2f + 0.32f) / 3.5f, (0.32f - pitch) / 2.2f)
+}
+
 class Cam3CliffTest {
     @Test
     fun crossingHorizontalPitchAtTheCliffKeepsTheEyeAboveTheHero() {
-        val cam = Cam3()
+        val cam = Cam3().apply { aimTowardCliff() }
         fun frame() = cam.update(Phys.DT, 12f, -10f, -2f, 0f, 1, 0f, false)
         frame()
         val forwardX = cam.fwdX
@@ -22,7 +28,7 @@ class Cam3CliffTest {
 
     @Test
     fun approachingTheCliffAtTheHorizonKeepsTheArmLengthWithoutASnap() {
-        val cam = Cam3()
+        val cam = Cam3().apply { aimTowardCliff() }
         fun frame(z: Float) = cam.update(Phys.DT, 12f, -10f, z, 0f, 1, 0f, false)
         frame(3.3f)
         cam.drag(0.36f, -cam.pitch / 2.2f)
@@ -38,7 +44,7 @@ class Cam3CliffTest {
 
     @Test
     fun approachingTheRightWallAtRunningSpeedKeepsTheEyeOutside() {
-        val cam = Cam3()
+        val cam = Cam3().apply { aimTowardCliff() }
         val level = Levels.all[3]
         cam.level = level
         val y = -17f + Phys.PH / 2 + 0.75f

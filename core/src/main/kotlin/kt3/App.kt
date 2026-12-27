@@ -22,6 +22,7 @@ object Key {
 
 private class Pointer(var x: Float, var y: Float, val sx: Float, val sy: Float, val t: Long) {
     var moved = false
+    var pinched = false
     var pendingButton = 0
 }
 
@@ -212,6 +213,8 @@ class App(val platform: Platform) {
         if (active3d && !paused && y > lastH * 0.09f && stickOrigin[id] == null && btn == null) {
             lookers[id] = floatArrayOf(x, y)
             if (lookers.size == 2) pinchD = lookerDist()
+            // A stationary finger anchors the pinch and must not send a command on release.
+            if (lookers.size >= 2) for (finger in lookers.keys) pointers[finger]?.pinched = true
         }
     }
     private fun lookerDist(): Float {
@@ -256,7 +259,7 @@ class App(val platform: Platform) {
         val p = pointers.remove(id) ?: return
         // Only a release before the first sample creates a pulse. A cancel never does.
         if (held != null || !p.moved) queuedTouchBits = queuedTouchBits or p.pendingButton
-        if (!p.moved && System.currentTimeMillis() - p.t < 600) taps.add(floatArrayOf(p.sx, p.sy))
+        if (!p.moved && !p.pinched && System.currentTimeMillis() - p.t < 600) taps.add(floatArrayOf(p.sx, p.sy))
     }
     fun touchCancel(id: Int) { pointers.remove(id); stickOrigin.remove(id)?.let { latch[it[2].toInt()][4] = 0f }; lookers.remove(id); holders.remove(id); if (id == dragId) { dragId = -1; dragKey = null } }
     fun keyDown(k: Int) {
@@ -1253,7 +1256,7 @@ class App(val platform: Platform) {
         } else if (draw3d && platform.prefGet("hint3dF") != "1") {
             platform.prefPut("hint3dF", "1")
             toastMsg(if (ctl3d == 1) "3D: стрелки в углу — идти, палец по экрану — вращать камеру, щипок — приблизить"
-            else if (cam3dStyle == Cam3.FREE) "3D: левый палец — идти, правый — вращать камеру, щипок — приблизить"
+            else if (cam3dStyle == Cam3.FREE) "Вид сбоку. Джойстиком идите, пальцем поверните камеру, щипком меняйте масштаб"
             else "3D: джойстик — идти куда смотрит камера; проведите по свободной части экрана — осмотреться")
         } else if (draw3d && platform.prefGet("hint3dTraps") != "1" && Levels.all[idx].let { l ->
                 l.mines.isNotEmpty() || l.sentries.isNotEmpty() || l.rockets.isNotEmpty() || (l.drones.isNotEmpty() && s.diff != Diff.NORMAL) }) {
@@ -1487,7 +1490,7 @@ class App(val platform: Platform) {
             row("3D-камера", when (cam3dStyle) { Cam3.FREE -> "Свободная"; Cam3.SIDE -> "Сбоку"; else -> "Сама за спиной" }) {
                 cam3dStyle = when (cam3dStyle) { Cam3.FREE -> Cam3.BEHIND; Cam3.BEHIND -> Cam3.SIDE; else -> Cam3.FREE }; platform.prefPut("cam3d", "$cam3dStyle")
                 toastMsg(when (cam3dStyle) {
-                    Cam3.FREE -> "Свободная, как в PUBG: ведите пальцем по экрану — камера останется, куда повернули"
+                    Cam3.FREE -> "Свободный вид сбоку. Выбранный угол и масштаб сохранятся при движении"
                     Cam3.SIDE -> "Камера сбоку и чуть сверху — видно больше уровня"
                     else -> "Камера сама разворачивается за спину героя"
                 })

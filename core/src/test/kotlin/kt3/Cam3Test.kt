@@ -7,7 +7,7 @@ import kotlin.test.Test
 import kotlin.test.assertTrue
 
 /**
- * The 3D camera walked over every spot a hero can stand on, in every level, turned four ways:
+ * The 3D camera walked over every spot a hero can stand on, in every level, from the default view and four rotated views:
  * its eye stays out of the rock, the point it looks at never goes up into the rock of a low
  * passage, and it does not jump or pump in and out while the hero walks.
  */
@@ -34,15 +34,19 @@ class Cam3Test {
             val spots = ArrayList<Int>()
             for (cy in 0 until lv.rows - 1) for (cx in 0 until lv.cols)
                 if (open(lv, cx, cy) && rock(lv, cx + 0.5f, -cy - 1.5f, 0f)) spots += cy * lv.cols + cx
-            for (turn in 0 until 4) for (fz in floatArrayOf(-2f, 1.5f)) {
-                val cam = Cam3(); cam.level = lv; cam.aspect = 2.1f
+            for (turn in -1 until 4) for (fz in floatArrayOf(-2f, 1.5f)) {
+                lateinit var cam: Cam3
                 var prev = -1
                 var px = 0f; var py = 0f; var pz = 0f; var pd = 0f
                 var settle = 0
                 for (s in spots) {
                     val cx = s % lv.cols; val cy = s / lv.cols
                     val adjacent = prev >= 0 && prev / lv.cols == cy && prev % lv.cols == cx - 1
-                    if (!adjacent) { cam.reset(); settle = 40 }
+                    if (!adjacent) {
+                        cam = Cam3().apply { level = lv; aspect = 2.1f }
+                        if (turn >= 0) cam.aimTowardCliff()
+                        settle = 40
+                    }
                     val low = !open(lv, cx, cy - 1)
                     if (low) lowSpots++
                     // walk across the cell at a run (about 5 m/s), or stand a moment after a jump

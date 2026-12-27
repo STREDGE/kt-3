@@ -96,6 +96,62 @@ class App3DTest {
         call(app, "free3d")
     }
 
+    @Test
+    fun freeCameraKeepsTheChosenViewWhileWalkingAndPinchingNeverPings() {
+        val w = 640f; val h = 300f
+        val platform = Fake3D()
+        platform.base.prefs["mode3d"] = "1"
+        val app = App(platform)
+        val hud = BufferedImage(w.toInt(), h.toInt(), BufferedImage.TYPE_INT_ARGB)
+        fun frame(dt: Float = Phys.DT) {
+            val g = hud.createGraphics()
+            try { app.frame(AwtGfx(g, w, h), dt) } finally { g.dispose() }
+        }
+        call(app, "startLocal")
+        call(app, "beginLevel", 0)
+        frame()
+        val cam = app.view3.cam
+        assertTrue(app.active3d)
+        assertEquals(Cam3.FREE, cam.style)
+        val startYaw = cam.yaw; val startPitch = cam.pitch
+        val startDist = cam.dist; val startZoom = cam.zoom
+
+        val x = w * 0.56f; val y = h * 0.45f
+        tap(app, x, y); frame() // dismiss the level tip
+        app.touchDown(2, x, y)
+        app.touchDown(3, x + w * 0.16f, y)
+        app.touchMove(3, x + w * 0.24f, y)
+        app.touchUp(3, x + w * 0.24f, y)
+        app.touchUp(2, x, y) // the stationary finger lifts last
+        frame()
+        assertEquals(0, app.view3.pings.size)
+        assertEquals(startZoom * 1.5f, cam.zoom, 0.0001f)
+        assertEquals(startYaw, cam.yaw)
+        assertEquals(startPitch, cam.pitch)
+        tap(app, x, y); frame()
+        assertEquals(1, app.view3.pings.size, "an ordinary tap at the same spot still works")
+
+        app.touchDown(2, x, y)
+        app.touchMove(2, x + w * 0.06f, y + h * 0.06f)
+        app.touchUp(2, x + w * 0.06f, y + h * 0.06f)
+        frame()
+        val yaw = cam.yaw; val pitch = cam.pitch; val zoom = cam.zoom
+        assertTrue(abs(yaw - startYaw) > 0.05f && abs(pitch - startPitch) > 0.05f)
+        repeat(60) { frame(3f * Phys.DT) } // allow the zoom to settle and any auto-return to start
+        val startX = cam.tx
+        app.keyDown(Key.RIGHT)
+        repeat(24) { frame() }
+        app.keyUp(Key.RIGHT)
+        assertTrue(cam.tx > startX + 0.5f, "the camera followed the moving hero")
+        app.keyDown(Key.LEFT)
+        repeat(20) { frame() }
+        app.keyUp(Key.LEFT)
+        assertEquals(yaw, cam.yaw)
+        assertEquals(pitch, cam.pitch)
+        assertEquals(zoom, cam.zoom)
+        assertEquals(startDist * startZoom / zoom, cam.dist, 0.01f)
+    }
+
     /** «Ходьба в 3D: стрелки»: the cross in the corner walks the way its arrows point; the rest of the screen still looks around. */
     @Test
     fun arrowCrossIn3d() {

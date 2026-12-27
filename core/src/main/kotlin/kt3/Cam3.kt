@@ -13,8 +13,8 @@ import kotlin.math.sqrt
 /**
  * Third-person camera of the 3D mode.
  *
- * [FREE] (the default) is turned only by you, like in big shooters: a drag on the free part of
- * the screen swings it all the way round the hero and it stays where you leave it. Turned
+ * [FREE] starts broadside, looking slightly down from the open side of the valley.
+ * Drag to orbit and pinch to zoom. Walking or turning never resets the chosen orbit. Turned
  * towards the back cliff it rises over the hero instead of going into the rock.
  *
  * [BEHIND] hangs behind the hero, a little to the side of the back cliff so the valley opens up
@@ -42,6 +42,8 @@ class Cam3 {
         private const val PAD = 0.18f
         private const val FRONT = H + 2f + PAD
         private const val PI_F = Math.PI.toFloat()
+        private const val FREE_PITCH = PI_F * 12f / 180f
+        private const val FREE_DISTANCE = 10f
         // Where the arm starts following the upper arc along the back cliff.
         private const val RISE = 0.4f
         private val RUN = sqrt(1f - RISE * RISE)
@@ -51,12 +53,12 @@ class Cam3 {
     /** How fast a drag turns the free camera (1 = normal). */
     var sens = 1f
     /** The free camera's angles, set by your drags. */
-    private var freeYaw = 0f; private var freePitch = 0.32f
+    private var freeYaw = 0f; private var freePitch = FREE_PITCH
     /** The level whose rock the eye and the point it looks at keep out of. */
     var level: Level? = null
     /** Smoothed point the camera looks at. */
     var tx = 0f; var ty = 0f; var tz = 0f
-    var yaw = -1.9f; var pitch = 0.3f; var dist = 5.4f
+    var yaw = freeYaw; var pitch = freePitch; var dist = FREE_DISTANCE
     /** Which way the camera looks along the level: +1 towards +x, -1 towards -x. */
     var heading = 1f
         private set
@@ -85,7 +87,7 @@ class Cam3 {
     private val tmp = FloatArray(4)
     var aspect = 16f / 9f
     /** Forward along the ground (unit vector in world x/z): pushing the stick up walks this way. */
-    var fwdX = 1f; var fwdZ = 0f
+    var fwdX = 0f; var fwdZ = -1f
         private set
     private var shared = false
     /**
@@ -117,9 +119,10 @@ class Cam3 {
             heading = if (facing < 0) -1f else 1f
             against = 0f
             pair = pairWant
-            // the free camera starts behind the hero, looking the way it faces
-            freeYaw = heading * -(PI_F / 2f + 0.32f); freePitch = 0.32f
-            yaw = baseYaw(); pitch = basePitch(); dist = baseDist(spread)
+            // A respawn resets tracking and obstacle corrections, not the player's orbit.
+            yaw = if (free) freeYaw else baseYaw()
+            pitch = if (free) freePitch else basePitch()
+            dist = baseDist(spread)
             lookAhead = 0f
             drop = 0f; pull = 0f; wantDrop = 0f; wantPull = 0f
             init = true
@@ -141,6 +144,7 @@ class Cam3 {
         if (free) {
             // the free camera points exactly where you turned it
             userYaw = 0f; userPitch = 0f; userHold = 0f
+            avoid = 0f
             yaw = freeYaw; pitch = freePitch
         } else {
             // manual look-around decays back once released
@@ -238,7 +242,9 @@ class Cam3 {
     private fun basePitch() = if (shared) 0.36f - 0.06f * pairE else if (style == SIDE) 0.24f else 0.3f
     private fun baseDist(spread: Float): Float {
         val side = (9.5f + spread * 0.55f).coerceAtMost(26f)
-        return (if (shared) side + (6.4f + spread * 0.6f - side) * pairE else if (style == SIDE) 8.5f else if (style == FREE) 6f else 5.4f) / zoom
+        if (free) return FREE_DISTANCE / zoom
+        val distance = if (shared) side + (6.4f + spread * 0.6f - side) * pairE else if (style == SIDE) 8.5f else 5.4f
+        return distance / zoom.coerceAtMost(1.7f)
     }
 
     /** Looks around: [dx], [dy] are the drag as fractions of the screen size. */
@@ -255,7 +261,11 @@ class Cam3 {
         userHold = 1.5f
     }
 
-    fun pinch(scale: Float) { zoom = (zoom * scale).coerceIn(0.6f, 1.7f) }
+    fun pinch(scale: Float) {
+        // Keep the previous closest view (6 / 1.7 metres) with the wider initial framing.
+        val maxZoom = if (free) FREE_DISTANCE * 1.7f / 6f else 1.7f
+        zoom = (zoom * scale).coerceIn(0.6f, maxZoom)
+    }
 
     // ---------------------------------------------------------------- what the camera may not enter
     private fun rockCell(cx: Int, cy: Int): Boolean {
