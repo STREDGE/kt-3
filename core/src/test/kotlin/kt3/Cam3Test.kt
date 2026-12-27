@@ -72,7 +72,7 @@ class Cam3Test {
         if (worst.isNotEmpty()) println("camera: eye in rock most on " + worst.entries.sortedByDescending { it.value }.take(6).joinToString { "L%02d %d".format(it.key, it.value) })
         assertTrue(lookIn == 0, "the camera looked at a point inside rock $lookIn times")
         assertTrue(eyeIn == 0, "the camera's eye was in rock in $eyeIn of $frames frames")
-        assertTrue(jumps < frames / 2000, "the camera jumped $jumps times in $frames frames")
-        assertTrue(pumps < frames / 1000, "the camera pumped in and out $pumps times in $frames frames")
+        assertTrue(jumps == 0, "the camera jumped $jumps times in $frames frames")
+        assertTrue(pumps == 0, "the camera pumped in and out $pumps times in $frames frames")
     }
 }

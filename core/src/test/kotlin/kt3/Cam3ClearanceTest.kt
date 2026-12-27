@@ -41,6 +41,19 @@ class Cam3ClearanceTest {
     }
 
     @Test
+    fun stickFollowsTheVisibleDirectionWhenBackedAgainstAWall() {
+        val cam = Cam3().apply { level = Levels.all.first() }
+        repeat(180) { k ->
+            cam.jx = if (k % 2 == 0) 0.04f else -0.04f
+            cam.update(Phys.DT, 1.5f + k / 12f, -15.77f, 0f, 5f, 1, 0f, false)
+            val x = -cam.view[2]; val z = -cam.view[10]
+            val horizontal = kotlin.math.sqrt(x * x + z * z)
+            assertTrue(horizontal > 0f)
+            assertTrue((cam.fwdX * x + cam.fwdZ * z) / horizontal > 0.9999f, "Wrong heading at frame $k")
+        }
+    }
+
+    @Test
     fun everySpawnIsClearFromTheFirstFrame() {
         for (lv in Levels.all) {
             val sim = Sim(lv).apply { depth = true }

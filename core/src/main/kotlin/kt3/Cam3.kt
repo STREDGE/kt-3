@@ -76,6 +76,7 @@ class Cam3 {
     // Last requested position, before the final contact constraint. ex/ey/ez hold the
     // resolved position. Keeping them separate lets the eye slide and ease off a wall.
     private var lastLevel: Level? = null
+    private var lastRange = 0f
     private var requestX = 0f; private var requestY = 0f; private var requestZ = 0f
     var ex = 0f; var ey = 0f; var ez = 0f
     /** Shake (world units), added to both the eye and the target. */
@@ -394,6 +395,7 @@ class Cam3 {
         if (continuous) {
             // Recover at most 2 m/s of accumulated displacement. Unobstructed motion
             // and player input pass through immediately, without a second camera lag.
+            val px = ex; val py = ey; val pz = ez
             val remaining = sqrt(ox * ox + oy * oy + oz * oz)
             val k = if (remaining > 2f * dt) 1f - 2f * dt / remaining else 0f
             val nx = x + ox * k; val ny = y + oy * k; val nz = max(z + oz * k, -H + PAD)
@@ -405,9 +407,15 @@ class Cam3 {
                 ey += (ny - ey) * slide(ex, ey, plane, 0f, ny - ey)
                 ez = if (clearEye(ex, ey, nz)) nz else FRONT
             }
-            val rx = ex - tx - jx; val rz = ez - tz
-            // A corner must not trap the camera as the hero moves past it.
-            if (rx * rx + rz * rz > 0.01f && distTo(tx + jx, ty + jy, tz) > 0.55f) return
+            // Slide around the target in depth instead of jumping to a new ray when
+            // the character overtakes the lens. Close to the ground leave more room.
+            val gap = (1.5f - abs(ey - ty - jy)).coerceIn(0.12f, 0.9f) - abs(ex - tx - jx)
+            if (abs(ez - tz) < gap) {
+                val side = if (pz < tz && tz - gap >= -H + PAD) -1f else 1f
+                ez = tz + side * gap
+            }
+            if (dt > 0f) limitContactMotion(px, py, pz, dt)
+            return
         }
         // First frame, a large turn, or a discontinuity. Search back along the
         // requested view ray. Never interpolate from a different level or spawn.
@@ -423,6 +431,27 @@ class Cam3 {
         ex = tx + jx; ey = ty + jy; ez = FRONT
     }
 
+    /** The arm and the wall correction can both retract on the same tick. Limit
+     * their combined zoom speed, allowing for the target's own motion at a teleport.
+     * Each candidate must still fit outside the wall, including diagonal corners. */
+    private fun limitContactMotion(px: Float, py: Float, pz: Float, dt: Float) {
+        val x = tx + jx; val y = ty + jy
+        val limit = 6.6f * dt
+        if (abs(distTo(x, y, tz) - lastRange) <= limit) return
+        val dx = ex - px; val dy = ey - py; val dz = ez - pz
+        val ax = px - x; val ay = py - y; val az = pz - tz
+        if (abs(sqrt(ax * ax + ay * ay + az * az) - lastRange) > limit) return
+        var lo = 0f; var hi = 1f
+        repeat(9) {
+            val t = (lo + hi) * 0.5f
+            val rx = ax + dx * t; val ry = ay + dy * t; val rz = az + dz * t
+            val range = sqrt(rx * rx + ry * ry + rz * rz)
+            if (abs(range - lastRange) <= limit && clearEye(px + dx * t, py + dy * t, pz + dz * t)) lo = t
+            else hi = t
+        }
+        ex = px + dx * lo; ey = py + dy * lo; ez = pz + dz * lo
+    }
+
     /** A draw pass can change the aspect ratio but must not advance camera recovery. */
     fun compute() = compute(0f)
 
@@ -431,12 +460,15 @@ class Cam3 {
         val len = if (init) armLen() else dist
         armDir(yaw + avoid + userYaw, p, len, dirT)
         placeEye(tx + jx + len * dirT[0], ty + jy + len * dirT[1], tz + len * dirT[2], dt, len)
+        lastRange = distTo(tx + jx, ty + jy, tz)
         M4.lookAt(view, ex, ey, ez, tx + jx, ty + jy, tz, 0f, 1f, 0f)
         M4.perspective(proj, FOV, aspect, NEAR, FAR)
         M4.mul(vp, proj, view)
-        if (free) { fwdX = -sin(yaw); fwdZ = -cos(yaw) }
+        // Preserve the exact yaw in free space. At a wall walk along the actual
+        // horizontal view direction, including the same shake on both endpoints.
+        if (free && ex == requestX && ez == requestZ) { fwdX = -sin(yaw); fwdZ = -cos(yaw) }
         else {
-            val fx = tx - ex; val fz = tz - ez
+            val fx = tx + jx - ex; val fz = tz - ez
             val l = sqrt(fx * fx + fz * fz)
             if (l > 1e-3f) { fwdX = fx / l; fwdZ = fz / l }
         }
