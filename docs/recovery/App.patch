@@ -1,0 +1,15 @@
+--- a/core/src/main/kotlin/kt3/App.kt
++++ b/core/src/main/kotlin/kt3/App.kt
+@@ -1992,7 +1992,11 @@
+                 val x2 = g.width - topBar * 0.15f - bw; val x1 = x2 - bw - topBar * 0.12f
+                 val other = bot.hero
+                 button(g, x1, by, bw, bh, "⇄ " + Skins.name(other, s.skins[other]), if (other == ION) Col.rgb(0x2A5AA8) else Col.rgb(0x3E8A3A), small = true) {
+-                    if (s.swap()) { toastMsg("Теперь вы — ${Skins.name(s.me, s.skins[s.me])}, напарник ждёт"); sfx(Sfx.KEY, 0.5f) }
++                    if (s.swap()) {
++                        clearQueuedActions()
++                        toastMsg("Теперь вы — ${Skins.name(s.me, s.skins[s.me])}, напарник ждёт")
++                        sfx(Sfx.KEY, 0.5f)
++                    }
+                 }
+                 val follow = bot.mode == Bot.FOLLOW
+                 button(g, x2, by, bw, bh, if (follow) "Жди" else "За мной", Col.rgb(0x6A4BC4), small = true) { if (follow) bot.stay(sim) else bot.follow() }

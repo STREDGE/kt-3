@@ -83,6 +83,7 @@ class PlayerVis {
     var lastLook = 0f
     var lastGround = true
     var walk = 0f
+    val basePose = FloatArray(CharArt.POSE)
     val pose = FloatArray(CharArt.POSE)
     var poseInit = false
     /** Facing, eased so turning around reads as a quick turn rather than a flip. */
@@ -267,7 +268,11 @@ class Renderer {
 
     fun resetVisuals() {
         particles.clear(); pings.clear(); flashes.clear()
-        for (v in vis) { v.squash = 0f; v.rx = Float.NaN; v.ry = Float.NaN; v.deadT = -1f; v.spawnT = 0f; v.lean = 0f; v.launch = 0f; v.idle = 0f }
+        for (v in vis) {
+            v.squash = 0f; v.rx = Float.NaN; v.ry = Float.NaN; v.deadT = -1f; v.spawnT = 0f
+            v.lean = 0f; v.launch = 0f; v.idle = 0f; v.walk = 0f; v.lastVx = 0f
+            v.poseInit = false; v.faceAnim = Float.NaN; v.lastGround = true
+        }
         pickups.clear(); cpRaise.clear()
     }
 
@@ -2247,7 +2252,10 @@ class Renderer {
             chainSeg(g, cx, cy, bx, by, l2 + slack * l2 / (l1 + l2 + 1e-4f), time, (l1 / 0.14f).toInt())
         } else chainSeg(g, ax, ay, bx, by, len, time, 0)
         // shackles on both characters
-        for ((sx0, sy0) in arrayOf(ax to ay, bx to by)) g.fillOval(sx0 - 0.05f, sy0 - 0.05f, 0.1f, 0.1f, Fill.radial(sx0 - 0.02f, sy0 - 0.02f, 0.06f, Col.rgb(0xD8DEE8), Col.rgb(0x3A3E46)))
+        for (p in 0..1) {
+            val x = if (p == 0) ax else bx; val y = if (p == 0) ay else by
+            g.fillOval(x - 0.05f, y - 0.05f, 0.1f, 0.1f, Fill.radial(x - 0.02f, y - 0.02f, 0.06f, Col.rgb(0xD8DEE8), Col.rgb(0x3A3E46)))
+        }
     }
 
     private val linkImg = arrayOfNulls<GImage>(2)
@@ -2308,6 +2316,10 @@ class Renderer {
     }
 
     fun drawPlayers(g: Gfx, sim: Sim, time: Float, dt: Float) {
+        // Match the old 60 Hz damping (0.82, 0.8 per frame) at any display refresh rate.
+        val landDecay = kotlin.math.exp(-11.90706f * dt)
+        val launchDecay = kotlin.math.exp(-13.38861f * dt)
+        val poseBlend = 1f - kotlin.math.exp(-22f * dt)
         for (p in 0..1) {
             val v = vis[p]
             val dead = sim.phase == Sim.DEAD && sim.deadWho == p
@@ -2330,8 +2342,8 @@ class Renderer {
             // take-off: a quick crouch-and-spring stretch on the first frames of a jump
             if (!grounded && v.lastGround && sim.pvy[p] < -5f) v.launch = 1f
             v.lastGround = grounded
-            v.squash *= 0.82f
-            v.launch *= 0.8f
+            v.squash *= landDecay
+            v.launch *= launchDecay
             // lean forward into a run, back when braking; a little sway in the air
             val acc = (sim.pvx[p] - v.lastVx) / dt.coerceAtLeast(1e-3f); v.lastVx = sim.pvx[p]
             val leanT = (sim.pvx[p] / Phys.RUN * 0.07f + (acc / 70f).coerceIn(-1f, 1f) * 0.06f).coerceIn(-0.14f, 0.14f) * (if (grounded) 1f else 0.5f)
@@ -2345,31 +2357,33 @@ class Renderer {
             val appear = if (sp >= 1f) 1f else 1f + 2.2f * (sp - 1f).let { it * it * it } + 1.2f * (sp - 1f).let { it * it }
             val stretch = (if (!grounded) (-sim.pvy[p] / 40f).coerceIn(-0.12f, 0.15f) else 0f) + v.launch * 0.16f
             // stride: about two tiles per running cycle
-            if (grounded && abs(sim.pvx[p]) > 0.5f) v.walk += dt * abs(sim.pvx[p]) * 2.9f else v.walk *= 0.8f
+            if (grounded && abs(sim.pvx[p]) > 0.5f) v.walk += dt * abs(sim.pvx[p]) * 2.9f else v.walk *= launchDecay
             // skeletal pose, eased between states so limbs never snap
             val rig = CharArt.rig(p, skins[p].coerceIn(0, Skins.COUNT - 1))
             if (rig.creature) CharArt.creaturePose(tmpPose, sim.pvx[p], v.walk, grounded, sim.pvy[p], sim.ppush[p], time, p)
             else CharArt.pose(tmpPose, sim.pvx[p], v.walk, grounded, sim.pvy[p], sim.ppush[p], time, p, rig.style)
-            if (!v.poseInit) { tmpPose.copyInto(v.pose); v.poseInit = true }
-            val k = 1f - kotlin.math.exp(-dt * 22f)
-            for (i in 0 until CharArt.POSE) v.pose[i] += (tmpPose[i] - v.pose[i]) * k
-            if (grounded && !rig.creature) {
-                // knees absorb the landing and the body sinks with them
-                val q = v.squash
-                v.pose[CharArt.P_KNN] += q * 2.2f; v.pose[CharArt.P_THN] -= q * 1.1f
-                v.pose[CharArt.P_KNF] += q * 2.0f; v.pose[CharArt.P_THF] -= q * 0.9f
-                v.pose[CharArt.P_TORSO] += q * 0.5f
-                CharArt.plant(v.pose)
-            }
+            val base = v.basePose
+            if (!v.poseInit) { tmpPose.copyInto(base); v.poseInit = true }
+            for (i in 0 until CharArt.POSE) base[i] += (tmpPose[i] - base[i]) * poseBlend
             val target = sim.pface[p].toFloat()
             // on a turn the skirt keeps swinging the old way for a moment
-            if (!v.faceAnim.isNaN() && target * v.faceAnim < 0f && abs(v.faceAnim) > 0.9f) v.pose[CharArt.P_SWAY] += 0.35f
+            if (!v.faceAnim.isNaN() && target * v.faceAnim < 0f && abs(v.faceAnim) > 0.9f) base[CharArt.P_SWAY] += 0.35f
+            // Landing is a display offset. Feeding it back into the rig every frame
+            // makes the knees buckle more deeply on high-refresh screens.
+            val drawPose = base.copyInto(v.pose) // also used by reflections
+            if (grounded && !rig.creature) {
+                val q = v.squash
+                drawPose[CharArt.P_KNN] += q * 2.2f; drawPose[CharArt.P_THN] -= q * 1.1f
+                drawPose[CharArt.P_KNF] += q * 2.0f; drawPose[CharArt.P_THF] -= q * 0.9f
+                drawPose[CharArt.P_TORSO] += q * 0.5f
+                CharArt.plant(drawPose)
+            }
             v.faceAnim = if (v.faceAnim.isNaN()) target else v.faceAnim + (target - v.faceAnim) * min(1f, dt * 20f)
             val sqx = (if (rig.creature) 1f + v.squash - stretch * 0.6f else 1f - stretch * 0.6f) * appear
             val sqy = (if (rig.creature) 1f - v.squash + stretch else 1f + stretch) * appear
             val fx = v.rx + Phys.PW / 2; val fy = v.ry + Phys.PH
             g.save(); g.translate(fx, fy); g.rotate(v.lean); g.translate(-fx, -fy)
-            drawCharacter(g, p, fx, fy, sqx, sqy, sim.pface[p], sim.pvx[p], v.walk, time, p, pose = v.pose, faceF = v.faceAnim)
+            drawCharacter(g, p, fx, fy, sqx, sqy, sim.pface[p], sim.pvx[p], v.walk, time, p, pose = drawPose, faceF = v.faceAnim)
             g.restore()
             if (sp < 1f) {
                 g.setAdditive(true)

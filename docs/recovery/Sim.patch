@@ -1,0 +1,27 @@
+--- a/core/src/main/kotlin/kt3/Sim.kt
++++ b/core/src/main/kotlin/kt3/Sim.kt
+@@ -796,7 +796,7 @@
+             val q = 1 - p
+             val upPull = if (p == 0) nay else nby
+             if (pground[p] != 0 || upPull > -0.3f || py[q] + Phys.PH > py[p] + Phys.PH - 0.5f) continue
+-            mantle(p)
++            if (mantle(p)) bendNeedsRefresh = true
+         }
+     }
+ 
+@@ -1408,6 +1408,7 @@
+                     if ((locksOpen shr g) and 1L != 0L) continue
+                     if (overlap(x - 0.08f, y - 0.08f, Phys.PW + 0.16f, Phys.PH + 0.16f, cx.toFloat(), cy.toFloat(), 1f, 1f)) {
+                         locksOpen = locksOpen or (1L shl g)
++                        if (level.rope) bendNeedsRefresh = true
+                         keyState[pkey[p]] = -2; pkey[p] = -1
+                         emit(Ev.UNLOCK, cx + 0.5f, cy + 0.5f, p)
+                         break@loop
+@@ -1431,6 +1432,7 @@
+                         emit(Ev.TELEPORT, cxp, y + Phys.PH / 2, p)
+                         px[p] = nx; py[p] = ny; pvx[p] = 0f; pvy[p] = 0f; pjump[p] = false
+                         ptpLock[p] = dstI
++                        if (level.rope) bendNeedsRefresh = true
+                         emit(Ev.TELEPORT, nx + Phys.PW / 2, ny + Phys.PH / 2, p)
+                     }
+                 }
