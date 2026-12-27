@@ -1,0 +1,40 @@
+name: Check game skills
+on:
+  push:
+    branches: [ccr-e6d44175-tcn6ih]
+    paths:
+      - '.agents/skills/**'
+      - '.github/workflows/skills.yml'
+      - 'tools/plan.py'
+      - 'core/src/test/**'
+permissions:
+  contents: read
+jobs:
+  skills:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Check skill metadata, index and references
+        shell: ruby {0}
+        run: |
+          require 'yaml'
+          Dir.chdir('.agents/skills') do
+            names = Dir.glob('kt3-*/SKILL.md').map { |file| File.dirname(file) }.sort
+            index = File.read('README.md').scan(/\((kt3-[a-z0-9-]+)\/SKILL\.md\)/).flatten.sort
+            abort 'Skill index is incomplete' unless names.any? && names == index
+            names.each do |name|
+              doc = File.read("#{name}/SKILL.md")
+              header = doc.match(/\A---\n(.+?)\n---\n/m)
+              abort "Missing front matter in #{name}" unless header
+              meta = YAML.safe_load(header[1])
+              abort "Check metadata in #{name}" unless meta["name"] == name && meta["description"].is_a?(String) && !meta["description"].strip.empty?
+              missing = doc.scan(/\$(kt3-[a-z0-9-]+)/).flatten - names
+              abort "Missing references in #{name}: #{missing}" if missing.any?
+            end
+            puts "Verified #{names.size} skills"
+          end
+      - name: Check Gradle filters against Kotlin declarations
+        run: python3 tools/plan.py --check
